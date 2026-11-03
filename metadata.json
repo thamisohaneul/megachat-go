@@ -1,0 +1,6 @@
+{
+  "name": "MegaChat Go",
+  "description": "A premium, fast, data-saver social messaging and community app made in Botswana with waves, stories, peeps, voice notes, and Gemini AI intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

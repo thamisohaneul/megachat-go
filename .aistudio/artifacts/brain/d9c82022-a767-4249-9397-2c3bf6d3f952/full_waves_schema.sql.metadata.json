@@ -1,0 +1,6 @@
+{
+  "summary": "Updated SQL schema for both 'profiles_waves' and 'waves' tables, ensuring all requested columns (including 'wave_description') are present for proper synchronization.",
+  "updatedAt": "2026-11-02T19:44:57.131967339Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

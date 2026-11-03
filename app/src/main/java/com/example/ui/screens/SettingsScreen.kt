@@ -1,0 +1,1043 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DataSaverOn
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.AppLanguage
+import com.example.data.ChatBackgroundStyle
+import com.example.data.LanguagePreferencesDataStore
+import com.example.data.SavedAccount
+import com.example.data.UserProfileState
+import com.example.ui.components.ChatBackgroundSettingsSection
+import com.example.ui.components.MegaAvatar
+import com.example.ui.theme.DeepPurplePrimary
+import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.MissedCallRed
+import com.example.ui.theme.OnlineGreen
+import com.example.ui.theme.SoftPurpleTint
+import java.util.Locale
+
+private val SettingsPageLightBg = Color(0xFFF3F2F7)
+private val BadgeVibrantPurple = Color(0xFF7C3AED)
+private val BadgeDeepIndigo = Color(0xFF340B63)
+private val ChevronGray = Color(0xFFC4C4C8)
+
+private enum class ActiveSettingsSheet {
+    CHATS,
+    HELP
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(
+    profile: UserProfileState,
+    savedAccounts: List<SavedAccount> = emptyList(),
+    onSwitchAccount: (SavedAccount) -> Unit = {},
+    onToggleDarkMode: () -> Unit,
+    onToggleDataSaver: () -> Unit,
+    onSelectChatBackground: (String) -> Unit = {},
+    onOpenEditProfileScreen: () -> Unit = {},
+    onOpenAccountScreen: (() -> Unit)? = null,
+    onOpenPrivacyScreen: (() -> Unit)? = null,
+    onOpenChatsScreen: (() -> Unit)? = null,
+    onOpenNotificationsScreen: (() -> Unit)? = null,
+    onOpenStorageAndDataScreen: (() -> Unit)? = null,
+    onOpenLanguageScreen: (() -> Unit)? = null,
+    onSelectLanguage: (String) -> Unit = {},
+    onOpenHelpScreen: (() -> Unit)? = null,
+    onOpenInviteFriendScreen: (() -> Unit)? = null,
+    onOpenAuthScreen: () -> Unit,
+    onLogout: (() -> Unit)? = null,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val dataStoreLangCode by LanguagePreferencesDataStore
+        .observeLanguageCode(context)
+        .collectAsStateWithLifecycle(initialValue = profile.appLanguageCode)
+    var localLanguageCode by remember(profile.appLanguageCode) {
+        mutableStateOf(profile.appLanguageCode.ifBlank { "en" })
+    }
+    LaunchedEffect(dataStoreLangCode) {
+        if (dataStoreLangCode.isNotBlank()) {
+            localLanguageCode = dataStoreLangCode
+        }
+    }
+    val currentLanguage = remember(localLanguageCode) {
+        AppLanguage.fromCodeOrName(localLanguageCode)
+    }
+
+    var activeSheet by remember { mutableStateOf<ActiveSettingsSheet?>(null) }
+    var showInlineAccountSettings by remember { mutableStateOf(false) }
+    var showInlinePrivacySettings by remember { mutableStateOf(false) }
+    var showInlineChatsSettings by remember { mutableStateOf(false) }
+    var showInlineNotificationsSettings by remember { mutableStateOf(false) }
+    var showInlineStorageAndDataSettings by remember { mutableStateOf(false) }
+    var showInlineLanguageSettings by remember { mutableStateOf(false) }
+    var showInlineHelpSettings by remember { mutableStateOf(false) }
+    var showInlineInviteFriendSettings by remember { mutableStateOf(false) }
+    var showInlineLoggedInAccounts by remember { mutableStateOf(false) }
+    var showLogoutConfirmDialog by remember { mutableStateOf(false) }
+
+    if (showInlineLoggedInAccounts) {
+        LoggedInAccountsScreen(
+            currentProfile = profile,
+            savedAccounts = savedAccounts,
+            onSelectAccount = { account ->
+                onSwitchAccount(account)
+                showInlineLoggedInAccounts = false
+            },
+            onRemoveAccount = {},
+            onAddAnotherAccount = onOpenAuthScreen,
+            onBack = { showInlineLoggedInAccounts = false }
+        )
+        return
+    }
+
+    if (showInlineAccountSettings) {
+        AccountSettingsScreen(
+            profile = profile,
+            onOpenAuthScreen = onOpenAuthScreen,
+            onBack = { showInlineAccountSettings = false }
+        )
+        return
+    }
+
+    if (showInlinePrivacySettings) {
+        PrivacySettingsScreen(
+            profile = profile,
+            onBack = { showInlinePrivacySettings = false }
+        )
+        return
+    }
+
+    if (showInlineChatsSettings) {
+        ChatsSettingsScreen(
+            profile = profile,
+            onToggleDarkMode = onToggleDarkMode,
+            onSelectChatBackground = onSelectChatBackground,
+            onBack = { showInlineChatsSettings = false }
+        )
+        return
+    }
+
+    if (showInlineNotificationsSettings) {
+        NotificationsSettingsScreen(
+            profile = profile,
+            onBack = { showInlineNotificationsSettings = false }
+        )
+        return
+    }
+
+    if (showInlineStorageAndDataSettings) {
+        StorageAndDataSettingsScreen(
+            profile = profile,
+            onSetDataSaver = { onToggleDataSaver() },
+            onBack = { showInlineStorageAndDataSettings = false }
+        )
+        return
+    }
+
+    if (showInlineLanguageSettings) {
+        LanguageSettingsScreen(
+            profile = profile.copy(appLanguageCode = localLanguageCode),
+            onSelectLanguage = { newCode ->
+                localLanguageCode = newCode
+                onSelectLanguage(newCode)
+            },
+            onBack = { showInlineLanguageSettings = false }
+        )
+        return
+    }
+
+    if (showInlineHelpSettings) {
+        HelpAndFeedbackSettingsScreen(
+            profile = profile,
+            onBack = { showInlineHelpSettings = false }
+        )
+        return
+    }
+
+    if (showInlineInviteFriendSettings) {
+        InviteFriendScreen(
+            profile = profile,
+            onBack = { showInlineInviteFriendSettings = false }
+        )
+        return
+    }
+
+    BackHandler {
+        if (showLogoutConfirmDialog) {
+            showLogoutConfirmDialog = false
+        } else if (activeSheet != null) {
+            activeSheet = null
+        } else {
+            onBack()
+        }
+    }
+
+    val pageBackground = if (profile.isDarkMode) {
+        MaterialTheme.colorScheme.background
+    } else {
+        SettingsPageLightBg
+    }
+    val cardBackground = if (profile.isDarkMode) {
+        MaterialTheme.colorScheme.surface
+    } else {
+        Color.White
+    }
+    val dividerColor = if (profile.isDarkMode) {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+    } else {
+        Color(0xFFEEEEF2)
+    }
+
+    val initials = remember(profile.name) {
+        profile.name.trim()
+            .split("\\s+".toRegex())
+            .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+            .joinToString("")
+            .take(2)
+            .ifBlank { "TS" }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(pageBackground)
+            .testTag("settings_screen")
+    ) {
+        // Top Header Bar: Left chevron `<` and centered "Settings" title
+        Surface(
+            color = cardBackground,
+            tonalElevation = 0.dp
+        ) {
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(44.dp)
+                            .testTag("settings_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Back",
+                            tint = if (profile.isDarkMode) Color.White else Color(0xFF3A3A3C),
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+
+                    Text(
+                        text = "Settings",
+                        fontFamily = InterFontFamily,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .testTag("settings_title")
+                    )
+                }
+                HorizontalDivider(thickness = 0.7.dp, color = dividerColor)
+            }
+        }
+
+        // Scrollable Grouped Cards List
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. User Profile Card (Circular purple initials/photo avatar + Name + right chevron)
+            Surface(
+                onClick = onOpenEditProfileScreen,
+                color = cardBackground,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = if (profile.isDarkMode) 0.dp else 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_profile_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(58.dp)
+                            .clip(CircleShape)
+                            .background( Color(0xFF6D28D9) ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (profile.customAvatarUri.isNotBlank()) {
+                            if (profile.customAvatarUri.startsWith("drawable://")) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.img_avatar_kabelo_1790436036130),
+                                    contentDescription = profile.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = Uri.parse(profile.customAvatarUri),
+                                    contentDescription = profile.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        } else {
+                            MegaAvatar(
+                                avatarResName = profile.avatarResName,
+                                name = profile.name,
+                                size = 58.dp,
+                                isOnline = false,
+                                hasStoryRing = false
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(16.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = profile.name,
+                            fontFamily = InterFontFamily,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (profile.hasPurchasedVerifiedBadge) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Verified,
+                                contentDescription = "Verified Profile",
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Edit Profile",
+                        tint = ChevronGray,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            // 2. Group 1 Card: Account, Privacy, Chats, Wallpaper
+            Surface(
+                color = cardBackground,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = if (profile.isDarkMode) 0.dp else 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    WhatsAppStyleSettingsRow(
+                        title = "Account",
+                        subtitle = "Security notifications, change number",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenAccountScreen != null) {
+                                onOpenAccountScreen()
+                            } else {
+                                showInlineAccountSettings = true
+                            }
+                        },
+                        testTag = "settings_row_account"
+                    )
+                    SettingsRowDivider(dividerColor)
+
+                    WhatsAppStyleSettingsRow(
+                        title = "Privacy",
+                        subtitle = "Read receipts, chat lock, profile picture, story, groups",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenPrivacyScreen != null) {
+                                onOpenPrivacyScreen()
+                            } else {
+                                showInlinePrivacySettings = true
+                            }
+                        },
+                        testTag = "settings_row_privacy"
+                    )
+                    SettingsRowDivider(dividerColor)
+
+                    WhatsAppStyleSettingsRow(
+                        title = "Chats",
+                        subtitle = "Theme mode, chat theme, media visibility, font size",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.ChatBubble,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenChatsScreen != null) {
+                                onOpenChatsScreen()
+                            } else {
+                                showInlineChatsSettings = true
+                            }
+                        },
+                        testTag = "settings_row_chats"
+                    )
+                }
+            }
+
+            // 3. Group 2 Card: Notifications, Storage and data
+            Surface(
+                color = cardBackground,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = if (profile.isDarkMode) 0.dp else 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    WhatsAppStyleSettingsRow(
+                        title = "Notifications",
+                        subtitle = "Messages, groups & story tones",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Notifications,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenNotificationsScreen != null) {
+                                onOpenNotificationsScreen()
+                            } else {
+                                showInlineNotificationsSettings = true
+                            }
+                        },
+                        testTag = "settings_row_notifications"
+                    )
+                    SettingsRowDivider(dividerColor)
+
+                    WhatsAppStyleSettingsRow(
+                        title = "Storage and data",
+                        subtitle = "Data saver, network usage, media upload & auto-download quality",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            StorageCylinderBadgeIcon()
+                        },
+                        onClick = {
+                            if (onOpenStorageAndDataScreen != null) {
+                                onOpenStorageAndDataScreen()
+                            } else {
+                                showInlineStorageAndDataSettings = true
+                            }
+                        },
+                        testTag = "settings_row_storage"
+                    )
+                    SettingsRowDivider(dividerColor)
+
+                    WhatsAppStyleSettingsRow(
+                        title = if (currentLanguage.code == "en") {
+                            "App language"
+                        } else {
+                            "App language • ${currentLanguage.localizedStrings.appLanguageTitle}"
+                        },
+                        subtitle = "${currentLanguage.englishName} (${currentLanguage.nativeName}) ${currentLanguage.flagEmoji}",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = "App language",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenLanguageScreen != null) {
+                                onOpenLanguageScreen()
+                            } else {
+                                showInlineLanguageSettings = true
+                            }
+                        },
+                        testTag = "settings_row_language"
+                    )
+                }
+            }
+
+            // 4. Group 3 Card: Help, Invite a friend
+            Surface(
+                color = cardBackground,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = if (profile.isDarkMode) 0.dp else 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    WhatsAppStyleSettingsRow(
+                        title = "Help and feedback",
+                        subtitle = "Help Centre, Send Feedback, Terms of Service, Privacy Policy",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenHelpScreen != null) {
+                                onOpenHelpScreen()
+                            } else {
+                                showInlineHelpSettings = true
+                            }
+                        },
+                        testTag = "settings_row_help"
+                    )
+                    SettingsRowDivider(dividerColor)
+
+                    WhatsAppStyleSettingsRow(
+                        title = "Invite a friend",
+                        subtitle = "Share link (${buildLoggedAccountShareLink(profile)}) & search device contacts",
+                        badgeColor = BadgeDeepIndigo,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.PersonAdd,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenInviteFriendScreen != null) {
+                                onOpenInviteFriendScreen()
+                            } else {
+                                showInlineInviteFriendSettings = true
+                            }
+                        },
+                        testTag = "settings_row_invite"
+                    )
+                }
+            }
+
+            // 5. Log out Card just below the Invite a friend section
+            Surface(
+                color = cardBackground,
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = if (profile.isDarkMode) 0.dp else 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                WhatsAppStyleSettingsRow(
+                    title = "Log out",
+                    subtitle = "Switch or manage logged-in accounts",
+                    badgeColor = MissedCallRed,
+                    titleColor = MissedCallRed,
+                    iconContent = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Log out",
+                            tint = Color.White,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    },
+                    onClick = { showLogoutConfirmDialog = true },
+                    testTag = "settings_row_logout"
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 5. Bottom Brand Signature Footer: "from" + Chat Bubble with ⚡️ inside + "Lyno"
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 32.dp)
+                    .testTag("settings_brand_footer")
+            ) {
+                Text(
+                    text = "from",
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = Color(0xFF8E8E93)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    WhatsAppStyleBoltBubbleIcon(
+                        size = 24.dp,
+                        strokeColor = if (profile.isDarkMode) Color.White else Color(0xFF4B0D96),
+                        boltColor = Color(0xFFF59E0B)
+                    )
+                    Spacer(modifier = Modifier.width(7.dp))
+                    Text(
+                        text = "Lyno",
+                        fontFamily = InterFontFamily,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E)
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Version 1.0.0+1",
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF8E8E93),
+                    modifier = Modifier.testTag("settings_version_text")
+                )
+            }
+        }
+    }
+
+    // Confirmation Dialog when user taps Log out: "Are you sure you want to log out from MegaChat"
+    if (showLogoutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirmDialog = false },
+            title = {
+                Text(
+                    text = "Log out",
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp
+                )
+            },
+            text = {
+                Text(
+                    text = "Are you sure you want to log out from MegaChat",
+                    fontFamily = InterFontFamily,
+                    fontSize = 14.5.sp,
+                    modifier = Modifier.testTag("logout_confirmation_message")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutConfirmDialog = false
+                        if (onLogout != null) {
+                            onLogout()
+                        } else {
+                            showInlineLoggedInAccounts = true
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MissedCallRed),
+                    modifier = Modifier.testTag("logout_confirm_button")
+                ) {
+                    Text(
+                        text = "Log out",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showLogoutConfirmDialog = false },
+                    modifier = Modifier.testTag("logout_cancel_button")
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            modifier = Modifier.testTag("logout_confirmation_dialog")
+        )
+    }
+
+    // Interactive Bottom Sheets for each Settings section
+    activeSheet?.let { sheet ->
+        ModalBottomSheet(
+            onDismissRequest = { activeSheet = null },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = when (sheet) {
+                            ActiveSettingsSheet.CHATS -> "Chats & Theme"
+                            ActiveSettingsSheet.HELP -> "Help"
+                        },
+                        fontFamily = InterFontFamily,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    IconButton(onClick = { activeSheet = null }) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                when (sheet) {
+                    ActiveSettingsSheet.CHATS -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.DarkMode, contentDescription = null, tint = DeepPurplePrimary)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Deep Purple Dark Mode",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = "#0F0A1E / #1A0B2E OLED theme",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = profile.isDarkMode,
+                                onCheckedChange = { onToggleDarkMode() },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = DeepPurplePrimary
+                                ),
+                                modifier = Modifier.testTag("settings_dark_mode_switch")
+                            )
+                        }
+                    }
+
+                    ActiveSettingsSheet.HELP -> {
+                        Text(
+                            text = "MegaChat Go Help Center • Version 1.0.0+1",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "End-to-end encrypted messaging, 24h stories, waves, and low-data voice & video calls built by Lyno (Version 1.0.0+1).",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(28.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppStyleSettingsRow(
+    title: String,
+    subtitle: String?,
+    badgeColor: Color,
+    titleColor: Color = MaterialTheme.colorScheme.onBackground,
+    iconContent: @Composable () -> Unit,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Rounded square icon container matching the WhatsApp-style purple badges in screenshot
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(badgeColor),
+            contentAlignment = Alignment.Center
+        ) {
+            iconContent()
+        }
+
+        Spacer(modifier = Modifier.width(14.dp))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = title,
+                fontFamily = InterFontFamily,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = titleColor
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = title,
+            tint = ChevronGray,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsRowDivider(color: Color) {
+    HorizontalDivider(
+        thickness = 0.6.dp,
+        color = color,
+        modifier = Modifier.padding(start = 70.dp, end = 16.dp)
+    )
+}
+
+@Composable
+private fun SettingsToggleItem(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontFamily = InterFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = subtitle,
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = DeepPurplePrimary
+            )
+        )
+    }
+}
+
+/**
+ * Framed picture icon with sun and mountain peaks matching the Wallpaper badge in the screenshot.
+ */
+@Composable
+private fun WallpaperFrameBadgeIcon() {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.8.dp.toPx()
+
+        // Outer white rounded frame
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(w * 0.06f, h * 0.12f),
+            size = Size(w * 0.88f, h * 0.76f),
+            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+            style = Stroke(width = stroke)
+        )
+
+        // Small golden/amber sun circle at top-left inside frame
+        drawCircle(
+            color = Color(0xFFFBBF24),
+            radius = w * 0.11f,
+            center = Offset(w * 0.33f, h * 0.36f)
+        )
+
+        // Mountain peaks at bottom inside frame
+        val mountainPath = Path().apply {
+            moveTo(w * 0.14f, h * 0.78f)
+            lineTo(w * 0.42f, h * 0.48f)
+            lineTo(w * 0.62f, h * 0.68f)
+            lineTo(w * 0.74f, h * 0.54f)
+            lineTo(w * 0.86f, h * 0.78f)
+            close()
+        }
+        drawPath(mountainPath, color = Color(0xFF38BDF8))
+    }
+}
+
+/**
+ * 3-disc database cylinder icon matching the "Storage and data" badge in the screenshot.
+ */
+@Composable
+private fun StorageCylinderBadgeIcon() {
+    Canvas(modifier = Modifier.size(21.dp)) {
+        val w = size.width
+        val h = size.height
+        val discHeight = h * 0.24f
+        val gap = h * 0.08f
+
+        for (i in 0..2) {
+            val top = h * 0.08f + i * (discHeight + gap)
+            drawRoundRect(
+                color = Color.White,
+                topLeft = Offset(w * 0.14f, top),
+                size = Size(w * 0.72f, discHeight),
+                cornerRadius = CornerRadius(discHeight / 2f, discHeight / 2f)
+            )
+        }
+    }
+}
+

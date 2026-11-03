@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Solid dark background matching the uploaded MegaChat Go app icon -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- Subtle purple ambient glow behind the white speech bubble -->
+    <path
+        android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="52"
+                android:gradientRadius="44"
+                android:type="radial">
+                <item android:offset="0.0" android:color="#389333EA" />
+                <item android:offset="0.7" android:color="#146B21A8" />
+                <item android:offset="1.0" android:color="#00000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 3D Glossy White Speech Bubble with bottom-left tail and subtle lavender rim -->
+    <path
+        android:pathData="M55.5,22.0 C76.8,22.0 86.2,35.6 84.6,51.2 C83.0,66.8 66.2,76.0 45.6,74.4 L27.6,80.4 L33.2,66.0 C23.2,57.2 23.0,39.8 31.6,29.6 C37.8,23.2 46.0,22.0 55.5,22.0 Z"
+        android:strokeWidth="1.4"
+        android:strokeColor="#FFA855F7">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="28"
+                android:startY="22"
+                android:endX="82"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.6" android:color="#FFF8F5FF" />
+                <item android:offset="1.0" android:color="#FFE4DCF9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Vibrant 3D Purple Lightning Bolt centered inside the white speech bubble -->
+    <path
+        android:pathData="M59.2,30.5 L42.8,51.2 L53.8,51.2 L48.2,69.2 L67.4,46.8 L56.0,46.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="43"
+                android:startY="30"
+                android:endX="67"
+                android:endY="69"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFC084FC" />
+                <item android:offset="0.4" android:color="#FF9333EA" />
+                <item android:offset="0.78" android:color="#FF7E22CE" />
+                <item android:offset="1.0" android:color="#FF581C87" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

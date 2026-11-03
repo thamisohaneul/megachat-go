@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Official MegaChat Go notification bolt icon for Android status bar and notification panel -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M70.8,10.2 C73.6,10.2 75.0,13.4 73.2,15.8 L48.8,48.0 L73.0,48.0 C76.5,48.0 78.2,52.2 75.6,54.8 L41.2,95.5 C38.8,98.3 34.0,96.2 34.8,92.6 L43.2,56.0 L19.0,56.0 C15.5,56.0 13.8,51.8 16.4,49.2 L64.8,12.5 C66.4,11.0 68.5,10.2 70.8,10.2 Z" />
+</vector>

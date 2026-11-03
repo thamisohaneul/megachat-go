@@ -1,0 +1,146 @@
+package com.megachatgo.data
+
+import android.content.Context
+import android.util.Base64
+import java.security.*
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * End-to-End Encryption (E2EE) using ECDH (P-256) and AES-GCM (12-byte IV).
+ * Ports the TypeScript window.crypto logic to Android.
+ */
+object E2EE {
+    private const val EC_ALGORITHM = "EC"
+    private const val CURVE_NAME = "secp256r1" // P-256
+    private const val AES_ALGORITHM = "AES/GCM/NoPadding"
+
+    fun generateKeyPair(): KeyPair {
+        val kpg = KeyPairGenerator.getInstance(EC_ALGORITHM)
+        kpg.initialize(ECGenParameterSpec(CURVE_NAME))
+        return kpg.generateKeyPair()
+    }
+
+    fun publicKeyToString(publicKey: PublicKey): String {
+        return Base64.encodeToString(publicKey.encoded, Base64.NO_WRAP)
+    }
+
+    fun privateKeyToString(privateKey: PrivateKey): String {
+        return Base64.encodeToString(privateKey.encoded, Base64.NO_WRAP)
+    }
+
+    fun stringToPublicKey(publicKeyStr: String): PublicKey {
+        val keyBytes = Base64.decode(publicKeyStr, Base64.NO_WRAP)
+        val spec = X509EncodedKeySpec(keyBytes)
+        val kf = KeyFactory.getInstance(EC_ALGORITHM)
+        return kf.generatePublic(spec)
+    }
+
+    fun stringToPrivateKey(privateKeyStr: String): PrivateKey {
+        val keyBytes = Base64.decode(privateKeyStr, Base64.NO_WRAP)
+        val spec = PKCS8EncodedKeySpec(keyBytes)
+        val kf = KeyFactory.getInstance(EC_ALGORITHM)
+        return kf.generatePrivate(spec)
+    }
+
+    private fun getSharedSecret(myPrivate: PrivateKey, theirPublic: PublicKey): ByteArray {
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(myPrivate)
+        ka.doPhase(theirPublic, true)
+        return ka.generateSecret()
+    }
+
+    fun encryptMessage(message: String, myPrivateStr: String, theirPublicStr: String): String {
+        return try {
+            val myPrivate = stringToPrivateKey(myPrivateStr)
+            val theirPublic = stringToPublicKey(theirPublicStr)
+            val sharedSecret = getSharedSecret(myPrivate, theirPublic)
+            
+            // In the TS code, sharedBits are used directly as AES-GCM key (256 bits for P-256)
+            val aesKey = SecretKeySpec(sharedSecret, "AES")
+            
+            val cipher = Cipher.getInstance(AES_ALGORITHM)
+            val iv = ByteArray(12)
+            SecureRandom().nextBytes(iv)
+            val spec = GCMParameterSpec(128, iv)
+            
+            cipher.init(Cipher.ENCRYPT_MODE, aesKey, spec)
+            val encryptedBytes = cipher.doFinal(message.toByteArray(Charsets.UTF_8))
+            
+            // Pack IV + Encrypted data
+            val combined = ByteArray(iv.size + encryptedBytes.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encryptedBytes, 0, combined, iv.size, encryptedBytes.size)
+            
+            Base64.encodeToString(combined, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            "🔒 Encryption failed"
+        }
+    }
+
+    fun decryptMessage(encryptedBase64: String, myPrivateStr: String, theirPublicStr: String): String {
+        return try {
+            val combined = Base64.decode(encryptedBase64, Base64.NO_WRAP)
+            if (combined.size < 12) return encryptedBase64
+            
+            val iv = combined.sliceArray(0 until 12)
+            val encryptedData = combined.sliceArray(12 until combined.size)
+            
+            val myPrivate = stringToPrivateKey(myPrivateStr)
+            val theirPublic = stringToPublicKey(theirPublicStr)
+            val sharedSecret = getSharedSecret(myPrivate, theirPublic)
+            
+            val aesKey = SecretKeySpec(sharedSecret, "AES")
+            val cipher = Cipher.getInstance(AES_ALGORITHM)
+            val spec = GCMParameterSpec(128, iv)
+            
+            cipher.init(Cipher.DECRYPT_MODE, aesKey, spec)
+            val decryptedBytes = cipher.doFinal(encryptedData)
+            
+            String(decryptedBytes, Charsets.UTF_8)
+        } catch (e: Exception) {
+            encryptedBase64
+        }
+    }
+}
+
+/**
+ * Basic encrypted storage for local private keys. 
+ * Note: In a production app, use EncryptedSharedPreferences from Jetpack Security.
+ */
+class EncryptedPrefs(context: Context) {
+    private val prefs = context.getSharedPreferences("megachat_secure_storage", Context.MODE_PRIVATE)
+
+    fun savePrivateKey(privateKey: String) {
+        prefs.edit().putString("e2ee_private_key", privateKey).apply()
+    }
+
+    fun getPrivateKey(): String? {
+        return prefs.getString("e2ee_private_key", null)
+    }
+
+    fun savePublicKey(publicKey: String) {
+        prefs.edit().putString("e2ee_public_key", publicKey).apply()
+    }
+
+    fun getPublicKey(): String? {
+        return prefs.getString("e2ee_public_key", null)
+    }
+
+    fun save(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+
+    fun get(key: String): String? {
+        return prefs.getString(key, null)
+    }
+
+    fun remove(key: String) {
+        prefs.edit().remove(key).apply()
+    }
+}
