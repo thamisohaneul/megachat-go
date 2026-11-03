@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MegaChat Go</title>
+<meta property="og:title" content="MegaChat Go">
+<meta property="og:image" content="https://megachat-go.vercel.app/og.png">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+body{font-family:system-ui;max-width:480px;margin:0 auto;padding:16px}
+img.avatar{width:80px;height:80px;border-radius:40px;object-fit:cover}
+.grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-top:20px}
+.grid img{width:100%;aspect-ratio:1/1;object-fit:cover}
+button{width:100%;padding:10px;border-radius:20px;border:1px solid #ccc;background:white;margin-top:16px}
+</style>
+</head>
+<body>
+<div id="app">Loading profile...</div>
+<script>
+const supabase = window.supabase.createClient(
+  "https://oytqbkxndblzhouumiuo.supabase.co",
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im95dHFia3huZGJsemhvdXVtaXVvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE1NzI3MjQsImV4cCI6MjEwNzE0ODcyNH0.TJiXLu5_QEEpdSVddbIPvq0LavxIjX5K5xqG8wl8f58"
+);
+
+async function load(){
+  const path = window.location.pathname; // /@tebogo_seroke
+  const username = path.replace("/@","").replace("/","").toLowerCase();
+  if(!username || username === ""){ document.getElementById("app").innerHTML = "<h2>MegaChat Go</h2><p>Share your profile: /@username</p>"; return; }
+  
+  const { data, error } = await supabase.from("profiles").select("id, username, full_name, avatar_url, bio").eq("username", username).single();
+  if(error || !data){ document.getElementById("app").innerHTML = `<h2>User not found</h2><p>@${username}</p><a href="/">Go Home</a>`; return; }
+  
+  document.title = data.full_name + " (@" + data.username + ")";
+  
+  const { data: posts } = await supabase.from("posts").select("id, image_url").eq("user_id", data.id).order("created_at", {ascending:false}).limit(10);
+  
+  let html = `<img class="avatar" src="${data.avatar_url}"><h1>${data.full_name}</h1><p style="color:gray">@${data.username}</p><p>${data.bio||""}</p><button onclick="share()">Share Profile</button><div class="grid">`;
+  (posts||[]).forEach(p=>{ html += `<img src="${p.image_url}">`; });
+  html += `</div>`;
+  document.getElementById("app").innerHTML = html;
+  window._profile = data;
+}
+
+function share(){
+  const url = window.location.origin + "/@" + window._profile.username;
+  if(navigator.share){ navigator.share({title: window._profile.full_name, url}); }
+  else { navigator.clipboard.writeText(url); alert("Copied: "+url); }
+}
+
+load();
+</script>
+</body>
+</html>
