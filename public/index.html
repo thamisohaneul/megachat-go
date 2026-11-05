@@ -25,6 +25,28 @@ const supabase = window.supabase.createClient(
 
 async function load(){
   const path = window.location.pathname; // /@tebogo_seroke
+  
+  // --- POSTS - Short like Facebook /s/ID ---
+  if(path.startsWith("/s/") || path.startsWith("/share/")){
+    const sid = path.replace("/s/","").replace("/share/","").replace("/","").trim();
+    const {data:post} = await supabase.from("posts").select("*").eq("share_link_id", sid).single();
+    if(!post){ document.getElementById("app").innerHTML = "<h2>Post not found</h2>"; return; }
+    const ownerId = post.user_id || post.author_id;
+    const {data:profile} = await supabase.from("profiles").select("*").eq("id", ownerId).single();
+    document.getElementById("app").innerHTML = `<img class="avatar" src="${profile.avatar_url}"><h3>${profile.full_name}</h3><p style="color:gray">@${profile.username}</p><img src="${post.image_url}" style="width:100%;border-radius:12px;margin-top:10px"><p>${post.content||""}</p><p>❤️ ${post.likes_count||0} | 💬 ${post.comments_count||0}</p>`;
+    return;
+  }
+
+  // --- POSTS - Long /p/ID ---
+  if(path.startsWith("/p/")){
+    const pid = path.replace("/p/","").replace("/","").trim();
+    const {data:post} = await supabase.from("posts").select("*").eq("id", pid).single();
+    const ownerId = post.user_id || post.author_id;
+    const {data:profile} = await supabase.from("profiles").select("*").eq("id", ownerId).single();
+    document.getElementById("app").innerHTML = `<img class="avatar" src="${profile.avatar_url}"><h3>${profile.full_name}</h3><img src="${post.image_url}" style="width:100%"><p>${post.content||""}</p>`;
+    return;
+  }
+
   const username = path.replace("/@","").replace("/","").toLowerCase();
   if(!username || username === ""){ document.getElementById("app").innerHTML = "<h2>MegaChat Go</h2><p>Share your profile: /@username</p>"; return; }
   
