@@ -24,7 +24,7 @@ jobs:
 
       - name: Restore debug keystore
         run: |
-          base64 --decode debug.keystore.base64 > debug.keystore
+          base64 --decode debug-keystore-base64.txt > debug.keystore
           test -s debug.keystore
           ls -l debug.keystore
 
