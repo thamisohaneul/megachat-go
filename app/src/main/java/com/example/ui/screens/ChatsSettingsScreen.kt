@@ -350,7 +350,7 @@ fun ChatsSettingsScreen(
             .testTag("chats_settings_screen")
     ) {
         ChatsHeaderBar(
-            title = "Chats",
+            title = com.example.data.LocalAppLanguage.current.localizedStrings.chatsTitle,
             isDarkMode = localIsDarkMode,
             backTestTag = "chats_settings_back_button",
             titleTestTag = "chats_settings_header_title",
@@ -816,133 +816,7 @@ private fun ChatThemeSubScreen(
                 }
             }
 
-            // 2. Choose an image from gallery and use as a chat theme for a specific peep
-            Surface(
-                color = cardColor,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(SoftPurpleTint),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PhotoLibrary,
-                                contentDescription = "Choose from gallery",
-                                tint = DeepPurplePrimary
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Custom Gallery Theme for a Peep",
-                                fontFamily = InterFontFamily,
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryTextColor
-                            )
-                            Text(
-                                text = "Choose an image from gallery, then search and select a specific peep",
-                                fontFamily = InterFontFamily,
-                                fontSize = 12.5.sp,
-                                color = secondaryTextColor
-                            )
-                        }
-                    }
-
-                    Button(
-                        onClick = onOpenGalleryForPeep,
-                        colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_theme_choose_gallery_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PhotoLibrary,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Choose from gallery for a specific peep",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    if (peepsWithCustomTheme.isNotEmpty()) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Text(
-                            text = "Active Peep Gallery Themes (${peepsWithCustomTheme.size})",
-                            fontFamily = InterFontFamily,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = DeepPurplePrimary
-                        )
-                        peepsWithCustomTheme.forEach { (peep, uri) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    .testTag("active_peep_theme_${peep.id}"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                MegaAvatar(
-                                    avatarResName = peep.avatarResName,
-                                    name = peep.name,
-                                    size = 36.dp,
-                                    isOnline = peep.isOnline
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = peep.name,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = primaryTextColor
-                                    )
-                                    Text(
-                                        text = "Custom gallery image applied • ${peep.handle}",
-                                        fontSize = 11.5.sp,
-                                        color = OnlineGreen
-                                    )
-                                }
-                                ChatWallpaperBackground(
-                                    chatBackgroundId = uri,
-                                    isDarkMode = isDarkMode,
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                )
-                                IconButton(
-                                    onClick = { onRemovePeepTheme(peep) },
-                                    modifier = Modifier.testTag("remove_peep_theme_${peep.id}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "Remove custom peep theme",
-                                        tint = MissedCallRed
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            // Gallery themes removed — built-in themes only via Appearance screen.
 
             // 3. Available Themes Provided by the App (Unique Colors & Landscapes)
             val solidStyles = remember { ChatBackgroundStyle.entries.filter { it.category == ChatBackgroundCategory.SOLID_COLOR } }

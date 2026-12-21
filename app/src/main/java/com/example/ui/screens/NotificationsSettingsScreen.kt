@@ -1,18 +1,18 @@
 package com.example.ui.screens
 
 import android.content.Context
+import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,65 +21,68 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.NotificationCategoryPrefs
-import com.example.data.NotificationVibrateOption
 import com.example.data.UserProfileState
+import com.example.network.SupabaseClient
 import com.example.ui.components.MegaNotificationHelper
-import com.example.ui.components.TransparentNotificationAppIcon
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.InterFontFamily
 import com.example.viewmodel.MegaViewModel
+import com.megachatgo.data.EncryptedPrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 
-private enum class NotificationSectionTarget(val title: String, val tagPrefix: String) {
-    MESSAGES("Messages", "messages"),
-    GROUPS("Groups", "groups"),
-    STORY("Story", "story")
-}
+@Serializable
+data class NotificationSettingsRow(
+    val notif_messages: Boolean? = true,
+    val notif_calls: Boolean? = true,
+    val notif_live: Boolean? = true,
+    val notif_likes: Boolean? = false,
+    val notif_comments: Boolean? = false,
+    val notif_follows: Boolean? = false,
+    val notif_reposts: Boolean? = false
+)
 
 /**
- * Full-screen Notifications settings screen displaying:
- * 1. Messages section:
- *    - Conversation tones (toggle ON or OFF)
- *    - Notification tone (toggle ON or OFF)
- *    - Vibrate (• Off • Default • Short • Long — opens in a half-screen bottom sheet)
- *    - Use high priority notifications (show previews of notifications at the top of the screen)
- *    - Reaction notification (show notifications for reactions to messages you send/receive)
- * 2. Groups section:
- *    - Same 5 customizable settings as above for Groups
- * 3. Story section:
- *    - Same 5 customizable settings as above for Story
+ * Settings > Notifications Screen.
+ * Displays Deep Purple toggles when ON, Grey when OFF for:
+ * - Messages: ON (default) - "Pop-up + Sound"
+ * - Calls: ON (default) - "Pop-up + Ring"
+ * - Live: ON (default) - "Pop-up + Sound"
+ * - Likes: OFF (default = SILENT) - "Silent - Tray only", with hint "OFF = Silent, no pop-up. ON = Pop-up!"
+ * - Comments: OFF (default = SILENT)
+ * - Follows: OFF (default = SILENT)
+ * - Reposts: OFF (default = SILENT)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,92 +95,128 @@ fun NotificationsSettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val asyncPrefs = remember(context) {
         context.getSharedPreferences(MegaViewModel.PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    var messagesPrefs by remember(profile.messagesNotifications) {
-        mutableStateOf(profile.messagesNotifications)
+    var notifMessages by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_messages", profile.notifMessages))
     }
-    var groupsPrefs by remember(profile.groupsNotifications) {
-        mutableStateOf(profile.groupsNotifications)
+    var notifCalls by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_calls", profile.notifCalls))
     }
-    var storyPrefs by remember(profile.storyNotifications) {
-        mutableStateOf(profile.storyNotifications)
+    var notifLive by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_live", profile.notifLive))
     }
-
-    var activeVibrateTarget by remember { mutableStateOf<NotificationSectionTarget?>(null) }
-    var showMoreMenu by remember { mutableStateOf(false) }
+    var notifLikes by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_likes", profile.notifLikes))
+    }
+    var notifComments by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_comments", profile.notifComments))
+    }
+    var notifFollows by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_follows", profile.notifFollows))
+    }
+    var notifReposts by remember {
+        mutableStateOf(asyncPrefs.getBoolean("notif_reposts", profile.notifReposts))
+    }
 
     BackHandler {
-        if (activeVibrateTarget != null) {
-            activeVibrateTarget = null
-        } else if (showMoreMenu) {
-            showMoreMenu = false
-        } else {
-            onBack()
+        onBack()
+    }
+
+    // Helper to resolve current user ID
+    fun resolveCurrentUserId(): String {
+        if (profile.id.isNotBlank() && profile.id != "guest") return profile.id
+        SupabaseClient.auth.currentUserOrNull()?.id?.takeIf { it.isNotBlank() }?.let { return it }
+        runCatching { EncryptedPrefs(context).get("current_uid") }.getOrNull()?.takeIf { !it.isNullOrBlank() }?.let { return it }
+        return ""
+    }
+
+    // Query notification settings from Supabase profiles table on screen open
+    LaunchedEffect(Unit) {
+        val meId = resolveCurrentUserId()
+        if (meId.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val row = SupabaseClient.from("profiles")
+                        .select("notif_messages,notif_calls,notif_live,notif_likes,notif_comments,notif_follows,notif_reposts") {
+                            filter { eq("id", meId) }
+                        }
+                        .decodeList<NotificationSettingsRow>()
+                        .firstOrNull()
+
+                    if (row != null) {
+                        withContext(Dispatchers.Main) {
+                            row.notif_messages?.let {
+                                notifMessages = it
+                                asyncPrefs.edit().putBoolean("notif_messages", it).apply()
+                            }
+                            row.notif_calls?.let {
+                                notifCalls = it
+                                asyncPrefs.edit().putBoolean("notif_calls", it).apply()
+                            }
+                            row.notif_live?.let {
+                                notifLive = it
+                                asyncPrefs.edit().putBoolean("notif_live", it).apply()
+                            }
+                            row.notif_likes?.let {
+                                notifLikes = it
+                                asyncPrefs.edit().putBoolean("notif_likes", it).apply()
+                            }
+                            row.notif_comments?.let {
+                                notifComments = it
+                                asyncPrefs.edit().putBoolean("notif_comments", it).apply()
+                            }
+                            row.notif_follows?.let {
+                                notifFollows = it
+                                asyncPrefs.edit().putBoolean("notif_follows", it).apply()
+                            }
+                            row.notif_reposts?.let {
+                                notifReposts = it
+                                asyncPrefs.edit().putBoolean("notif_reposts", it).apply()
+                            }
+                        }
+                    }
+                }.onFailure { e ->
+                    Log.d("NotificationsSettings", "Failed to query profiles notification settings: ${e.message}")
+                }
+            }
         }
     }
 
-    val serializePrefs: (NotificationCategoryPrefs) -> String = { p ->
-        listOf(
-            p.conversationTones.toString(),
-            p.notificationTone.toString(),
-            p.vibrate.name,
-            p.highPriorityNotifications.toString(),
-            p.reactionNotifications.toString()
-        ).joinToString("|")
-    }
+    val updateSetting: (String, Boolean) -> Unit = { column, nextVal ->
+        when (column) {
+            "notif_messages" -> notifMessages = nextVal
+            "notif_calls" -> notifCalls = nextVal
+            "notif_live" -> notifLive = nextVal
+            "notif_likes" -> notifLikes = nextVal
+            "notif_comments" -> notifComments = nextVal
+            "notif_follows" -> notifFollows = nextVal
+            "notif_reposts" -> notifReposts = nextVal
+        }
+        asyncPrefs.edit().putBoolean(column, nextVal).apply()
 
-    val saveMessagesPrefs: (NotificationCategoryPrefs) -> Unit = { updated ->
-        messagesPrefs = updated
-        asyncPrefs.edit()
-            .putString(MegaViewModel.KEY_MSG_NOTIF_PREFS, serializePrefs(updated))
-            .apply()
-        onUpdateMessagesNotifications(updated)
-    }
-
-    val saveGroupsPrefs: (NotificationCategoryPrefs) -> Unit = { updated ->
-        groupsPrefs = updated
-        asyncPrefs.edit()
-            .putString(MegaViewModel.KEY_GRP_NOTIF_PREFS, serializePrefs(updated))
-            .apply()
-        onUpdateGroupsNotifications(updated)
-    }
-
-    val saveStoryPrefs: (NotificationCategoryPrefs) -> Unit = { updated ->
-        storyPrefs = updated
-        asyncPrefs.edit()
-            .putString(MegaViewModel.KEY_STORY_NOTIF_PREFS, serializePrefs(updated))
-            .apply()
-        onUpdateStoryNotifications(updated)
-    }
-
-    val resetAllNotificationSettings: () -> Unit = {
-        val defaults = NotificationCategoryPrefs()
-        val serializedDefault = serializePrefs(defaults)
-        messagesPrefs = defaults
-        groupsPrefs = defaults
-        storyPrefs = defaults
-        asyncPrefs.edit()
-            .putString(MegaViewModel.KEY_MSG_NOTIF_PREFS, serializedDefault)
-            .putString(MegaViewModel.KEY_GRP_NOTIF_PREFS, serializedDefault)
-            .putString(MegaViewModel.KEY_STORY_NOTIF_PREFS, serializedDefault)
-            .apply()
-        onUpdateMessagesNotifications(defaults)
-        onUpdateGroupsNotifications(defaults)
-        onUpdateStoryNotifications(defaults)
-        onResetNotificationSettings()
+        coroutineScope.launch(Dispatchers.IO) {
+            val meId = resolveCurrentUserId()
+            if (meId.isNotBlank()) {
+                runCatching {
+                    SupabaseClient.from("profiles").update(mapOf(column to nextVal)) {
+                        filter { eq("id", meId) }
+                    }
+                }.onFailure { e ->
+                    Log.e("NotificationsSettings", "Failed to update $column=$nextVal for $meId: ${e.message}")
+                }
+            }
+        }
     }
 
     val backgroundColor = MaterialTheme.colorScheme.background
-    val cardColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-        alpha = if (profile.isDarkMode) 0.55f else 0.45f
-    )
     val primaryTextColor = MaterialTheme.colorScheme.onBackground
     val secondaryTextColor = MaterialTheme.colorScheme.onSurfaceVariant
     val dividerColor = MaterialTheme.colorScheme.outline.copy(
-        alpha = if (profile.isDarkMode) 0.3f else 0.25f
+        alpha = if (profile.isDarkMode) 0.3f else 0.2f
     )
 
     Column(
@@ -186,7 +225,7 @@ fun NotificationsSettingsScreen(
             .background(backgroundColor)
             .testTag("notifications_settings_screen")
     ) {
-        // Top Header Bar: Notifications signature moved up in line with Chats (top = 0.dp, bottom = 2.dp, 20.sp SemiBold)
+        // Top Header Bar
         Surface(
             color = if (profile.isDarkMode) Color(0xFF1A0B2E) else Color.White,
             tonalElevation = 1.dp
@@ -195,13 +234,13 @@ fun NotificationsSettingsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, top = 0.dp, bottom = 2.dp),
+                        .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = onBack,
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .testTag("notifications_settings_back_button")
                     ) {
                         Icon(
@@ -214,110 +253,62 @@ fun NotificationsSettingsScreen(
                     Spacer(modifier = Modifier.width(4.dp))
 
                     Text(
-                        text = "Notifications",
+                        text = com.example.data.LocalAppLanguage.current.localizedStrings.notificationsTitle,
                         fontFamily = InterFontFamily,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("notifications_settings_header_title")
+                        color = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E)
                     )
-
-                    Box {
-                        IconButton(
-                            onClick = { showMoreMenu = true },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("notifications_more_menu_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "More options",
-                                tint = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E)
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                            modifier = Modifier.testTag("notifications_more_dropdown_menu")
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Reset settings",
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 15.sp
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.RestartAlt,
-                                        contentDescription = null,
-                                        tint = DeepPurplePrimary
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    resetAllNotificationSettings()
-                                },
-                                modifier = Modifier.testTag("notifications_reset_settings_menu_item")
-                            )
-                        }
-                    }
                 }
-
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                )
+                HorizontalDivider(color = dividerColor, thickness = 0.8.dp)
             }
         }
 
-        // Full-Screen Scrollable Content for Messages, Groups, and Story with balanced spacing
+        // Toggles List
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(vertical = 4.dp)
         ) {
-            // Official MegaChat Go Notification Icon Preview (Status Bar, Notification Shade, Lock Screen & Heads-Up)
-            Surface(
-                color = cardColor,
-                shape = RoundedCornerShape(18.dp),
+            // Notification Preview Card
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .clickable {
-                        MegaNotificationHelper.postSampleNotification(
+                        MegaNotificationHelper.postAppNotification(
                             context = context,
-                            senderName = "Tebogo Seroke",
-                            messageText = "MegaChat Go Version 1.0.0+1 is live ⚡",
-                            highPriority = messagesPrefs.highPriorityNotifications,
-                            chatId = "chat_tebogo",
-                            showInAppHeadsUp = true,
-                            isChatNotification = true
+                            title = "Tebogo Seroke",
+                            message = "MegaChat Go Version 1.0.0+1 is live ⚡",
+                            showInAppHeadsUp = true
                         )
                     }
-                    .testTag("notifications_transparent_icon_preview_card")
+                    .testTag("notifications_transparent_icon_preview_card"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (profile.isDarkMode) Color(0xFF2E1065) else Color(0xFFF3E8FF)
+                )
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TransparentNotificationAppIcon(
-                        size = 42.dp
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_notification_megachat_transparent),
+                        contentDescription = "Notification App Icon",
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("transparent_notification_app_icon")
                     )
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Tebogo Seroke",
                             fontFamily = InterFontFamily,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             color = primaryTextColor
                         )
@@ -325,411 +316,173 @@ fun NotificationsSettingsScreen(
                         Text(
                             text = "MegaChat Go Version 1.0.0+1 is live ⚡",
                             fontFamily = InterFontFamily,
-                            fontSize = 12.sp,
-                            color = secondaryTextColor
-                        )
-                    }
-                }
-            }
-
-            // 1. Messages Section
-            NotificationCategorySectionCard(
-                sectionTitle = "Messages",
-                tagPrefix = NotificationSectionTarget.MESSAGES.tagPrefix,
-                prefs = messagesPrefs,
-                cardColor = cardColor,
-                primaryTextColor = primaryTextColor,
-                secondaryTextColor = secondaryTextColor,
-                dividerColor = dividerColor,
-                onToggleConversationTones = { enabled ->
-                    saveMessagesPrefs(messagesPrefs.copy(conversationTones = enabled))
-                },
-                onToggleNotificationTone = { enabled ->
-                    saveMessagesPrefs(messagesPrefs.copy(notificationTone = enabled))
-                },
-                onOpenVibrateHalfScreen = {
-                    activeVibrateTarget = NotificationSectionTarget.MESSAGES
-                },
-                onToggleHighPriority = { enabled ->
-                    saveMessagesPrefs(messagesPrefs.copy(highPriorityNotifications = enabled))
-                },
-                onToggleReactionNotification = { enabled ->
-                    saveMessagesPrefs(messagesPrefs.copy(reactionNotifications = enabled))
-                }
-            )
-
-            // 2. Groups Section
-            NotificationCategorySectionCard(
-                sectionTitle = "Groups",
-                tagPrefix = NotificationSectionTarget.GROUPS.tagPrefix,
-                prefs = groupsPrefs,
-                cardColor = cardColor,
-                primaryTextColor = primaryTextColor,
-                secondaryTextColor = secondaryTextColor,
-                dividerColor = dividerColor,
-                onToggleConversationTones = { enabled ->
-                    saveGroupsPrefs(groupsPrefs.copy(conversationTones = enabled))
-                },
-                onToggleNotificationTone = { enabled ->
-                    saveGroupsPrefs(groupsPrefs.copy(notificationTone = enabled))
-                },
-                onOpenVibrateHalfScreen = {
-                    activeVibrateTarget = NotificationSectionTarget.GROUPS
-                },
-                onToggleHighPriority = { enabled ->
-                    saveGroupsPrefs(groupsPrefs.copy(highPriorityNotifications = enabled))
-                },
-                onToggleReactionNotification = { enabled ->
-                    saveGroupsPrefs(groupsPrefs.copy(reactionNotifications = enabled))
-                }
-            )
-
-            // 3. Story Section
-            NotificationCategorySectionCard(
-                sectionTitle = "Story",
-                tagPrefix = NotificationSectionTarget.STORY.tagPrefix,
-                prefs = storyPrefs,
-                cardColor = cardColor,
-                primaryTextColor = primaryTextColor,
-                secondaryTextColor = secondaryTextColor,
-                dividerColor = dividerColor,
-                onToggleConversationTones = { enabled ->
-                    saveStoryPrefs(storyPrefs.copy(conversationTones = enabled))
-                },
-                onToggleNotificationTone = { enabled ->
-                    saveStoryPrefs(storyPrefs.copy(notificationTone = enabled))
-                },
-                onOpenVibrateHalfScreen = {
-                    activeVibrateTarget = NotificationSectionTarget.STORY
-                },
-                onToggleHighPriority = { enabled ->
-                    saveStoryPrefs(storyPrefs.copy(highPriorityNotifications = enabled))
-                },
-                onToggleReactionNotification = { enabled ->
-                    saveStoryPrefs(storyPrefs.copy(reactionNotifications = enabled))
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-
-    // Half-screen bottom sheet for Vibrate (• Off • Default • Short • Long)
-    activeVibrateTarget?.let { target ->
-        val currentVibrate = when (target) {
-            NotificationSectionTarget.MESSAGES -> messagesPrefs.vibrate
-            NotificationSectionTarget.GROUPS -> groupsPrefs.vibrate
-            NotificationSectionTarget.STORY -> storyPrefs.vibrate
-        }
-        val onSelectVibrate: (NotificationVibrateOption) -> Unit = { selected ->
-            when (target) {
-                NotificationSectionTarget.MESSAGES ->
-                    saveMessagesPrefs(messagesPrefs.copy(vibrate = selected))
-                NotificationSectionTarget.GROUPS ->
-                    saveGroupsPrefs(groupsPrefs.copy(vibrate = selected))
-                NotificationSectionTarget.STORY ->
-                    saveStoryPrefs(storyPrefs.copy(vibrate = selected))
-            }
-            activeVibrateTarget = null
-        }
-
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        ModalBottomSheet(
-            onDismissRequest = { activeVibrateTarget = null },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            modifier = Modifier.testTag("notifications_vibrate_half_screen")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 290.dp)
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Vibrate",
-                            fontFamily = InterFontFamily,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryTextColor,
-                            modifier = Modifier.testTag("vibrate_sheet_title")
-                        )
-                        Text(
-                            text = "${target.title} notifications",
-                            fontFamily = InterFontFamily,
-                            fontSize = 12.5.sp,
-                            color = secondaryTextColor
-                        )
-                    }
-                    IconButton(onClick = { activeVibrateTarget = null }) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close",
-                            tint = secondaryTextColor
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                NotificationVibrateOption.entries.forEach { option ->
-                    val isSelected = currentVibrate == option
-                    val optionTag = "vibrate_option_${option.name.lowercase()}"
-                    Surface(
-                        onClick = { onSelectVibrate(option) },
-                        color = if (isSelected) {
-                            DeepPurplePrimary.copy(alpha = 0.12f)
-                        } else {
-                            Color.Transparent
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(optionTag)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = isSelected,
-                                onClick = { onSelectVibrate(option) },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = DeepPurplePrimary
-                                )
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = option.label,
-                                fontFamily = InterFontFamily,
-                                fontSize = 15.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = primaryTextColor
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(
-                        onClick = { activeVibrateTarget = null },
-                        modifier = Modifier.testTag("vibrate_sheet_cancel")
-                    ) {
-                        Text(
-                            text = "Cancel",
-                            color = DeepPurplePrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun NotificationCategorySectionCard(
-    sectionTitle: String,
-    tagPrefix: String,
-    prefs: NotificationCategoryPrefs,
-    cardColor: Color,
-    primaryTextColor: Color,
-    secondaryTextColor: Color,
-    dividerColor: Color,
-    onToggleConversationTones: (Boolean) -> Unit,
-    onToggleNotificationTone: (Boolean) -> Unit,
-    onOpenVibrateHalfScreen: () -> Unit,
-    onToggleHighPriority: (Boolean) -> Unit,
-    onToggleReactionNotification: (Boolean) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("notifications_section_$tagPrefix"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            text = sectionTitle,
-            fontFamily = InterFontFamily,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            color = DeepPurplePrimary,
-            modifier = Modifier
-                .padding(start = 4.dp)
-                .testTag("${tagPrefix}_section_header")
-        )
-
-        Surface(
-            color = cardColor,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // 1. Conversation tones = The user toggles it ON or OFF
-                NotificationSwitchRow(
-                    title = "Conversation tones",
-                    subtitle = "Play sounds for incoming and outgoing messages",
-                    checked = prefs.conversationTones,
-                    primaryTextColor = primaryTextColor,
-                    secondaryTextColor = secondaryTextColor,
-                    rowTestTag = "${tagPrefix}_conversation_tones_row",
-                    switchTestTag = "${tagPrefix}_conversation_tones_switch",
-                    onCheckedChange = onToggleConversationTones
-                )
-
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = dividerColor,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-
-                // 2. Notification tone = toggles ON or OFF
-                NotificationSwitchRow(
-                    title = "Notification tone",
-                    subtitle = if (prefs.notificationTone) "On • Default notification sound" else "Off",
-                    checked = prefs.notificationTone,
-                    primaryTextColor = primaryTextColor,
-                    secondaryTextColor = secondaryTextColor,
-                    rowTestTag = "${tagPrefix}_notification_tone_row",
-                    switchTestTag = "${tagPrefix}_notification_tone_switch",
-                    onCheckedChange = onToggleNotificationTone
-                )
-
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = dividerColor,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-
-                // 3. Vibrate = • Off • Default • Short • Long (opens half screen)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenVibrateHalfScreen() }
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("${tagPrefix}_vibrate_row")
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Vibrate",
-                            fontFamily = InterFontFamily,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = primaryTextColor
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = prefs.vibrate.label,
-                            fontFamily = InterFontFamily,
                             fontSize = 13.sp,
-                            color = secondaryTextColor,
-                            modifier = Modifier.testTag("${tagPrefix}_vibrate_value")
+                            color = secondaryTextColor
                         )
                     }
                 }
-
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = dividerColor,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-
-                // 4. Use high priority notifications = show previews of notifications at the top of the screen
-                NotificationSwitchRow(
-                    title = "Use high priority notifications",
-                    subtitle = "Show previews of notifications at the top of the screen",
-                    checked = prefs.highPriorityNotifications,
-                    primaryTextColor = primaryTextColor,
-                    secondaryTextColor = secondaryTextColor,
-                    rowTestTag = "${tagPrefix}_high_priority_row",
-                    switchTestTag = "${tagPrefix}_high_priority_switch",
-                    onCheckedChange = onToggleHighPriority
-                )
-
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = dividerColor,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-
-                // 5. Reaction notification = show notifications for reactions to messages you send/receive
-                NotificationSwitchRow(
-                    title = "Reaction notification",
-                    subtitle = "Show notifications for reactions to messages you send/receive",
-                    checked = prefs.reactionNotifications,
-                    primaryTextColor = primaryTextColor,
-                    secondaryTextColor = secondaryTextColor,
-                    rowTestTag = "${tagPrefix}_reaction_notification_row",
-                    switchTestTag = "${tagPrefix}_reaction_notification_switch",
-                    onCheckedChange = onToggleReactionNotification
-                )
             }
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+
+            // 1. Messages: ON (default) - "Pop-up + Sound"
+            NotificationToggleItem(
+                title = "Messages",
+                subtitle = if (notifMessages) "Pop-up + Sound" else "Silent - Tray only",
+                checked = notifMessages,
+                onCheckedChange = { updateSetting("notif_messages", it) },
+                testTag = "notif_toggle_messages",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 2. Calls: ON (default) - "Pop-up + Ring"
+            NotificationToggleItem(
+                title = "Calls",
+                subtitle = if (notifCalls) "Pop-up + Ring" else "Silent - Tray only",
+                checked = notifCalls,
+                onCheckedChange = { updateSetting("notif_calls", it) },
+                testTag = "notif_toggle_calls",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 3. Live: ON (default) - "Pop-up + Sound"
+            NotificationToggleItem(
+                title = "Live",
+                subtitle = if (notifLive) "Pop-up + Sound" else "Silent - Tray only",
+                checked = notifLive,
+                onCheckedChange = { updateSetting("notif_live", it) },
+                testTag = "notif_toggle_live",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 4. Likes: OFF (default = SILENT) - "Silent - Tray only" + Hint text
+            NotificationToggleItem(
+                title = "Likes",
+                subtitle = if (notifLikes) "Pop-up + Sound" else "Silent - Tray only",
+                checked = notifLikes,
+                onCheckedChange = { updateSetting("notif_likes", it) },
+                testTag = "notif_toggle_likes",
+                helperText = "OFF = Silent, no pop-up. ON = Pop-up!",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 5. Comments: OFF (default = SILENT)
+            NotificationToggleItem(
+                title = "Comments",
+                subtitle = if (notifComments) "Pop-up + Sound" else "Silent - Tray only",
+                checked = notifComments,
+                onCheckedChange = { updateSetting("notif_comments", it) },
+                testTag = "notif_toggle_comments",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 6. Follows: OFF (default = SILENT)
+            NotificationToggleItem(
+                title = "Follows",
+                subtitle = if (notifFollows) "Pop-up + Sound" else "Silent - Tray only",
+                checked = notifFollows,
+                onCheckedChange = { updateSetting("notif_follows", it) },
+                testTag = "notif_toggle_follows",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 7. Reposts: OFF (default = SILENT)
+            NotificationToggleItem(
+                title = "Reposts",
+                subtitle = if (notifReposts) "Pop-up + Sound" else "Silent - Tray only",
+                checked = notifReposts,
+                onCheckedChange = { updateSetting("notif_reposts", it) },
+                testTag = "notif_toggle_reposts",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
 
 @Composable
-private fun NotificationSwitchRow(
+private fun NotificationToggleItem(
     title: String,
     subtitle: String,
     checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
     primaryTextColor: Color,
     secondaryTextColor: Color,
-    rowTestTag: String,
-    switchTestTag: String,
-    onCheckedChange: (Boolean) -> Unit
+    helperText: String? = null,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
+    Surface(
+        color = Color.Transparent,
+        modifier = modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 14.dp)
-            .testTag(rowTestTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontFamily = InterFontFamily,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = primaryTextColor
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                fontFamily = InterFontFamily,
-                fontSize = 12.5.sp,
-                color = secondaryTextColor
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 16.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = InterFontFamily,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primaryTextColor
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.sp,
+                    color = secondaryTextColor
+                )
+                if (helperText != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = helperText,
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (checked) DeepPurplePrimary else secondaryTextColor.copy(alpha = 0.85f),
+                        modifier = Modifier.testTag("notif_likes_hint_text")
+                    )
+                }
+            }
+
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = DeepPurplePrimary,
+                    checkedBorderColor = Color.Transparent,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = Color(0xFF9E9E9E),
+                    uncheckedBorderColor = Color.Transparent
+                ),
+                modifier = Modifier.testTag(testTag)
             )
         }
-
-        Spacer(modifier = Modifier.width(12.dp))
-
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = DeepPurplePrimary
-            ),
-            modifier = Modifier.testTag(switchTestTag)
-        )
     }
 }

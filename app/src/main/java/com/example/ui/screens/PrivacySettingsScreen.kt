@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,7 +86,7 @@ private enum class PrivacySubScreen {
 
 /**
  * Full-screen Privacy settings view with NO top-right 3-dot menu and nested sub-screens for:
- * 1. Read receipts (WhatsApp-style tick color hiding when toggled ON)
+ * 1. Ghost Mode 👻 (Read others' messages without updating is_read/read receipts, while still seeing green ticks when others read yours)
  * 2. Chat lock (Step 1: Create Chat PIN -> Step 2: Search or select from suggested first 5 peeps messaged lately)
  * 3. Profile picture (Public, Peeps, Conversational peeps, Peeps but excluding [with search & suggested first 5 peeps], No one only me)
  * 4. Story (Choose directly from Public, Peeps, Conversational peeps, Peeps but excluding [with search & suggested first 5 peeps] — NO "No one only me")
@@ -97,6 +98,7 @@ fun PrivacySettingsScreen(
     chats: List<ChatThreadEntity> = emptyList(),
     peeps: List<PeepEntity> = emptyList(),
     onSetHideReadReceipts: (Boolean) -> Unit = {},
+    onSetGhostMode: ((Boolean) -> Unit)? = null,
     onSetChatLockPin: (String, String) -> Unit = { _, _ -> },
     onSetChatLockPinWithSecurity: ((String, String, String, String) -> Unit)? = null,
     onRemoveChatLockPin: (String) -> Unit = {},
@@ -119,7 +121,7 @@ fun PrivacySettingsScreen(
     }
 
     // Local fallback state when rendered standalone in unit tests
-    var localHideReadReceipts by remember(profile.hideReadReceipts) { mutableStateOf(profile.hideReadReceipts) }
+    var localGhostMode by remember(profile.ghostMode) { mutableStateOf(profile.ghostMode) }
     var localLockedChatPins by remember(profile.lockedChatPins) { mutableStateOf(profile.lockedChatPins) }
     var localProfilePicPrivacy by remember(profile.profilePicPrivacy) { mutableStateOf(profile.profilePicPrivacy) }
     var localExcludedProfilePicIds by remember(profile.excludedProfilePicPeepIds) {
@@ -358,7 +360,7 @@ fun PrivacySettingsScreen(
     ) {
         // Top App Bar: Left Back Arrow + "Privacy" title ONLY (NO 3 dots at top right corner!)
         PrivacyHeaderBar(
-            title = "Privacy",
+            title = com.example.data.LocalAppLanguage.current.localizedStrings.privacyTitle,
             isDarkMode = profile.isDarkMode,
             backTestTag = "privacy_back_button",
             titleTestTag = "privacy_header_title",
@@ -372,21 +374,25 @@ fun PrivacySettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Read receipts (WhatsApp-style tick color hiding when toggled ON)
+            // 1. Ghost Mode 👻
             Surface(
                 color = cardColor,
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("privacy_section_read_receipts")
+                    .testTag("privacy_section_ghost_mode")
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            val next = !localHideReadReceipts
-                            localHideReadReceipts = next
-                            onSetHideReadReceipts(next)
+                            val next = !localGhostMode
+                            localGhostMode = next
+                            if (onSetGhostMode != null) {
+                                onSetGhostMode(next)
+                            } else {
+                                onSetHideReadReceipts(next)
+                            }
                         }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -404,26 +410,22 @@ fun PrivacySettingsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.DoneAll,
-                                contentDescription = "Read receipts",
-                                tint = if (localHideReadReceipts) secondaryTextColor else DeepPurplePrimary
+                                imageVector = Icons.Filled.VisibilityOff,
+                                contentDescription = "Ghost Mode",
+                                tint = if (localGhostMode) DeepPurplePrimary else secondaryTextColor
                             )
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column {
                             Text(
-                                text = "Read receipts",
+                                text = "Ghost Mode 👻",
                                 fontFamily = InterFontFamily,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = primaryTextColor
                             )
                             Text(
-                                text = if (localHideReadReceipts) {
-                                    "ON • Tick read colors are hidden so users can't see when messages are read"
-                                } else {
-                                    "Toggle ON so users can't see when others have read their messages (hides tick color)"
-                                },
+                                text = "You can see when others read your messages, but they can't see when you read theirs.",
                                 fontFamily = InterFontFamily,
                                 fontSize = 12.5.sp,
                                 color = secondaryTextColor
@@ -434,16 +436,20 @@ fun PrivacySettingsScreen(
                     Spacer(modifier = Modifier.width(10.dp))
 
                     Switch(
-                        checked = localHideReadReceipts,
+                        checked = localGhostMode,
                         onCheckedChange = {
-                            localHideReadReceipts = it
-                            onSetHideReadReceipts(it)
+                            localGhostMode = it
+                            if (onSetGhostMode != null) {
+                                onSetGhostMode(it)
+                            } else {
+                                onSetHideReadReceipts(it)
+                            }
                         },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = DeepPurplePrimary
                         ),
-                        modifier = Modifier.testTag("privacy_read_receipts_switch")
+                        modifier = Modifier.testTag("privacy_ghost_mode_switch")
                     )
                 }
             }
@@ -1104,18 +1110,15 @@ private fun ChatLockSubScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                val headerLabel = if (isPasswordVerifiedToViewPin) {
-                                    "Chat PIN ($activePin) • Color: ${activeFavouriteColor.ifBlank { "Saved" }}"
-                                } else {
-                                    "Chat PIN Active • Protected"
+                                if (isPasswordVerifiedToViewPin) {
+                                    Text(
+                                        text = "Chat PIN ($activePin) • Color: ${activeFavouriteColor.ifBlank { "Saved" }}",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryTextColor
+                                    )
                                 }
-                                Text(
-                                    text = headerLabel,
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryTextColor
-                                )
                                 Text(
                                     text = if (isPasswordVerifiedToViewPin) "PIN & Backup answer revealed" else "Search or select peeps below to lock their chats",
                                     fontFamily = InterFontFamily,

@@ -1,9 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.isSystemInDarkTheme
+import java.util.Locale
 import androidx.activity.compose.BackHandler
 import com.example.data.PeepEntity
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -20,6 +24,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +67,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -114,6 +120,11 @@ import com.example.viewmodel.ActiveCallState
 import com.example.viewmodel.MegaBottomTab
 
 import coil.compose.AsyncImage
+import coil.size.Precision
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 
 fun computeInitialsFromFullName(name: String): String {
@@ -203,23 +214,34 @@ fun MegaAvatar(
     size: Dp = 48.dp,
     isOnline: Boolean = false,
     hasStoryRing: Boolean = false,
+    isStoryViewed: Boolean = false,
     isGroup: Boolean = false,
     groupInitials: String = "",
     isAiBot: Boolean = false,
     onlineDotSize: Dp = 11.dp,
     showOnlineDotCutout: Boolean = true,
     onlineDotTestTag: String? = null,
+    storyRingWidth: Dp = 2.4.dp,
+    storyRingPadding: Dp = 2.5.dp,
+    updatedAt: String? = null,
+    isOwnProfileMedia: Boolean = false,
+    useLogoFallback: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val ringPadding = if (hasStoryRing) 2.5.dp else 0.dp
-    val ringBorder = if (hasStoryRing) 2.4.dp else 0.dp
+    val ringPadding = if (hasStoryRing) storyRingPadding else 0.dp
+    val ringBorder = if (hasStoryRing) storyRingWidth else 0.dp
+    val isDarkTheme = com.example.ui.theme.LocalIsDarkTheme.current
+    val viewedRingColor = if (isDarkTheme) Color(0xFF444444) else Color(0xFFD1D5DB)
     val dynamicStoryRingBrush = remember {
         Brush.sweepGradient(
             colors = listOf(
-                DeepPurplePrimary,
-                DeepPurpleSecondary,
-                Color(0xFFA855F7),
-                DeepPurplePrimary
+                Color(0xFF4C1D95),
+                Color(0xFF6D28D9),
+                Color(0xFF9333EA),
+                Color(0xFFEC4899),
+                Color(0xFFF59E0B),
+                Color(0xFF06B6D4),
+                Color(0xFF4C1D95)
             )
         )
     }
@@ -233,9 +255,12 @@ fun MegaAvatar(
                 .fillMaxSize()
                 .then(
                     if (hasStoryRing) {
-                        Modifier
-                            .border(ringBorder, dynamicStoryRingBrush, CircleShape)
-                            .padding(ringPadding)
+                        val ringModifier = if (isStoryViewed) {
+                            Modifier.border(ringBorder, viewedRingColor, CircleShape)
+                        } else {
+                            Modifier.border(ringBorder, dynamicStoryRingBrush, CircleShape)
+                        }
+                        ringModifier.padding(ringPadding)
                     } else {
                         Modifier
                     }
@@ -243,16 +268,53 @@ fun MegaAvatar(
                 .clip(CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            val drawableId = resolveDrawableId(avatarResName)
-            val isUriAvatar = avatarResName.startsWith("content://") ||
-                avatarResName.startsWith("file://") ||
-                avatarResName.startsWith("http://") ||
-                avatarResName.startsWith("https://")
+            val sanitizedAvatarName = avatarResName.trim().takeIf {
+                it.isNotBlank() &&
+                    !it.equals("null", ignoreCase = true) &&
+                    !it.equals("none", ignoreCase = true) &&
+                    !it.equals("undefined", ignoreCase = true) &&
+                    !(useLogoFallback && it.equals("MC", ignoreCase = true))
+            }.orEmpty()
+            val drawableId = resolveDrawableId(sanitizedAvatarName)
+            val isUriAvatar = sanitizedAvatarName.startsWith("content://") ||
+                sanitizedAvatarName.startsWith("file://") ||
+                sanitizedAvatarName.startsWith("http://") ||
+                sanitizedAvatarName.startsWith("https://")
+            val avatarContext = LocalContext.current
+            val sizePx = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
+            val avatarImageRequest = remember(sanitizedAvatarName, sizePx, isUriAvatar, avatarContext, updatedAt, isOwnProfileMedia) {
+                if (isUriAvatar) {
+                    com.example.cache.SmartMediaCacheManager.buildImageRequest(
+                        context = avatarContext,
+                        rawUrl = sanitizedAvatarName,
+                        updatedAt = updatedAt,
+                        mediaCategory = if (isOwnProfileMedia) com.example.cache.CachedMediaCategory.OWN_AVATAR else com.example.cache.CachedMediaCategory.AVATAR,
+                        isOwnProfileMedia = isOwnProfileMedia,
+                        sizePx = sizePx
+                    )
+                } else null
+            }
             when {
                 isGroup -> {
-                    if (isUriAvatar) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                color = Color(0xFFCFD8DC),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Group,
+                            contentDescription = name,
+                            tint = Color(0xFF54656F),
+                            modifier = Modifier.size(size * 0.62f)
+                        )
+                    }
+                    if (avatarImageRequest != null) {
                         AsyncImage(
-                            model = Uri.parse(avatarResName),
+                            model = avatarImageRequest,
                             contentDescription = name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -264,24 +326,6 @@ fun MegaAvatar(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else {
-                        // WhatsApp style group icon for groups without group photos
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    color = Color(0xFFCFD8DC),
-                                    shape = CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Group,
-                                contentDescription = name,
-                                tint = Color(0xFF54656F),
-                                modifier = Modifier.size(size * 0.62f)
-                            )
-                        }
                     }
                 }
                 isAiBot -> {
@@ -299,14 +343,6 @@ fun MegaAvatar(
                         )
                     }
                 }
-                isUriAvatar -> {
-                    AsyncImage(
-                        model = Uri.parse(avatarResName),
-                        contentDescription = name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
                 drawableId != null -> {
                     Image(
                         painter = painterResource(id = drawableId),
@@ -314,6 +350,28 @@ fun MegaAvatar(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+                useLogoFallback -> {
+                    if (avatarImageRequest != null) {
+                        AsyncImage(
+                            model = avatarImageRequest,
+                            placeholder = painterResource(id = MegaNotificationHelper.EXACT_APP_ICON_RES),
+                            error = painterResource(id = MegaNotificationHelper.EXACT_APP_ICON_RES),
+                            fallback = painterResource(id = MegaNotificationHelper.EXACT_APP_ICON_RES),
+                            contentDescription = name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = MegaNotificationHelper.EXACT_APP_ICON_RES),
+                            contentDescription = name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("avatar_logo_fallback")
+                        )
+                    }
                 }
                 else -> {
                     val initials = if (name.isNotBlank()) {
@@ -338,6 +396,14 @@ fun MegaAvatar(
                             color = DeepPurplePrimary,
                             fontSize = (size.value * 0.36f).sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (avatarImageRequest != null) {
+                        AsyncImage(
+                            model = avatarImageRequest,
+                            contentDescription = name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -365,6 +431,46 @@ fun MegaAvatar(
                             Modifier
                         }
                     )
+            )
+        }
+    }
+}
+
+@Composable
+fun MegaBouncingDots(
+    modifier: Modifier = Modifier,
+    dotColor: Color = DeepPurplePrimary,
+    dotSize: Dp = 7.dp,
+    spacing: Dp = 5.dp,
+    bounceHeight: Dp = 4.dp
+) {
+    val transition = rememberInfiniteTransition(label = "megaBouncingDots")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * kotlin.math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "megaBouncePhase"
+    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val bouncePx = with(density) { bounceHeight.toPx() }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(spacing),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+    ) {
+        for (i in 0..2) {
+            val wave = kotlin.math.sin((phase - i * 1.15f).toDouble()).toFloat()
+            val lift = kotlin.math.max(0f, wave)
+            Box(
+                modifier = Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset(0, (-lift * bouncePx).toInt()) }
+                    .size(dotSize)
+                    .alpha(0.55f + 0.45f * lift)
+                    .clip(CircleShape)
+                    .background(dotColor)
             )
         }
     }
@@ -437,62 +543,82 @@ fun DashedAddStoryItem(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .width(56.dp)
+            .width(76.dp)
             .clickable(onClick = onClick)
             .testTag("add_story_button")
     ) {
         Box(
-            modifier = Modifier.size(42.dp),
+            modifier = Modifier.size(71.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (userName.isNotBlank() || avatarResName.isNotBlank()) {
-                MegaAvatar(
-                    avatarResName = avatarResName,
-                    name = userName.ifBlank { "You" },
-                    size = 42.dp,
-                    isOnline = false,
-                    hasStoryRing = hasStoryRing
-                )
-                if (!hasStoryRing) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawCircle(
-                            color = DeepPurplePrimary,
-                            style = Stroke(
-                                width = 2.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                            )
+            // Own Add Story: NO story ring around avatar! Just plain 60dp avatar with + badge
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                if (userName.isNotBlank() || avatarResName.isNotBlank()) {
+                    MegaAvatar(
+                        avatarResName = avatarResName,
+                        name = userName.ifBlank { "You" },
+                        size = 60.dp,
+                        isOnline = false,
+                        hasStoryRing = false
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(SoftPurpleTint),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Add story",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
-            } else {
-                Canvas(modifier = Modifier.fillMaxSize()) {
+            }
+
+            // Dashed outline if no active story
+            if (!hasStoryRing) {
+                Canvas(modifier = Modifier.size(71.dp)) {
                     drawCircle(
                         color = DeepPurplePrimary,
+                        radius = size.minDimension / 2f - 2.dp.toPx(),
                         style = Stroke(
                             width = 2.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                         )
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(SoftPurpleTint),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Add,
-                        contentDescription = "Add Story",
-                        tint = DeepPurplePrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+            }
+
+            // Plus badge button at bottom end
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(DeepPurplePrimary)
+                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Add story",
+                    tint = Color.White,
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Add Story",
+            text = "Add story",
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onBackground,
@@ -502,59 +628,102 @@ fun DashedAddStoryItem(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun StoryCircleItem(
     story: StoryEntity,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     avatarResNameOverride: String? = null,
     hasDeepPurpleRing: Boolean = !story.isViewed,
     labelOverride: String? = null,
     modifier: Modifier = Modifier
 ) {
-    val isUnviewedWithPurpleBorder = hasDeepPurpleRing
+    val isUnviewed = hasDeepPurpleRing
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+    val viewedBorderColor = if (isDark) Color(0xFF444444) else Color(0xFFD1D5DB)
+
+    val unseenBrush = remember {
+        Brush.sweepGradient(
+            listOf(
+                Color(0xFF4C1D95),
+                Color(0xFF6D28D9),
+                Color(0xFF9333EA),
+                Color(0xFFEC4899),
+                Color(0xFFF59E0B),
+                Color(0xFF06B6D4),
+                Color(0xFF4C1D95)
+            )
+        )
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .width(56.dp)
-            .clickable(onClick = onClick)
+            .width(76.dp)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                }
+            )
             .testTag("story_item_${story.id}")
     ) {
         Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.testTag(
-                if (isUnviewedWithPurpleBorder) {
-                    "story_unviewed_purple_border_${story.id}"
-                } else {
-                    "story_viewed_border_${story.id}"
-                }
-            )
+            modifier = Modifier
+                .size(71.dp)
+                .then(
+                    if (isUnviewed) {
+                        Modifier.border(3.5.dp, unseenBrush, CircleShape)
+                    } else {
+                        Modifier.border(3.5.dp, viewedBorderColor, CircleShape)
+                    }
+                )
+                .padding(3.5.dp) // Ring thickness
+                .background(MaterialTheme.colorScheme.background, CircleShape)
+                .padding(2.dp) // Background color circle gap (2.dp)
+                .clip(CircleShape)
+                .testTag(
+                    if (isUnviewed) {
+                        "story_unviewed_spectrum_border_${story.id}"
+                    } else {
+                        "story_viewed_grey_border_${story.id}"
+                    }
+                ),
+            contentAlignment = Alignment.Center
         ) {
             MegaAvatar(
                 avatarResName = avatarResNameOverride ?: story.avatarResName,
                 name = story.userName,
-                size = 42.dp,
-                isOnline = story.isOnline,
-                hasStoryRing = isUnviewedWithPurpleBorder,
-                onlineDotSize = 10.dp
+                size = 60.dp,
+                isOnline = false, // NO green dots on story rings per instructions!
+                hasStoryRing = false,
+                onlineDotSize = 0.dp,
+                updatedAt = story.createdAt.takeIf { it.isNotBlank() }
             )
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.fillMaxWidth()
         ) {
             val formattedStoryLabel = remember(story.userHandle, story.userName, labelOverride) {
-                labelOverride ?: if (story.userHandle.isNotBlank()) {
-                    if (story.userHandle.startsWith("@")) story.userHandle else "@${story.userHandle}"
-                } else {
-                    story.userName.substringBefore(" ")
-                }
+                labelOverride ?: story.userName
+                    .replace("(You)", "")
+                    .replace("Your Story", "")
+                    .trim()
+                    .substringBefore(" ")
+                    .ifBlank { story.userHandle.removePrefix("@").trim() }
             }
             Text(
                 text = formattedStoryLabel,
                 fontSize = 11.sp,
-                fontWeight = if (isUnviewedWithPurpleBorder) FontWeight.SemiBold else FontWeight.Medium,
+                fontWeight = if (isUnviewed) FontWeight.SemiBold else FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -563,52 +732,180 @@ fun StoryCircleItem(
     }
 }
 
+fun buildTopRowProfileHeaders(
+    peeps: List<com.example.data.PeepEntity>,
+    followsPairs: List<Pair<String, String>>,
+    followerIds: Set<String>,
+    userProfile: com.example.data.UserProfileState
+): List<com.example.data.PeepEntity> {
+    val myId = userProfile.id.trim()
+    val myHandleNorm = userProfile.handle.removePrefix("@").trim().lowercase()
+    val relatedIds = buildSet {
+        if (myId.isNotBlank()) {
+            followsPairs.forEach { (followerId, followingId) ->
+                if (followerId == myId) add(followingId)
+                if (followingId == myId) add(followerId)
+            }
+        }
+        addAll(followerIds)
+    }
+    return peeps
+        .filter { peep ->
+            val pHandle = peep.handle.removePrefix("@").trim().lowercase()
+            val cleanPeepId = peep.id.removePrefix("peep_")
+            val isSelf = (myId.isNotBlank() && (peep.id == myId || cleanPeepId == myId)) ||
+                peep.id == "self_user" ||
+                (myHandleNorm.isNotBlank() && pHandle == myHandleNorm)
+            !isSelf && (peep.id in relatedIds || cleanPeepId in relatedIds || "peep_$cleanPeepId" in relatedIds || peep.isAdded)
+        }
+        .distinctBy { peep ->
+            peep.handle.removePrefix("@").trim().lowercase().ifBlank { peep.id }
+        }
+        .sortedWith(
+            compareByDescending<com.example.data.PeepEntity> { it.isOnline }
+                .thenBy { it.name.trim().lowercase() }
+        )
+}
+
 val LocalHideReadReceipts = compositionLocalOf { false }
 val LocalChatFontSize = compositionLocalOf { ChatFontSize.MEDIUM }
 
-@Composable
-fun MessageStatusIcon(
+val TickGreenRead = Color(0xFF25D366)
+val TickGrey = Color(0xFF9CA3AF)
+
+enum class ResolvedTickState {
+    PENDING_CLOCK,
+    SENT_SINGLE_GREY,
+    DELIVERED_DOUBLE_GREY,
+    READ_DOUBLE_GREEN
+}
+
+fun resolveTickState(
     status: String,
+    isRead: Boolean = false,
+    receiverIsOnline: Boolean = false,
+    isDelivered: Boolean = false,
+    readAt: String? = null,
+    deliveredAt: String? = null,
+    isTemp: Boolean = false
+): ResolvedTickState {
+    val norm = status.trim().uppercase(Locale.US)
+    val effectiveRead = isRead || !readAt.isNullOrBlank() || norm == MessageStatus.READ.name
+    val effectiveDelivered = isDelivered || !deliveredAt.isNullOrBlank() || receiverIsOnline || norm == MessageStatus.DELIVERED.name
+    return when {
+        isTemp || norm == "QUEUED" || norm == "PENDING" || norm == "SENDING" || norm == "FAILED" ->
+            ResolvedTickState.PENDING_CLOCK
+        effectiveRead ->
+            ResolvedTickState.READ_DOUBLE_GREEN
+        effectiveDelivered ->
+            ResolvedTickState.DELIVERED_DOUBLE_GREY
+        else ->
+            ResolvedTickState.SENT_SINGLE_GREY
+    }
+}
+
+fun resolveMessageTickState(
+    message: com.example.data.ChatMessageEntity,
+    receiverIsOnline: Boolean = false
+): ResolvedTickState {
+    return resolveTickState(
+        status = message.status,
+        isRead = !message.readAt.isNullOrBlank() || message.status.equals(MessageStatus.READ.name, ignoreCase = true),
+        receiverIsOnline = receiverIsOnline,
+        isDelivered = !message.deliveredAt.isNullOrBlank() || message.status.equals(MessageStatus.DELIVERED.name, ignoreCase = true),
+        readAt = message.readAt,
+        deliveredAt = message.deliveredAt,
+        isTemp = message.status.equals("QUEUED", ignoreCase = true) ||
+            message.status.equals("PENDING", ignoreCase = true) ||
+            message.status.equals("SENDING", ignoreCase = true) ||
+            message.status.equals("FAILED", ignoreCase = true)
+    )
+}
+
+fun resolveMessageTickState(
+    message: com.example.data.Message,
+    receiverIsOnline: Boolean = false
+): ResolvedTickState {
+    return resolveTickState(
+        status = message.status,
+        isRead = message.is_read == true || !message.read_at.isNullOrBlank(),
+        receiverIsOnline = receiverIsOnline,
+        isDelivered = message.is_delivered || !message.delivered_at.isNullOrBlank(),
+        readAt = message.read_at,
+        deliveredAt = message.delivered_at,
+        isTemp = message.is_temp
+    )
+}
+
+@Composable
+fun MessageTicks(
+    status: String,
+    isRead: Boolean = status.equals(MessageStatus.READ.name, ignoreCase = true),
+    receiverIsOnline: Boolean = false,
+    onDarkOverlay: Boolean = false,
     tintOverride: Color? = null,
-    inBubble: Boolean = false,
+    isDelivered: Boolean = status.equals(MessageStatus.DELIVERED.name, ignoreCase = true),
+    readAt: String? = null,
+    deliveredAt: String? = null,
+    isTemp: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val hideReadReceipts = LocalHideReadReceipts.current
-    val parsed = runCatching { MessageStatus.valueOf(status) }.getOrDefault(MessageStatus.READ)
-    val greyTickTint = Color(0xFF9CA3AF) // WhatsApp single/double grey ticks
-    val readTickTint = tintOverride ?: Color(0xFF22C55E) // Vibrant green 💚 double ticks
-    when (parsed) {
-        MessageStatus.QUEUED -> {
+    val resolved = resolveTickState(
+        status = status,
+        isRead = isRead,
+        receiverIsOnline = receiverIsOnline,
+        isDelivered = isDelivered,
+        readAt = readAt,
+        deliveredAt = deliveredAt,
+        isTemp = isTemp
+    )
+    val baseGreyTint = when {
+        status.equals("FAILED", ignoreCase = true) -> Color(0xFFFFCDD2)
+        onDarkOverlay -> Color.White.copy(alpha = 0.92f)
+        tintOverride != null -> tintOverride
+        else -> TickGrey
+    }
+
+    when (resolved) {
+        ResolvedTickState.PENDING_CLOCK -> {
             Icon(
                 imageVector = Icons.Filled.Schedule,
-                contentDescription = "Queued",
-                tint = greyTickTint,
-                modifier = modifier.size(14.dp)
+                contentDescription = "Pending / Queued",
+                tint = baseGreyTint,
+                modifier = modifier
+                    .size(13.dp)
+                    .testTag("tick_pending")
             )
         }
-        MessageStatus.SENT -> {
+        ResolvedTickState.SENT_SINGLE_GREY -> {
             Icon(
                 imageVector = Icons.Filled.Done,
                 contentDescription = "Sent",
-                tint = greyTickTint,
-                modifier = modifier.size(15.dp)
+                tint = baseGreyTint,
+                modifier = modifier
+                    .size(14.dp)
+                    .testTag("tick_sent")
             )
         }
-        MessageStatus.DELIVERED -> {
+        ResolvedTickState.DELIVERED_DOUBLE_GREY -> {
             Icon(
                 imageVector = Icons.Filled.DoneAll,
                 contentDescription = "Delivered",
-                tint = greyTickTint,
-                modifier = modifier.size(15.dp)
+                tint = baseGreyTint,
+                modifier = modifier
+                    .size(14.dp)
+                    .testTag("tick_delivered")
             )
         }
-        MessageStatus.READ -> {
+        ResolvedTickState.READ_DOUBLE_GREEN -> {
+            val readTint = if (hideReadReceipts) baseGreyTint else TickGreenRead
             Icon(
                 imageVector = Icons.Filled.DoneAll,
                 contentDescription = if (hideReadReceipts) "Delivered" else "Read",
-                tint = if (hideReadReceipts) greyTickTint else readTickTint,
+                tint = readTint,
                 modifier = modifier
-                    .size(15.dp)
+                    .size(14.dp)
                     .testTag(if (hideReadReceipts) "tick_uncolored" else "tick_colored_read")
             )
         }
@@ -616,9 +913,35 @@ fun MessageStatusIcon(
 }
 
 @Composable
+fun MessageStatusIcon(
+    status: String,
+    tintOverride: Color? = null,
+    inBubble: Boolean = false,
+    receiverIsOnline: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val isRead = status.equals(MessageStatus.READ.name, ignoreCase = true) ||
+        status.equals("read", ignoreCase = true)
+    val effectiveOverride = if (inBubble && !isRead && tintOverride == null) {
+        Color.White.copy(alpha = 0.78f)
+    } else {
+        tintOverride
+    }
+    MessageTicks(
+        status = status,
+        isRead = isRead,
+        receiverIsOnline = receiverIsOnline,
+        onDarkOverlay = false,
+        tintOverride = effectiveOverride,
+        modifier = modifier
+    )
+}
+
+@Composable
 fun MegaBottomNavigationBar(
     selectedTab: MegaBottomTab,
     unreadChatsCount: Int,
+    hasUnreadWaves: Boolean = false,
     onSelectTab: (MegaBottomTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -672,6 +995,15 @@ fun MegaBottomNavigationBar(
                         MegaBottomTab.PROFILE -> if (isSelected) Icons.Filled.Person else Icons.Outlined.PersonOutline
                     }
 
+                    val localizedStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+                    val localizedTabTitle = when (tab) {
+                        MegaBottomTab.UPDATES -> localizedStrings.updatesTab
+                        MegaBottomTab.WAVES -> localizedStrings.channelsTab
+                        MegaBottomTab.PEEPS -> localizedStrings.peepsTab
+                        MegaBottomTab.CHATS -> localizedStrings.chatsTab
+                        MegaBottomTab.PROFILE -> localizedStrings.profileTab
+                    }
+
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -693,7 +1025,7 @@ fun MegaBottomNavigationBar(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = icon,
-                                    contentDescription = tab.title,
+                                    contentDescription = localizedTabTitle,
                                     tint = iconTint,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -702,26 +1034,36 @@ fun MegaBottomNavigationBar(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .offset(x = 6.dp, y = (-4).dp)
-                                            .size(width = if (unreadChatsCount > 9) 18.dp else 15.dp, height = 15.dp)
+                                            .size(width = if (unreadChatsCount > 99) 22.dp else if (unreadChatsCount > 9) 18.dp else 15.dp, height = 15.dp)
                                             .clip(CircleShape)
                                             .background(Color(0xFFFF3B30)) // WhatsApp Red Badge
                                             .testTag("bottom_nav_unread_badge"),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            text = if (unreadChatsCount > 9) "9+" else unreadChatsCount.toString(),
+                                            text = if (unreadChatsCount > 99) "99+" else unreadChatsCount.toString(),
                                             color = Color.White,
                                             fontSize = 8.5.sp,
                                             lineHeight = 9.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
+                                } else if (tab == MegaBottomTab.WAVES && hasUnreadWaves) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 5.dp, y = (-2).dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFF3B30))
+                                            .testTag("bottom_nav_waves_unread_dot")
+                                    )
                                 }
                             }
                         }
                         Spacer(modifier = Modifier.height(1.dp))
                         Text(
-                            text = tab.title,
+                            text = localizedTabTitle,
                             fontSize = 9.5.sp,
                             lineHeight = 11.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
@@ -735,11 +1077,14 @@ fun MegaBottomNavigationBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StoryViewerOverlay(
     story: StoryEntity,
     allUserStories: List<StoryEntity> = listOf(story),
     allStories: List<StoryEntity> = allUserStories,
+    storyGroups: List<List<StoryEntity>> = emptyList(),
+    startGroupIndex: Int = 0,
     initialIndex: Int = 0,
     onClose: () -> Unit,
     onLike: () -> Unit,
@@ -747,11 +1092,46 @@ fun StoryViewerOverlay(
     onStoryChange: (StoryEntity) -> Unit = {},
     isSelfStory: Boolean = false,
     currentUserHandle: String = "@tebogo_seroke",
+    currentUserFullName: String = "",
+    allPeeps: List<PeepEntity> = emptyList(),
     storyViews: List<PeepEntity> = emptyList(),
     onOpenAuthorProfile: (() -> Unit)? = null,
+    onOpenViewerProfile: ((String) -> Unit)? = null,
     onDeleteStory: ((StoryEntity) -> Unit)? = null,
-    onOpenStoryAudienceSettings: (() -> Unit)? = null
+    onOpenStoryAudienceSettings: (() -> Unit)? = null,
+    onOpenSharedPost: ((String) -> Unit)? = null,
+    isExternallyPaused: Boolean = false,
+    viewModel: com.example.viewmodel.MegaViewModel? = null
 ) {
+    val hostCtx = androidx.compose.ui.platform.LocalContext.current
+    val hostActivity = hostCtx as? androidx.activity.ComponentActivity
+    val megaViewModel = viewModel ?: hostActivity?.let { activity ->
+        runCatching {
+            androidx.lifecycle.viewmodel.compose.viewModel<com.example.viewmodel.MegaViewModel>(
+                viewModelStoreOwner = activity
+            )
+        }.getOrNull()
+    }
+    val list = if (allUserStories.isNotEmpty()) allUserStories else listOf(story)
+    val initialIdx = initialIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+    com.example.ui.screens.StoryViewerScreen(
+        stories = list,
+        storyGroups = storyGroups,
+        startGroupIndex = startGroupIndex,
+        startIndex = initialIdx,
+        onClose = onClose,
+        viewModel = megaViewModel,
+        storyViews = storyViews,
+        isSelfStory = isSelfStory,
+        onReply = onReplyToStory,
+        onDelete = onDeleteStory,
+        onStoryChange = onStoryChange,
+        onOpenSharedPost = onOpenSharedPost,
+        onOpenViewerProfile = onOpenViewerProfile,
+        isExternallyPaused = isExternallyPaused
+    )
+    return
+
     var deletedStoryIds by remember { mutableStateOf(emptySet<String>()) }
     var showStoryOptionsMenu by remember { mutableStateOf(false) }
     var showDeleteStoryConfirmDialog by remember { mutableStateOf(false) }
@@ -802,7 +1182,8 @@ fun StoryViewerOverlay(
 
     val currentPeepStories = remember(storyQueue, currentStory) {
         storyQueue.filter {
-            it.userHandle.equals(currentStory.userHandle, ignoreCase = true) ||
+            (currentStory.userId.isNotBlank() && it.userId.equals(currentStory.userId, ignoreCase = true)) ||
+                (currentStory.userHandle.isNotBlank() && it.userHandle.equals(currentStory.userHandle, ignoreCase = true)) ||
                 it.userName.equals(currentStory.userName, ignoreCase = true)
         }.ifEmpty { listOf(currentStory) }
     }
@@ -883,11 +1264,31 @@ fun StoryViewerOverlay(
         label = "storyPremiumAlpha"
     )
 
-    // Slow Facebook-style story speed (~8 seconds per story) and auto-advance to next peep's story
-    // Pauses and locks as soon as user taps the reply input until the message is sent
-    LaunchedEffect(safeQueueIndex, currentStory.id, isHolding, showViewsModal, showStoryOptionsMenu, showDeleteStoryConfirmDialog, isStoryPausedForReply) {
+    val rawMediaSource = currentStory.storyImageResName.trim()
+    val mediaParts = remember(rawMediaSource) {
+        rawMediaSource.split(",").map { it.trim() }.filter { it.isNotBlank() }
+    }
+    val viewerContext = androidx.compose.ui.platform.LocalContext.current
+    val isVideoStory = remember(rawMediaSource, mediaParts, currentStory.mediaType) {
+        val first = mediaParts.firstOrNull().orEmpty()
+        if (currentStory.mediaType.equals("video", ignoreCase = true) && first.isNotBlank()) {
+            true
+        } else if (mediaParts.size != 1 || first.isBlank()) {
+            false
+        } else {
+            val mime = if (first.startsWith("content://") || first.startsWith("file://")) {
+                runCatching { viewerContext.contentResolver.getType(Uri.parse(first)) }.getOrNull().orEmpty().lowercase()
+            } else ""
+            mime.startsWith("video/") ||
+                com.example.data.isVideoUrlString(first) ||
+                first.contains("megachat_stories_videos", ignoreCase = true)
+        }
+    }
+
+    // 15 seconds per photo/collage/text story; video stories advance via VideoPlayer.onVideoEnded (plus fallback timer)
+    LaunchedEffect(safeQueueIndex, currentStory.id, isHolding, showViewsModal, showStoryOptionsMenu, showDeleteStoryConfirmDialog, isStoryPausedForReply, isVideoStory) {
         if (!isHolding && !showViewsModal && !showStoryOptionsMenu && !showDeleteStoryConfirmDialog && !isStoryPausedForReply) {
-            val totalSteps = 80
+            val totalSteps = if (isVideoStory) 900 else 150
             val startStep = (progress * totalSteps).toInt().coerceIn(0, totalSteps - 1)
             for (step in (startStep + 1)..totalSteps) {
                 delay(100)
@@ -905,7 +1306,7 @@ fun StoryViewerOverlay(
     }
 
     Surface(
-        color = Color(0xFF0F0A1E),
+        color = MaterialTheme.colorScheme.background,
         modifier = Modifier
             .fillMaxSize()
             .testTag("story_viewer_overlay")
@@ -948,30 +1349,76 @@ fun StoryViewerOverlay(
                 }
         ) {
             val photoFilter = StoryPhotoFilters.getColorFilter(currentStory.filterName)
-            val isSpectrumBg = currentStory.storyImageResName.isBlank() ||
-                currentStory.storyImageResName == "spectrum"
-            val isCustomUri = currentStory.storyImageResName.startsWith("content://") ||
-                currentStory.storyImageResName.startsWith("file://") ||
-                currentStory.storyImageResName.startsWith("http://") ||
-                currentStory.storyImageResName.startsWith("https://") ||
-                currentStory.storyImageResName.startsWith("/public/")
+            val isSpectrumBg = rawMediaSource.isBlank() ||
+                rawMediaSource == "spectrum"
+            val isCustomUri = rawMediaSource.startsWith("content://") ||
+                rawMediaSource.startsWith("file://") ||
+                rawMediaSource.startsWith("http://") ||
+                rawMediaSource.startsWith("https://") ||
+                rawMediaSource.startsWith("/public/") ||
+                mediaParts.size >= 2
 
             if (isSpectrumBg) {
-                GlowingLiveSpectrumCanvas(modifier = Modifier.fillMaxSize())
+                StoryWallpaperBackground(
+                    wallpaperId = currentStory.filterName,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (isVideoStory) {
+                VideoPlayer(
+                    videoUrl = mediaParts.first(),
+                    autoPlay = !isHolding && !showViewsModal && !showStoryOptionsMenu && !showDeleteStoryConfirmDialog && !isStoryPausedForReply,
+                    isLooping = false,
+                    isMutedDefault = false,
+                    allowControls = false,
+                    cornerRadius = 0.dp,
+                    onVideoEnded = {
+                        if (safeQueueIndex < storyQueue.size - 1) {
+                            val nextIdx = safeQueueIndex + 1
+                            currentQueueIndex = nextIdx
+                            progress = 0f
+                            onStoryChange(storyQueue[nextIdx])
+                        } else {
+                            onClose()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (mediaParts.size >= 2) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = if (mediaParts[0].startsWith("/")) mediaParts[0] else Uri.parse(mediaParts[0]),
+                        contentDescription = currentStory.caption,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = photoFilter,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                    HorizontalDivider(thickness = 2.dp, color = Color.White)
+                    AsyncImage(
+                        model = if (mediaParts[1].startsWith("/")) mediaParts[1] else Uri.parse(mediaParts[1]),
+                        contentDescription = currentStory.caption,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = photoFilter,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
             } else if (isCustomUri) {
                 AsyncImage(
-                    model = if (currentStory.storyImageResName.startsWith("/")) {
-                        currentStory.storyImageResName
+                    model = if (rawMediaSource.startsWith("/")) {
+                        rawMediaSource
                     } else {
-                        Uri.parse(currentStory.storyImageResName)
+                        Uri.parse(rawMediaSource)
                     },
                     contentDescription = currentStory.caption,
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                     colorFilter = photoFilter,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val imgRes = resolveDrawableId(currentStory.storyImageResName)
+                val imgRes = resolveDrawableId(rawMediaSource)
                     ?: R.drawable.img_botswana_sunset_1790436069455
                 Image(
                     painter = painterResource(id = imgRes),
@@ -1203,16 +1650,29 @@ fun StoryViewerOverlay(
                                 }
                                 .testTag("story_author_header")
                         ) {
-                            val displayedStoryAuthorName = remember(currentStory, effectiveIsSelf) {
+                            val displayedStoryAuthorName = remember(currentStory, effectiveIsSelf, currentUserFullName, allPeeps) {
+                                val rawCleaned = currentStory.userName
+                                    .replace("(You)", "")
+                                    .replace("Your Story", "")
+                                    .trim()
+                                    .let { name ->
+                                        if (name.startsWith("You (", ignoreCase = true) && name.endsWith(")")) {
+                                            name.removePrefix("You (").removePrefix("you (").removeSuffix(")").trim()
+                                        } else {
+                                            name
+                                        }
+                                    }
                                 if (effectiveIsSelf) {
-                                    currentStory.userName
+                                    currentUserFullName.trim()
+                                        .ifBlank { rawCleaned }
+                                        .ifBlank { currentUserHandle.removePrefix("@").ifBlank { "You" } }
                                 } else {
-                                    currentStory.userName
-                                        .replace("(You)", "")
-                                        .replace("Your Story", "")
-                                        .replace("You (", "")
-                                        .trim()
-                                        .ifEmpty { "Peep" }
+                                    val matchedPeep = allPeeps.find { peep ->
+                                        (currentStory.userId.isNotBlank() && (peep.id == currentStory.userId || peep.id == "peep_${currentStory.userId}")) ||
+                                            (currentStory.userHandle.isNotBlank() && peep.handle.removePrefix("@").equals(currentStory.userHandle.removePrefix("@"), ignoreCase = true))
+                                    }
+                                    matchedPeep?.name?.trim()?.ifBlank { null }
+                                        ?: rawCleaned.ifBlank { "Peep" }
                                 }
                             }
                             MegaAvatar(
@@ -1250,79 +1710,51 @@ fun StoryViewerOverlay(
                                     }
                                 }
                                 Text(
-                                    text = "${currentStory.locationTag} • ${currentStory.timeAgo}",
+                                    text = "${currentStory.locationTag} • ${com.example.network.SupabaseClient.formatSupabasePostTime(currentStory.createdAt).ifBlank { com.example.network.SupabaseClient.formatSupabasePostTime(currentStory.timeAgo) }.ifBlank { currentStory.timeAgo }}",
                                     color = Color.White.copy(alpha = 0.8f),
                                     fontSize = 12.sp
                                 )
                             }
                         }
 
-                        if (effectiveIsSelf) {
-                            Box {
-                                IconButton(
-                                    onClick = { showStoryOptionsMenu = true },
-                                    modifier = Modifier.testTag("story_more_options_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MoreVert,
-                                        contentDescription = "Story options",
-                                        tint = Color.White
+                        IconButton(
+                            onClick = {
+                                val shareToken = currentStory.shareLinkId.ifBlank { currentStory.id }
+                                val shareUrl = "https://megachat.app/story/$shareToken"
+                                runCatching {
+                                    val clipboard = viewerContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Story link", shareUrl))
+                                }
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_TEXT, shareUrl)
+                                }
+                                runCatching {
+                                    viewerContext.startActivity(
+                                        android.content.Intent.createChooser(sendIntent, "Share story")
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                     )
                                 }
+                            },
+                            modifier = Modifier.testTag("story_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Share Story",
+                                tint = Color.White
+                            )
+                        }
 
-                                DropdownMenu(
-                                    expanded = showStoryOptionsMenu,
-                                    onDismissRequest = { showStoryOptionsMenu = false },
-                                    modifier = Modifier.testTag("story_more_options_menu")
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Delete story",
-                                                color = Color(0xFFEF4444),
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.DeleteOutline,
-                                                contentDescription = "Delete story",
-                                                tint = Color(0xFFEF4444)
-                                            )
-                                        },
-                                        onClick = {
-                                            showStoryOptionsMenu = false
-                                            showDeleteStoryConfirmDialog = true
-                                        },
-                                        modifier = Modifier.testTag("story_menu_delete_story")
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Audience",
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 14.sp
-                                            )
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.Visibility,
-                                                contentDescription = "Audience",
-                                                tint = DeepPurplePrimary
-                                            )
-                                        },
-                                        onClick = {
-                                            showStoryOptionsMenu = false
-                                            if (onOpenStoryAudienceSettings != null) {
-                                                onOpenStoryAudienceSettings()
-                                            } else {
-                                                showStandaloneStoryAudienceSettings = true
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("story_menu_audience")
-                                    )
-                                }
+                        if (effectiveIsSelf) {
+                            IconButton(
+                                onClick = { showStoryOptionsMenu = true },
+                                modifier = Modifier.testTag("story_more_options_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Story options",
+                                    tint = Color.White
+                                )
                             }
                         }
 
@@ -1593,21 +2025,112 @@ fun StoryViewerOverlay(
         }
     }
 
+    if (showStoryOptionsMenu && effectiveIsSelf) {
+        ModalBottomSheet(
+            onDismissRequest = { showStoryOptionsMenu = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = { BottomSheetDefaults.DragHandle() },
+            modifier = Modifier.testTag("story_more_options_menu")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    onClick = {
+                        showStoryOptionsMenu = false
+                        showDeleteStoryConfirmDialog = true
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFEF4444).copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("story_menu_delete_story")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Delete Story",
+                            tint = Color(0xFFEF4444)
+                        )
+                        Text(
+                            text = "Delete Story",
+                            color = Color(0xFFEF4444),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = {
+                        showStoryOptionsMenu = false
+                        if (onOpenStoryAudienceSettings != null) {
+                            onOpenStoryAudienceSettings()
+                        } else {
+                            showStandaloneStoryAudienceSettings = true
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("story_menu_audience")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Visibility,
+                            contentDescription = "Audience",
+                            tint = DeepPurplePrimary
+                        )
+                        Text(
+                            text = "Audience",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     if (showDeleteStoryConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteStoryConfirmDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onBackground,
+            textContentColor = MaterialTheme.colorScheme.onBackground,
             title = {
                 Text(
-                    text = "Delete Story",
+                    text = "Delete this story?",
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    fontSize = 17.sp,
+                    modifier = Modifier.testTag("story_delete_confirm_text")
                 )
             },
             text = {
                 Text(
-                    text = "Are you sure you want to delete this story",
-                    fontSize = 14.sp,
-                    modifier = Modifier.testTag("story_delete_confirm_text")
+                    text = "This will permanently remove the story and its media.",
+                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.78f),
+                    fontSize = 14.sp
                 )
             },
             confirmButton = {
@@ -1615,16 +2138,14 @@ fun StoryViewerOverlay(
                     onClick = {
                         showDeleteStoryConfirmDialog = false
                         val storyToDelete = currentStory
-                        val remainingCount = storyQueue.count { it.id != storyToDelete.id }
                         deletedStoryIds = deletedStoryIds + storyToDelete.id
                         onDeleteStory?.invoke(storyToDelete)
-                        if (remainingCount <= 0) {
-                            onClose()
-                        } else if (safeQueueIndex >= remainingCount) {
-                            currentQueueIndex = (remainingCount - 1).coerceAtLeast(0)
-                        }
+                        onClose()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFEF4444),
+                        contentColor = Color.White
+                    ),
                     modifier = Modifier.testTag("story_delete_confirm_yes")
                 ) {
                     Text("Delete", color = Color.White, fontWeight = FontWeight.Bold)
@@ -1635,7 +2156,11 @@ fun StoryViewerOverlay(
                     onClick = { showDeleteStoryConfirmDialog = false },
                     modifier = Modifier.testTag("story_delete_confirm_no")
                 ) {
-                    Text("Cancel")
+                    Text(
+                        text = "Cancel",
+                        color = MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             },
             modifier = Modifier.testTag("story_delete_confirm_dialog")
@@ -1659,183 +2184,12 @@ fun StoryViewsModal(
     story: StoryEntity? = null,
     onDismiss: () -> Unit
 ) {
-    val sampleViewers = remember(peeps) {
-        if (peeps.isNotEmpty()) {
-            peeps.map { Triple(it.id, it.name, it.handle to "Recently") }
-        } else {
-            emptyList()
-        }
-    }
-    val likedViewersCount = sampleViewers.indices.count { idx ->
-        (story?.isLiked == true) || ((story?.likesCount ?: 0) > 0)
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            color = Color(0xFF140D27),
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("story_views_modal")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 20.dp)
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Filled.Visibility,
-                            contentDescription = null,
-                            tint = LightPurpleAccent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Story Views ($viewCount peeps)",
-                            color = Color.White,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("story_views_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close",
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Viewed by ${sampleViewers.size} • $likedViewersCount liked",
-                    color = Color.White.copy(alpha = 0.8f),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (sampleViewers.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Filled.VisibilityOff,
-                                contentDescription = null,
-                                tint = LightPurpleAccent.copy(alpha = 0.6f),
-                                modifier = Modifier.size(48.dp)
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Text(
-                                text = "No views yet",
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "When someone views your story, they will appear here.",
-                                color = Color.White.copy(alpha = 0.7f),
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        sampleViewers.forEachIndexed { index, (viewerId, name, handleAndTime) ->
-                            val (handle, time) = handleAndTime
-                            // WhatsApp-style story likes indicator: show even those who liked your story
-                            val hasLikedStory = (story?.isLiked == true) || ((story?.likesCount ?: 0) > 0)
-                            Surface(
-                                color = Color.White.copy(alpha = 0.08f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("story_viewer_row_$index")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    Box {
-                                        MegaAvatar(
-                                            avatarResName = name,
-                                            name = name,
-                                            size = 40.dp,
-                                            isOnline = true
-                                        )
-                                        if (hasLikedStory) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .size(18.dp)
-                                                    .clip(CircleShape)
-                                                    .background(DeepPurplePrimary)
-                                                    .border(1.5.dp, Color(0xFF140D27), CircleShape)
-                                                    .testTag("story_view_liked_badge_$viewerId"),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Favorite,
-                                                    contentDescription = "Liked story badge",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(11.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = name,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp
-                                        )
-                                        Text(
-                                            text = if (hasLikedStory) "$handle • Viewed $time • Liked your story 💜" else "$handle • Viewed $time",
-                                            color = if (hasLikedStory) LightPurpleAccent else Color.White.copy(alpha = 0.65f),
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                    if (hasLikedStory) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Favorite,
-                                            contentDescription = "Liked your story",
-                                            tint = DeepPurplePrimary,
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .testTag("story_viewer_liked_icon_$index")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    com.example.ui.screens.ViewersSheet(
+        storyId = story?.id.orEmpty(),
+        storyLiked = (story?.isLiked == true) || ((story?.likesCount ?: 0) > 0),
+        initialPeeps = peeps,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable
@@ -1889,7 +2243,7 @@ fun ActiveCallOverlay(
                         name = callState.chatName,
                         size = 112.dp,
                         isOnline = true,
-                        hasStoryRing = true
+                        hasStoryRing = false
                     )
                     Spacer(modifier = Modifier.height(20.dp))
                     Text(
@@ -2029,7 +2383,7 @@ fun SkeletonPullToRefreshBox(
             .testTag("${testTagPrefix}_pull_to_refresh")
     ) {
         content()
-        if (isRefreshing) {
+        if (isRefreshing && testTagPrefix != "chats") {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -2647,3 +3001,103 @@ fun XLikeHeartButton(
 }
 
 
+
+/**
+ * Live hearts bubbles 🫧 floating animation effect when liking a post
+ */
+@Composable
+fun LiveHeartBubblesEffect(
+    trigger: Int,
+    modifier: Modifier = Modifier
+) {
+    if (trigger <= 0) return
+    val animProgress = remember(trigger) { Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(trigger) {
+        animProgress.snapTo(0f)
+        animProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing)
+        )
+    }
+
+    // 12 transitioning small liquid hearts bursting in 360-degree radial directions
+    data class HeartSpec(val angleRad: Double, val distance: Float, val color: Color, val baseSize: Float)
+    val heartSpecs = remember(trigger) {
+        val colors = listOf(
+            Color(0xFFFF2D55), // Crimson Red
+            Color(0xFFFF1493), // Deep Pink
+            Color(0xFFF43F5E), // Rose
+            Color(0xFFEC4899), // Vibrant Pink
+            Color(0xFF9333EA), // Deep Purple
+            Color(0xFFA855F7), // Luminous Violet
+            Color(0xFF7C3AED), // Electric Purple
+            Color(0xFFC084FC), // Soft Violet
+            Color(0xFFFB7185), // Watermelon
+            Color(0xFFFF69B4), // Hot Pink
+            Color(0xFFE879F9), // Fuchsia
+            Color(0xFFFF007F)  // Electric Rose
+        )
+        val distances = listOf(36f, 48f, 32f, 54f, 40f, 50f, 34f, 56f, 38f, 46f, 30f, 52f)
+        val sizes = listOf(11f, 13f, 10f, 14f, 11f, 12f, 10f, 13f, 11f, 12f, 10f, 14f)
+        (0 until 12).map { i ->
+            val angleDeg = i * 30.0 + (if (i % 2 == 0) 5.0 else -5.0)
+            val rad = Math.toRadians(angleDeg)
+            HeartSpec(rad, distances[i], colors[i], sizes[i])
+        }
+    }
+
+    val progress = animProgress.value
+    if (progress in 0.01f..0.99f) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            // Ambient Liquid Glow Halo
+            val glowScale = 0.4f + progress * 1.8f
+            val glowAlpha = ((1f - progress) * 0.7f).coerceIn(0f, 1f)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .scale(glowScale)
+                    .graphicsLayer { alpha = glowAlpha }
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            listOf(
+                                Color(0xFFFF1493).copy(alpha = 0.6f),
+                                Color(0xFF9333EA).copy(alpha = 0.35f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+
+            // 12 Liquid Bursting Transitioning Hearts
+            heartSpecs.forEachIndexed { idx, spec ->
+                val delayOffset = (idx % 4) * 0.035f
+                val effectiveP = ((progress - delayOffset) / (1f - delayOffset)).coerceIn(0f, 1f)
+                if (effectiveP > 0f) {
+                    val easeOutDist = FastOutSlowInEasing.transform(effectiveP) * spec.distance
+                    val wobble = kotlin.math.sin(effectiveP * Math.PI.toFloat() * 2f + idx) * 3f
+                    val currentX = (kotlin.math.cos(spec.angleRad) * easeOutDist + kotlin.math.sin(spec.angleRad) * wobble).toFloat()
+                    val currentY = (kotlin.math.sin(spec.angleRad) * easeOutDist - kotlin.math.cos(spec.angleRad) * wobble).toFloat()
+                    
+                    val currentScale = if (effectiveP < 0.35f) {
+                        0.4f + (effectiveP / 0.35f) * 0.85f
+                    } else {
+                        1.25f - ((effectiveP - 0.35f) / 0.65f) * 0.55f
+                    }
+                    val currentAlpha = ((1f - effectiveP) * 1.2f).coerceIn(0f, 1f)
+                    
+                    Icon(
+                        imageVector = Icons.Filled.Favorite,
+                        contentDescription = null,
+                        tint = spec.color,
+                        modifier = Modifier
+                            .offset(x = currentX.dp, y = currentY.dp)
+                            .scale(currentScale)
+                            .graphicsLayer { alpha = currentAlpha }
+                            .size(spec.baseSize.dp)
+                    )
+                }
+            }
+        }
+    }
+}

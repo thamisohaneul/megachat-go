@@ -4,16 +4,29 @@
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-
     <application
+        android:name=".MegaApplication"
         android:allowBackup="true"
         android:hardwareAccelerated="true"
         android:largeHeap="true"
@@ -33,6 +46,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.MyApplication">
             <intent-filter>
@@ -40,7 +54,7 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter android:autoVerify="true">
+            <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
@@ -50,8 +64,13 @@
                 <data android:scheme="http" />
                 <data android:host="megachat.app" />
                 <data android:host="*.megachat.app" />
+                <data android:host="megachatgo.app" />
+                <data android:host="*.megachatgo.app" />
+                <data android:host="megachat.go" />
                 <data android:host="*.megachat.go" />
                 <data android:host="mc.lyno" />
+                <data android:host="megachat-go.vercel.app" />
+                <data android:host="megachatgo.vercel.app" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -61,12 +80,83 @@
 
                 <data android:scheme="megachat" />
             </intent-filter>
+
+            <!-- MegaChat Go Deep Links -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <!-- Profile: /@username -->
+                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/@" />
+                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/@" />
+                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/@" />
+                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/@" />
+                <!-- Post: /p/ID and /@username/p/ID -->
+                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/p/" />
+                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/p/" />
+                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/p/" />
+                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/p/" />
+                <!-- Short Share like Facebook: /s/ID and /share/ID -->
+                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/share/" />
+                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/share/" />
+                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/share/" />
+                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/s/" />
+                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/share/" />
+            </intent-filter>
         </activity>
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.MyApplication" />
+        <service
+            android:name=".telecom.MegaConnectionService"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
         <service
             android:name=".services.NotificationForegroundService"
-            android:foregroundServiceType="dataSync"
+            android:foregroundServiceType="dataSync|microphone|camera|phoneCall"
+            android:exported="false" />
+        <service
+            android:name=".services.CallFloatingOverlayService"
             android:exported="false" />
         <receiver android:name=".receiver.NotificationReplyReceiver" android:exported="false" />
+        <receiver android:name=".receiver.NotificationActionReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="MEGACHAT_LIKE" />
+                <action android:name="MEGACHAT_LIKE_POST" />
+                <action android:name="MEGACHAT_REPOST" />
+                <action android:name="com.example.ACTION_DECLINE_CALL" />
+                <action android:name="com.example.ACTION_END_CALL" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".MessageReplyReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="MEGACHAT_REPLY" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".MyFirebaseService" android:exported="false">
+              <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
+              </service>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>

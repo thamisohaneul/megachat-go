@@ -6,8 +6,12 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+
+val LocalIsDarkTheme = compositionLocalOf { false }
 
 private val MegaDarkColorScheme = darkColorScheme(
     primary = DeepPurplePrimary,
@@ -66,12 +70,14 @@ fun MegaChatGoTheme(
 ) {
     val colorScheme = if (darkTheme) MegaDarkColorScheme else MegaLightColorScheme
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = MegaShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalIsDarkTheme provides darkTheme) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            shapes = MegaShapes,
+            content = content
+        )
+    }
 }
 
 @Composable

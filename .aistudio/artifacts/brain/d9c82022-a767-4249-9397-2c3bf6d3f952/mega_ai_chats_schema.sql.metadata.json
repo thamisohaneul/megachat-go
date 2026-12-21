@@ -1,6 +1,0 @@
-{
-  "summary": "SQL schema for the mega_ai_chats table in Supabase. This table stores the interaction history between users and the MegaAI Copilot, including roles, model badges, and timestamps.",
-  "updatedAt": "2026-11-03T16:22:50.585799340Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

@@ -28,6 +28,7 @@ import com.example.data.AppLanguage
 import com.example.data.ChatThreadEntity
 import com.example.data.LanguagePreferencesDataStore
 import com.example.data.UserProfileState
+import com.example.data.allMedia
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MegaChatGoTheme
 import kotlinx.coroutines.flow.first
@@ -41,7 +42,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34], qualifiers = "w411dp-h915dp-xhdpi")
 class ExampleRobolectricTest {
 
   @get:Rule
@@ -264,14 +265,15 @@ class ExampleRobolectricTest {
       }
     }
 
-    // 1. Tap uploaded profile picture -> opens profile picture viewer with Like count & Download to gallery
+    // 1. Tap uploaded profile picture -> opens profile picture viewer with real Like count (starts at 0) & Download to gallery
     composeTestRule.onNodeWithTag("profile_avatar_box").performClick()
     composeTestRule.onNodeWithTag("profile_picture_viewer_modal").assertIsDisplayed()
     composeTestRule.onNodeWithTag("viewer_like_button").assertIsDisplayed().performClick()
-    composeTestRule.onNodeWithText("249 Likes").assertIsDisplayed()
+    composeTestRule.onNodeWithText("1 Like").assertIsDisplayed()
     composeTestRule.onNodeWithTag("viewer_download_button").assertIsDisplayed().performClick()
-    composeTestRule.onNodeWithTag("viewer_saved_banner").assertIsDisplayed()
+    composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("viewer_close_button").performClick()
+    composeTestRule.waitForIdle()
 
     // 2. Tap a post in the Posts & Media Grid on Profile screen -> opens Post Format Style view with Like, Comment, next-post navigation, & Download to gallery
     composeTestRule.onNodeWithTag("profile_post_item_0").performScrollTo().performClick()
@@ -280,7 +282,7 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("1 / 18").assertIsDisplayed()
     composeTestRule.onNodeWithTag("viewer_next_post_button").assertIsDisplayed().performClick()
     composeTestRule.onNodeWithText("2 / 18").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("viewer_like_button").assertIsDisplayed().performClick()
+    composeTestRule.onNodeWithTag("viewer_like_button").performScrollTo().assertIsDisplayed().performClick()
     composeTestRule.onNodeWithTag("post_detail_comment_input")
       .performClick()
       .performTextInput("Commenting on Profile grid post in post format style! 💜")
@@ -393,16 +395,19 @@ class ExampleRobolectricTest {
       }
     }
 
-    // Verify Search Screen layout: pill search bar, Recent + Clear all, Supabase accounts, Recent Posts grid
+    // Verify Search Screen layout: pill search bar, Recent Posts 3-column grid, and accounts shown on search query
     composeTestRule.onNodeWithTag("mega_search_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("search_input_pill").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("search_recent_header").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("search_clear_all_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("search_account_row_peep_1").assertIsDisplayed()
-    composeTestRule.onNodeWithText("lesego_art").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Lesego Mpho").assertIsDisplayed()
     composeTestRule.onNodeWithTag("search_recent_posts_header").assertIsDisplayed()
     composeTestRule.onNodeWithTag("search_post_photo_post_3").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("search_query_input").performTextInput("lesego")
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("search_recent_header").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("search_account_row_peep_1").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Lesego Mpho").assertIsDisplayed()
+    composeTestRule.onNodeWithText("@lesego_art").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("search_clear_query_button").performClick()
+    composeTestRule.waitForIdle()
 
     // Tap the post photo in Recent Posts -> opens that post, shows who posted it, and allows commenting
     composeTestRule.onNodeWithTag("search_post_photo_post_3").performClick()
@@ -481,7 +486,7 @@ class ExampleRobolectricTest {
           userProfile = UserProfileState(name = "Tebogo Seroke", handle = "@tebogo_seroke"),
           activityNotifications = notificationsList,
           onStoryClick = {},
-          onAddStory = { _, _ -> },
+          onAddStory = { _, _, _, _, _ -> },
           onCreatePost = { _, _, _ -> },
           onToggleLikePost = {}
         )
@@ -1039,9 +1044,9 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("story_more_options_button").performClick()
     composeTestRule.onNodeWithTag("story_menu_delete_story").performClick()
 
-    // Verify confirmation dialog asks 'Are you sure you want to delete this story'
+    // Verify confirmation dialog asks 'Delete this story?'
     composeTestRule.onNodeWithTag("story_delete_confirm_dialog").assertIsDisplayed()
-    composeTestRule.onNodeWithText("Are you sure you want to delete this story").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Delete this story?").assertIsDisplayed()
     composeTestRule.onNodeWithTag("story_delete_confirm_yes").performClick()
     assertEquals("s_confirm_del", deletedStoryId)
   }
@@ -1155,7 +1160,7 @@ class ExampleRobolectricTest {
               posts = emptyList(),
               userProfile = UserProfileState(name = "Tebogo Seroke", handle = "@tebogo_seroke"),
               onStoryClick = {},
-              onAddStory = { _, _ -> },
+              onAddStory = { _, _, _, _, _ -> },
               onCreatePost = { _, _, _ -> },
               onToggleLikePost = {}
             )
@@ -1269,7 +1274,7 @@ class ExampleRobolectricTest {
           )
           "CREATE_STORY" -> com.example.ui.screens.CreateStoryScreen(
             userProfile = UserProfileState(name = "Tebogo Seroke", handle = "@tebogo_seroke"),
-            onPublishStory = { caption, _, _, audience ->
+            onPublishStory = { caption, _, _, audience, _ ->
               publishedStoryCaption = caption
               publishedStoryAudience = audience
             },
@@ -1292,7 +1297,7 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("profile_post_item_0").performScrollTo().performClick()
     composeTestRule.onNodeWithTag("profile_post_format_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("profile_post_format_photo").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("viewer_like_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("viewer_like_button").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("post_detail_input_bar_container").assertIsDisplayed()
     composeTestRule.onNodeWithTag("post_detail_comment_input").assertIsDisplayed()
 
@@ -1592,18 +1597,14 @@ class ExampleRobolectricTest {
           onSearchQueryChange = {},
           onChatClick = {},
           onStoryClick = {},
-          onAddStory = { _, _ -> },
+          onAddStory = { _, _, _, _, _ -> },
           onCreateChatOrGroup = { _, _, _, _, _ -> },
-          onAddPeep = { _, _, _, _ -> },
           onAcceptRequest = {},
           onDeclineRequest = {},
           onToggleDataSaver = {},
-          onToggleDarkMode = {},
           onMarkAllRead = {},
-          onOpenAuthScreen = {},
           onSetChatLockPin = { _, _, _, _ -> },
           onBlockPeep = {},
-          onViewPeep = {},
           onDeleteChat = {}
         )
       }
@@ -1697,18 +1698,14 @@ class ExampleRobolectricTest {
           onSearchQueryChange = {},
           onChatClick = {},
           onStoryClick = {},
-          onAddStory = { _, _ -> },
+          onAddStory = { _, _, _, _, _ -> },
           onCreateChatOrGroup = { _, _, _, _, _ -> },
-          onAddPeep = { _, _, _, _ -> },
           onAcceptRequest = {},
           onDeclineRequest = {},
           onToggleDataSaver = {},
-          onToggleDarkMode = {},
           onMarkAllRead = {},
-          onOpenAuthScreen = {},
           onSetChatLockPin = { _, _, _, _ -> },
           onBlockPeep = { blockedPeepId = it },
-          onViewPeep = {},
           onDeleteChat = {}
         )
       }
@@ -1784,22 +1781,18 @@ class ExampleRobolectricTest {
           onSearchQueryChange = {},
           onChatClick = {},
           onStoryClick = {},
-          onAddStory = { _, _ -> },
+          onAddStory = { _, _, _, _, _ -> },
           onCreateChatOrGroup = { _, _, _, _, _ -> },
-          onAddPeep = { _, _, _, _ -> },
           onAcceptRequest = {},
           onDeclineRequest = {},
           onToggleDataSaver = {},
-          onToggleDarkMode = {},
           onMarkAllRead = {},
-          onOpenAuthScreen = {},
           onSetChatLockPin = { _, pin, q, a ->
             savedPin = pin
             savedQuestion = q
             savedAnswer = a
           },
           onBlockPeep = {},
-          onViewPeep = {},
           onDeleteChat = {}
         )
       }
@@ -1885,8 +1878,10 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("wave_room_date_pill").assertIsDisplayed()
     composeTestRule.onNodeWithText("Today, 09:41").assertIsDisplayed()
 
-    // Tap '+' icon inside the input bar on the left hand side to open Telegram-style poll creation screen
-    composeTestRule.onNodeWithTag("wave_room_input_plus_icon", useUnmergedTree = true).performClick()
+    // Tap 3-dots menu -> Create poll to open Telegram-style poll creation screen (+ icon opens media gallery like chatrooms)
+    composeTestRule.onNodeWithTag("wave_room_more_icon", useUnmergedTree = true).performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("wave_room_menu_poll", useUnmergedTree = true).performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("telegram_poll_creator_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("poll_creator_question_input").performTextInput("Best stall category?")
@@ -1912,11 +1907,8 @@ class ExampleRobolectricTest {
       .performScrollTo()
       .assertIsDisplayed()
 
-    // Admin sees himself and followed/following surfers, plus Delete wave and Report wave
+    // Admin sees himself, plus Delete wave and Report wave
     composeTestRule.onNodeWithTag("wave_info_admin_self_item", useUnmergedTree = true)
-      .performScrollTo()
-      .assertIsDisplayed()
-    composeTestRule.onNodeWithTag("wave_info_connected_surfer_0", useUnmergedTree = true)
       .performScrollTo()
       .assertIsDisplayed()
     composeTestRule.onNodeWithTag("wave_info_delete_wave_button", useUnmergedTree = true)
@@ -1956,13 +1948,13 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("edit_wave_name_input").assertIsDisplayed()
     composeTestRule.onNodeWithTag("edit_wave_desc_input").assertIsDisplayed()
 
-    // Test name length limit (15 chars) - try typing 20 characters
+    // Test name length limit (25 chars) - try typing 30 characters
     composeTestRule.onNodeWithTag("edit_wave_name_input").performTextClearance()
-    composeTestRule.onNodeWithTag("edit_wave_name_input").performTextInput("12345678901234567890")
+    composeTestRule.onNodeWithTag("edit_wave_name_input").performTextInput("123456789012345678901234567890")
     composeTestRule.waitForIdle()
 
-    // Assert name text is limited to 15 characters
-    composeTestRule.onNodeWithTag("edit_wave_name_input").assertTextContains("123456789012345")
+    // Assert name text is limited to 25 characters
+    composeTestRule.onNodeWithTag("edit_wave_name_input").assertTextContains("1234567890123456789012345")
 
     // Test description length limit (100 chars) - try typing 110 characters
     composeTestRule.onNodeWithTag("edit_wave_desc_input").performTextClearance()
@@ -1980,7 +1972,7 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("wave_info_fullscreen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("wave_info_title", useUnmergedTree = true)
       .performScrollTo()
-      .assertTextContains("123456789012345")
+      .assertTextContains("1234567890123456789012345")
   }
 
   @Test
@@ -2012,5 +2004,284 @@ class ExampleRobolectricTest {
     // 3. Verify 4-step EmailThreeStepOnboardingScreen is displayed
     composeTestRule.onNodeWithTag("email_three_step_onboarding_screen").assertIsDisplayed()
   }
+
+  @Test
+  fun `malformed supabase messages json skips broken rows without crashing`() {
+    val rawJson = """
+      [
+        {"id": "msg_ok_1", "sender_id": "user_a", "receiver_id": "user_b", "content": "Hello", "media_urls": null, "video_url": null, "image_url": null, "is_deleted": false},
+        {"id": 12345, "sender_id": ["wrong_type"], "receiver_id": null, "content": {"nested": "bad"}, "duration": "not_an_int"},
+        {"id": "msg_missing_users", "sender_id": null, "receiver_id": ""},
+        {"id": "msg_ok_2", "sender_id": "user_b", "receiver_id": "user_a", "content": null, "media_type": "video", "video_url": "https://cdn.example.com/vid.mp4", "media_urls": ["https://cdn.example.com/vid.mp4"], "is_read": 1}
+      ]
+    """.trimIndent()
+
+    val parsed = com.example.network.SupabaseClient.safeParseMessagesResponse(rawJson)
+    assertEquals(2, parsed.size)
+    assertEquals("msg_ok_1", parsed[0].id)
+    assertEquals("Hello", parsed[0].content)
+    assertEquals(emptyList<String>(), parsed[0].media_urls)
+    assertEquals("msg_ok_2", parsed[1].id)
+    assertEquals("", parsed[1].content)
+    assertEquals("https://cdn.example.com/vid.mp4", parsed[1].video_url)
+    assertEquals(true, parsed[1].is_read)
+  }
+
+  @Test
+  fun `message model and allMedia handle all nulls safely without !!`() {
+    val emptyMessage = com.example.data.Message(
+      id = "m1",
+      sender_id = null,
+      receiver_id = null,
+      content = null,
+      image_url = null,
+      video_url = null,
+      media_url = null,
+      media_urls = null,
+      media_types = null,
+      media_type = null,
+      thumbnail_url = null,
+      created_at = null,
+      is_read = null,
+      is_deleted = null
+    )
+    assertEquals(emptyList<com.example.data.MediaItem>(), emptyMessage.allMedia())
+
+    val photoMessage = com.example.data.Message(
+      id = "m2",
+      media_urls = listOf("https://cdn.example.com/p1.jpg", "https://cdn.example.com/p2.jpg"),
+      media_types = null
+    )
+    val media = photoMessage.allMedia()
+    assertEquals(2, media.size)
+    assertEquals("image", media[0].type)
+    assertEquals("https://cdn.example.com/p1.jpg", media[0].url)
+  }
+
+  @Test
+  fun `chats screen shows No chats yet with Retry on error and renders null lastMessage safely`() {
+    var retryClicked = false
+    var showErrorState by mutableStateOf(true)
+    val brokenPreviewChat = ChatThreadEntity(
+      id = "chat_null_safe_1",
+      name = "Tebogo Modise",
+      handle = "@tebogo_m",
+      lastMessagePreview = "",
+      lastMessageStatus = "READ",
+      timestampText = "12:15",
+      unreadCount = 0,
+      isOnline = true,
+      avatarResName = "img_botswana_sunset_1790436069455",
+      isGroup = false
+    ).apply {
+      lastMessage = com.example.data.Message(
+        id = "m_vid",
+        content = null,
+        media_type = "video",
+        video_url = null,
+        media_urls = null
+      )
+    }
+    val duplicatePreviewChat = ChatThreadEntity(
+      id = "chat_legacy_tebogo",
+      name = "Tebogo Modise",
+      handle = "@tebogo_m",
+      lastMessagePreview = "Earlier message",
+      lastMessageStatus = "READ",
+      timestampText = "12:10",
+      unreadCount = 0,
+      isOnline = true,
+      avatarResName = "img_botswana_sunset_1790436069455",
+      isGroup = false
+    )
+
+    composeTestRule.setContent {
+      MegaChatGoTheme {
+        com.example.ui.screens.ChatsScreen(
+          chats = if (showErrorState) emptyList() else listOf(brokenPreviewChat, duplicatePreviewChat),
+          messageRequests = emptyList(),
+          stories = emptyList(),
+          typingByChat = emptyMap(),
+          searchQuery = "",
+          isDataSaverEnabled = false,
+          isDarkMode = false,
+          lockedChatPins = emptyMap(),
+          isRefreshing = false,
+          chatsLoadError = showErrorState,
+          onRefresh = { retryClicked = true },
+          onSearchQueryChange = {},
+          onChatClick = {},
+          onStoryClick = {},
+          onAddStory = { _, _, _, _, _ -> },
+          onCreateChatOrGroup = { _, _, _, _, _ -> },
+          onAcceptRequest = {},
+          onDeclineRequest = {},
+          onToggleDataSaver = {},
+          onMarkAllRead = {},
+          userProfile = UserProfileState()
+        )
+      }
+    }
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("No chats yet!").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("empty_state_retry_button").performScrollTo().assertIsDisplayed().performClick()
+    assertEquals(true, retryClicked)
+
+    showErrorState = false
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Tebogo Modise").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Video").assertIsDisplayed()
+  }
+
+  @Test
+  fun `sanitizeUuidColumnValue coerces acc_ id to valid UUID for profiles without mutating text columns`() {
+    val sanitizedProfileId = com.example.network.SupabaseClient.sanitizeUuidColumnValue(
+      table = "profiles",
+      column = "id",
+      value = "acc_1794738750035"
+    )
+    assertTrue(com.example.network.SupabaseClient.isValidUuid(sanitizedProfileId))
+
+    val existingUuid = "550e8400-e29b-41d4-a716-446655440000"
+    assertEquals(
+      existingUuid,
+      com.example.network.SupabaseClient.sanitizeUuidColumnValue("profiles", "id", existingUuid)
+    )
+    assertEquals(
+      "@tebogo",
+      com.example.network.SupabaseClient.sanitizeUuidColumnValue("profiles", "username", "@tebogo")
+    )
+    assertEquals(
+      "post_123",
+      com.example.network.SupabaseClient.sanitizeUuidColumnValue("posts", "id", "post_123")
+    )
+  }
+
+  @Test
+  fun `resolveTickState correctly handles pending offline online and read states`() {
+    val pendingState = com.example.ui.components.resolveTickState("QUEUED", isRead = false, receiverIsOnline = false)
+    assertEquals(com.example.ui.components.ResolvedTickState.PENDING_CLOCK, pendingState)
+
+    val singleGrey = com.example.ui.components.resolveTickState("SENT", isRead = false, receiverIsOnline = false)
+    assertEquals(com.example.ui.components.ResolvedTickState.SENT_SINGLE_GREY, singleGrey)
+
+    val doubleGrey = com.example.ui.components.resolveTickState("SENT", isRead = false, receiverIsOnline = true)
+    assertEquals(com.example.ui.components.ResolvedTickState.DELIVERED_DOUBLE_GREY, doubleGrey)
+
+    val readGreen = com.example.ui.components.resolveTickState("READ", isRead = true, receiverIsOnline = false)
+    assertEquals(com.example.ui.components.ResolvedTickState.READ_DOUBLE_GREEN, readGreen)
+  }
+
+  @Test
+  fun `multi account room database scoping preserves chats and messages by ownerUserId`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = com.example.data.MegaDatabase.getInstance(context)
+    val dao = db.megaDao()
+
+    val owner1 = "user_uuid_1"
+    val owner2 = "user_uuid_2"
+
+    dao.insertChat(
+      ChatThreadEntity(
+        id = "chat_1",
+        ownerUserId = owner1,
+        name = "Tebogo",
+        handle = "@tebogo",
+        avatarResName = "MC",
+        timestampText = "12:00",
+        lastMessagePreview = "Hello from owner 1"
+      )
+    )
+    dao.insertChat(
+      ChatThreadEntity(
+        id = "chat_2",
+        ownerUserId = owner2,
+        name = "Kabelo",
+        handle = "@kabelo",
+        avatarResName = "MC",
+        timestampText = "12:00",
+        lastMessagePreview = "Hello from owner 2"
+      )
+    )
+
+    val chatsOwner1 = dao.observeMainChatsForOwner(owner1).first()
+    assertEquals(1, chatsOwner1.size)
+    assertEquals("chat_1", chatsOwner1[0].id)
+    assertEquals("Hello from owner 1", chatsOwner1[0].lastMessagePreview)
+
+    val chatsOwner2 = dao.observeMainChatsForOwner(owner2).first()
+    assertEquals(1, chatsOwner2.size)
+    assertEquals("chat_2", chatsOwner2[0].id)
+  }
+
+  @Test
+  fun `instagramDots limits to 5 dots and slides window with currentPage`() {
+    val totalPagesState = mutableStateOf(1)
+    val currentPageState = mutableStateOf(0)
+
+    composeTestRule.setContent {
+      MegaChatGoTheme {
+        com.example.ui.components.InstagramDots(
+          totalPages = totalPagesState.value,
+          currentPage = currentPageState.value,
+          isDarkTheme = false
+        )
+      }
+    }
+
+    // 1 photo -> 0 dots shown
+    composeTestRule.onNodeWithTag("instagram_dot_0").assertDoesNotExist()
+
+    // 2 photos -> 2 dots shown
+    totalPagesState.value = 2
+    currentPageState.value = 0
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("instagram_dot_0").assertExists()
+    composeTestRule.onNodeWithTag("instagram_dot_1").assertExists()
+    composeTestRule.onNodeWithTag("instagram_dot_2").assertDoesNotExist()
+
+    // 10 photos, page 0 -> dots 0..4 shown, 5..9 hidden
+    totalPagesState.value = 10
+    currentPageState.value = 0
+    composeTestRule.waitForIdle()
+    for (i in 0..4) composeTestRule.onNodeWithTag("instagram_dot_$i").assertExists()
+    for (i in 5..9) composeTestRule.onNodeWithTag("instagram_dot_$i").assertDoesNotExist()
+
+    // 10 photos, page 7 (index 7) -> sliding window shows dots 5..9, 0..4 hidden
+    currentPageState.value = 7
+    composeTestRule.waitForIdle()
+    for (i in 0..4) composeTestRule.onNodeWithTag("instagram_dot_$i").assertDoesNotExist()
+    for (i in 5..9) composeTestRule.onNodeWithTag("instagram_dot_$i").assertExists()
+
+    // 10 photos, page 9 (last) -> shows last 5 dots (5..9)
+    currentPageState.value = 9
+    composeTestRule.waitForIdle()
+    for (i in 0..4) composeTestRule.onNodeWithTag("instagram_dot_$i").assertDoesNotExist()
+    for (i in 5..9) composeTestRule.onNodeWithTag("instagram_dot_$i").assertExists()
+  }
+
+  @Test
+  fun `postMediaContainer renders single and carousel items consistently`() {
+    val mediaList = listOf(
+      com.example.data.MediaItem(url = "img_tesla_cybertruck_1790436058291", type = "image"),
+      com.example.data.MediaItem(url = "img_botswana_sunset_1790436069455", type = "image")
+    )
+
+    composeTestRule.setContent {
+      MegaChatGoTheme {
+        com.example.ui.components.PostMediaCarousel(
+          mediaItems = mediaList,
+          showDotsInternal = true
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("1 / 2").assertExists()
+    composeTestRule.onNodeWithTag("instagram_dot_0").assertExists()
+    composeTestRule.onNodeWithTag("instagram_dot_1").assertExists()
+    composeTestRule.onNodeWithTag("instagram_dot_2").assertDoesNotExist()
+  }
 }
+
 

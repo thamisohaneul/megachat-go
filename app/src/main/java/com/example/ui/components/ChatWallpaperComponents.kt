@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.net.Uri
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -71,60 +73,79 @@ fun ChatWallpaperBackground(
     patternOpacityMultiplier: Float = 1f,
     content: @Composable BoxScope.() -> Unit = {}
 ) {
-    val isCustomImage = remember(chatBackgroundId) {
-        chatBackgroundId.startsWith("drawable://") ||
-            chatBackgroundId.startsWith("content://") ||
-            chatBackgroundId.startsWith("file://") ||
-            chatBackgroundId.startsWith("android.resource://")
+    val resolvedTheme = remember(chatBackgroundId) {
+        com.example.ui.theme.MegaAppearanceCatalog.findThemeById(chatBackgroundId)
     }
 
-    if (isCustomImage) {
+    if (resolvedTheme.tier == com.example.ui.theme.AppearanceTier.PREMIUM) {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "prem_wp_${resolvedTheme.id}")
+        val shift by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(6200, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "prem_wp_shift"
+        )
+        val topCol = if (isDarkMode) resolvedTheme.darkBgTop else resolvedTheme.bgTop
+        val botCol = if (isDarkMode) resolvedTheme.darkBgBottom else resolvedTheme.bgBottom
         Box(
-            modifier = modifier.background(if (isDarkMode) Color(0xFF0F0A1E) else Color(0xFFF3EFFC))
-        ) {
-            if (chatBackgroundId.startsWith("drawable://")) {
-                val drawableName = chatBackgroundId.removePrefix("drawable://")
-                val resId = resolveDrawableId(drawableName) ?: R.drawable.img_botswana_sunset_1790436069455
-                Image(
-                    painter = painterResource(id = resId),
-                    contentDescription = "Custom gallery chat theme",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            modifier = modifier.background(
+                Brush.linearGradient(
+                    colors = listOf(topCol, botCol, resolvedTheme.accentStart.copy(alpha = if (isDarkMode) 0.55f else 0.72f)),
+                    start = Offset(0f, 0f),
+                    end = Offset(650f + shift * 250f, 1100f - shift * 200f)
                 )
-            } else {
-                AsyncImage(
-                    model = Uri.parse(chatBackgroundId),
-                    contentDescription = "Custom gallery chat theme",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            )
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawCircle(
+                    color = resolvedTheme.accentStart.copy(alpha = if (isDarkMode) 0.24f else 0.18f),
+                    radius = w * 0.42f,
+                    center = Offset(w * (0.2f + 0.6f * shift), h * 0.22f)
+                )
+                drawCircle(
+                    color = resolvedTheme.accentEnd.copy(alpha = 0.22f),
+                    radius = w * 0.50f,
+                    center = Offset(w * (0.85f - 0.55f * shift), h * 0.78f)
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f),
+                    start = Offset(-w * 0.2f + w * 1.4f * shift, 0f),
+                    end = Offset(w * 0.1f + w * 1.4f * shift, h),
+                    strokeWidth = w * 0.18f
                 )
             }
-            // Subtle legibility scrim over gallery image
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDarkMode) 0.44f else 0.18f))
+                    .background(Color.Black.copy(alpha = if (isDarkMode) 0.28f else 0.08f))
             )
             content()
         }
         return
     }
 
-    if (chatBackgroundId.startsWith("color_#")) {
-        val hexColor = remember(chatBackgroundId) {
-            runCatching {
-                Color(android.graphics.Color.parseColor(chatBackgroundId.removePrefix("color_")))
-            }.getOrDefault(if (isDarkMode) Color(0xFF140D26) else Color(0xFFF3EFFC))
+    if (resolvedTheme.section == com.example.ui.theme.ThemeSection.UNIQUE_COLORS) {
+        val colorToShow = if (resolvedTheme.id == "classic_clean") {
+            if (isDarkMode) Color(0xFF0F0A1E) else Color(0xFFF3EFFC)
+        } else {
+            resolvedTheme.accentStart
         }
-        Box(
-            modifier = modifier.background(hexColor)
-        ) {
+        Box(modifier = modifier.background(colorToShow)) {
             content()
         }
         return
     }
 
-    val style = remember(chatBackgroundId) { ChatBackgroundStyle.fromId(chatBackgroundId) }
+    val legacyLandscapeId = "landscape_${resolvedTheme.id}"
+    val style = remember(legacyLandscapeId, chatBackgroundId) {
+        ChatBackgroundStyle.entries.find { it.id.equals(legacyLandscapeId, ignoreCase = true) }
+            ?: ChatBackgroundStyle.fromId(chatBackgroundId)
+    }
     val baseColor = Color(if (isDarkMode) style.darkBaseHex else style.lightBaseHex)
     val primaryAccent = Color(style.accentHex)
     val secondaryAccent = Color(style.secondaryAccentHex)
@@ -132,21 +153,18 @@ fun ChatWallpaperBackground(
     Box(
         modifier = modifier.background(baseColor)
     ) {
-        if (style.category == ChatBackgroundCategory.LANDSCAPE) {
-            ScenicLandscapeCanvas(
-                styleId = style.id,
-                baseColor = baseColor,
-                primaryAccent = primaryAccent,
-                secondaryAccent = secondaryAccent,
-                modifier = Modifier.fillMaxSize()
-            )
-            // Legibility scrim over scenic landscape wallpaper
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDarkMode) 0.34f else 0.16f))
-            )
-        }
+        ScenicLandscapeCanvas(
+            styleId = legacyLandscapeId,
+            baseColor = baseColor,
+            primaryAccent = primaryAccent,
+            secondaryAccent = secondaryAccent,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (isDarkMode) 0.34f else 0.16f))
+        )
         content()
     }
 }

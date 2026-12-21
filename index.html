@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#ffffff" id="theme-color-meta">
+  <title>MegaChat Go 💬</title>
+  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+
+  <!-- QRCode generation with Level H & html5-qrcode camera scanner -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+
+  <style>
+    :root {
+      --bg: #ffffff;
+      --header-bg: #ffffff;
+      --card-bg: #f8f7fc;
+      --text: #1e1435;
+      --text-secondary: #6e6789;
+      --border: #e5ddf5;
+      --accent: #5e22d2;
+      --accent-light: #f0ebff;
+      --green: #22c55e;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b081e;
+      --header-bg: #0f0b1e;
+      --card-bg: #15102a;
+      --text: #ffffff;
+      --text-secondary: #9e97b8;
+      --border: #231c42;
+      --accent: #7c3aed;
+      --accent-light: #251b4d;
+      --green: #22c55e;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    /* Transparent & adaptive status bar container using safe-area-inset-top */
+    .top-container {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      background: var(--header-bg);
+      border-bottom: 1px solid var(--border);
+      padding-top: env(safe-area-inset-top, 0px);
+      transition: background-color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .header-content {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .logo-area {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .logo-title {
+      font-size: 18px;
+      font-weight: 700;
+      margin: 0;
+      color: var(--text);
+    }
+
+    .theme-toggle-btn, .qr-action-btn {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: transform 0.1s ease;
+    }
+
+    .theme-toggle-btn:active, .qr-action-btn:active {
+      transform: scale(0.96);
+    }
+
+    .main-content {
+      max-width: 640px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 16px;
+      flex: 1;
+    }
+
+    .profile-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px;
+      text-align: center;
+      margin-bottom: 20px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04);
+    }
+
+    .avatar-wrapper {
+      position: relative;
+      width: 80px;
+      height: 80px;
+      margin: 0 auto 12px;
+    }
+
+    .avatar-img {
+      width: 80px;
+      height: 80px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: white;
+      font-size: 32px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border: 3px solid var(--header-bg);
+      box-shadow: 0 4px 14px rgba(94, 34, 210, 0.25);
+    }
+
+    .online-indicator {
+      position: absolute;
+      bottom: 2px;
+      right: 2px;
+      width: 16px;
+      height: 16px;
+      background: var(--green);
+      border-radius: 50%;
+      border: 2px solid var(--header-bg);
+    }
+
+    .profile-name {
+      font-size: 20px;
+      font-weight: 800;
+      margin: 0 0 4px;
+    }
+
+    .profile-handle {
+      font-size: 14px;
+      color: var(--accent);
+      font-weight: 600;
+      margin: 0 0 12px;
+    }
+
+    .profile-bio {
+      font-size: 14px;
+      color: var(--text-secondary);
+      margin: 0 0 16px;
+      line-height: 1.4;
+    }
+
+    /* QR Code Card - Instagram Aesthetic with Error Correction Level H */
+    .qr-card {
+      background: linear-gradient(135deg, #833ab4, #fd1d1d, #fcb045);
+      padding: 14px;
+      border-radius: 24px;
+      display: inline-block;
+      margin: 16px auto;
+      box-shadow: 0 8px 32px rgba(131, 58, 180, 0.3);
+    }
+
+    .qr-inner {
+      background: #ffffff;
+      padding: 16px;
+      border-radius: 18px;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .qr-canvas-container {
+      position: relative;
+      width: 180px;
+      height: 180px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .qr-center-avatar {
+      position: absolute;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 3px solid #ffffff;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 18px;
+      color: #833ab4;
+      pointer-events: none;
+    }
+
+    .qr-url-text {
+      margin-top: 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #666;
+      word-break: break-all;
+    }
+
+    /* Scanner Modal */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.85);
+      z-index: 200;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-content {
+      background: var(--header-bg);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      width: 100%;
+      max-width: 420px;
+      padding: 20px;
+      box-shadow: 0 10px 40px rgba(0,0,0,0.4);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .modal-header {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .scanner-view {
+      width: 100%;
+      min-height: 280px;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #000;
+    }
+
+    .banner-msg {
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 12px;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top container with env(safe-area-inset-top) & adaptive background -->
+  <header class="top-container">
+    <div class="header-content">
+      <div class="logo-area">
+        <h1 class="logo-title">MegaChat Go ⚡</h1>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button class="qr-action-btn" onclick="openScanner()">
+          📷 Scan QR
+        </button>
+        <button class="theme-toggle-btn" id="theme-btn" onclick="toggleTheme()">
+          🌙 Dark
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-content">
+    <div id="banner" class="banner-msg"></div>
+
+    <section class="profile-card" id="profile-section">
+      <div class="avatar-wrapper">
+        <div class="avatar-img" id="avatar-initials">MG</div>
+        <div class="online-indicator"></div>
+      </div>
+      <h2 class="profile-name" id="user-name">MegaChat User</h2>
+      <div class="profile-handle" id="user-handle">@username</div>
+      <p class="profile-bio" id="user-bio">Connecting people across Botswana & Africa with zero friction 🇧🇼✨</p>
+
+      <!-- Dynamic QR Code Card with Error Correction Level H -->
+      <div class="qr-card">
+        <div class="qr-inner">
+          <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.5px; color: #833ab4; margin-bottom: 8px;">
+            MEGACHAT GO
+          </div>
+          <div class="qr-canvas-container">
+            <canvas id="qr-canvas" width="180" height="180"></canvas>
+            <div class="qr-center-avatar" id="qr-center-avatar">MG</div>
+          </div>
+          <div class="qr-url-text" id="qr-url-text">https://megachatgo.vercel.app/@username</div>
+        </div>
+      </div>
+
+      <div style="margin-top: 14px; display: flex; gap: 8px; justify-content: center;">
+        <button class="qr-action-btn" onclick="copyProfileLink()">
+          📋 Copy Link
+        </button>
+        <button class="qr-action-btn" onclick="downloadQr()">
+          💾 Save QR
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Scanner Modal using html5-qrcode -->
+  <div class="modal-backdrop" id="scanner-modal">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 style="margin: 0; font-size: 16px;">Scan MegaChat QR Code</h3>
+        <button class="theme-toggle-btn" onclick="closeScanner()">✕ Close</button>
+      </div>
+      <div id="reader" class="scanner-view"></div>
+      <p style="font-size: 12px; color: var(--text-secondary); margin-top: 12px; text-align: center;">
+        Point your camera at a MegaChat Go profile QR code to connect instantly.
+      </p>
+    </div>
+  </div>
+
+  <script>
+    // 1. Dynamic theme-color meta tag & adaptive theme support
+    function applyTheme(isDark) {
+      document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+      const themeColor = isDark ? '#000000' : '#ffffff';
+      
+      let meta = document.getElementById('theme-color-meta');
+      if (!meta) {
+        meta = document.createElement('meta');
+        meta.id = 'theme-color-meta';
+        meta.name = 'theme-color';
+        document.head.appendChild(meta);
+      }
+      meta.setAttribute('content', themeColor);
+      
+      const btn = document.getElementById('theme-btn');
+      if (btn) {
+        btn.innerHTML = isDark ? '☀️ Light' : '🌙 Dark';
+      }
+      localStorage.setItem('theme', isDark ? 'dark' : 'light');
+    }
+
+    function toggleTheme() {
+      const isCurrentlyDark = document.documentElement.getAttribute('data-theme') === 'dark';
+      applyTheme(!isCurrentlyDark);
+    }
+
+    // Auto-detect theme preference
+    const savedTheme = localStorage.getItem('theme');
+    if (savedTheme) {
+      applyTheme(savedTheme === 'dark');
+    } else {
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      applyTheme(prefersDark);
+    }
+
+    // 2. Resolve target user from path (e.g. /@tesla_roadster or ?u=username)
+    function resolveUsername() {
+      const path = window.location.pathname;
+      if (path.includes('/@')) {
+        return path.substring(path.indexOf('/@') + 2).split('/')[0].split('?')[0].trim();
+      }
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('u')) {
+        return params.get('u').replace('@', '').trim();
+      }
+      return localStorage.getItem('current_user_handle') || 'tesla_roadster';
+    }
+
+    const currentUsername = resolveUsername();
+    const qrUrl = "https://megachatgo.vercel.app/@" + currentUsername;
+
+    // Update Profile UI
+    const formattedName = currentUsername.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    document.getElementById('user-name').innerText = formattedName || 'MegaChat User';
+    document.getElementById('user-handle').innerText = '@' + currentUsername;
+    const initials = currentUsername.slice(0, 2).toUpperCase();
+    document.getElementById('avatar-initials').innerText = initials;
+    document.getElementById('qr-center-avatar').innerText = initials;
+    document.getElementById('qr-url-text').innerText = qrUrl;
+
+    // 3. Generate QR with Level H error correction (so center avatar does not break scan)
+    function renderQr() {
+      const canvas = document.getElementById('qr-canvas');
+      if (!canvas) return;
+
+      if (window.QRCode && QRCode.toCanvas) {
+        QRCode.toCanvas(canvas, qrUrl, {
+          errorCorrectionLevel: 'H',
+          margin: 1,
+          width: 180,
+          color: {
+            dark: '#833ab4',
+            light: '#ffffff'
+          }
+        }, function(error) {
+          if (error) console.error("QR Code generation error:", error);
+        });
+      }
+    }
+
+    // Render immediately or when QRCode library loads
+    if (window.QRCode) {
+      renderQr();
+    } else {
+      window.addEventListener('load', renderQr);
+    }
+
+    function copyProfileLink() {
+      navigator.clipboard.writeText(qrUrl).then(() => {
+        showBanner("Profile link copied to clipboard! 📋", "#22c55e", "#ffffff");
+      }).catch(() => {
+        showBanner("Link: " + qrUrl, "#5e22d2", "#ffffff");
+      });
+    }
+
+    function downloadQr() {
+      const canvas = document.getElementById('qr-canvas');
+      if (!canvas) return;
+      const link = document.createElement('a');
+      link.download = `megachat_qr_${currentUsername}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+    }
+
+    function showBanner(msg, bg, fg) {
+      const b = document.getElementById('banner');
+      b.innerText = msg;
+      b.style.background = bg;
+      b.style.color = fg;
+      b.style.display = 'block';
+      setTimeout(() => { b.style.display = 'none'; }, 3500);
+    }
+
+    // 4. Scanner using html5-qrcode: navigates to scanned user's profile
+    let html5QrCodeScanner = null;
+
+    function openScanner() {
+      const modal = document.getElementById('scanner-modal');
+      modal.classList.add('open');
+
+      if (window.Html5Qrcode) {
+        html5QrCodeScanner = new Html5Qrcode("reader");
+        html5QrCodeScanner.start(
+          { facingMode: "environment" },
+          {
+            fps: 10,
+            qrbox: { width: 220, height: 220 }
+          },
+          (decodedText) => {
+            console.log("Scanned QR:", decodedText);
+            closeScanner();
+            handleScannedResult(decodedText);
+          },
+          (errorMessage) => {
+            // parsing error or waiting for code
+          }
+        ).catch(err => {
+          console.error("Camera start failed", err);
+          showBanner("Camera permission denied or camera not found.", "#ef4444", "#ffffff");
+        });
+      }
+    }
+
+    function closeScanner() {
+      const modal = document.getElementById('scanner-modal');
+      modal.classList.remove('open');
+      if (html5QrCodeScanner) {
+        html5QrCodeScanner.stop().then(() => {
+          html5QrCodeScanner.clear();
+        }).catch(err => console.log("Scanner stop error", err));
+      }
+    }
+
+    function handleScannedResult(rawUrl) {
+      let targetUser = "";
+      if (rawUrl.includes('/@')) {
+        targetUser = rawUrl.substring(rawUrl.indexOf('/@') + 2).split('/')[0].split('?')[0].trim();
+      } else if (rawUrl.startsWith('@')) {
+        targetUser = rawUrl.slice(1).trim();
+      } else {
+        targetUser = rawUrl.split('/').pop().replace('@', '').trim();
+      }
+
+      if (targetUser) {
+        showBanner(`Navigating to @${targetUser}... ⚡`, "#5e22d2", "#ffffff");
+        setTimeout(() => {
+          window.location.href = `/@${targetUser}`;
+        }, 800);
+      } else {
+        showBanner("Scanned content: " + rawUrl, "#5e22d2", "#ffffff");
+      }
+    }
+  </script>
+</body>
+</html>

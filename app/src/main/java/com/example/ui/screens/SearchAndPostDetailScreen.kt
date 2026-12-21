@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -11,6 +13,7 @@ import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -19,6 +22,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,6 +36,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -46,16 +51,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.derivedStateOf
+import com.example.data.allMedia
+import com.example.ui.components.VideoPlayer
+import com.example.ui.components.CommentHeartLikeButton
+import com.example.ui.components.megaStyledCommentBubble
+import androidx.navigation.NavHostController
+import com.example.MegaNavRoutes
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +85,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -71,21 +93,25 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.History
@@ -94,10 +120,13 @@ import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -105,12 +134,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -122,6 +155,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.withStyle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -130,11 +164,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.example.ui.components.ZoomableMediaBox
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -148,11 +185,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -164,39 +203,53 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.R
 import com.example.data.ActivityNotificationItem
 import com.example.data.ActivityNotificationType
 import com.example.data.AudiencePrivacyOption
+import com.example.data.ChannelEntity
 import com.example.data.PeepEntity
 import com.example.data.PostCommentItem
+import com.example.data.allMedia
 import com.example.data.SavedAccount
 import com.example.data.StoryEntity
 import com.example.data.StoryTextStyle
 import com.example.data.StoryVisualEffect
 import com.example.data.UpdatePostEntity
 import com.example.data.UserProfileState
+import com.example.viewmodel.MegaViewModel
 import com.example.ui.components.MegaAvatar
 import com.example.ui.components.resolveDrawableId
 import com.example.ui.components.resolveVisibleProfileAvatar
 import android.content.Intent
 import androidx.compose.ui.text.style.TextDecoration
-import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.DeepPurpleVerified
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.SoftPurpleTint
+import com.example.ui.components.LiveHeartBubblesEffect
+import com.example.ui.theme.DeepPurplePrimary
+import com.example.ui.components.InstagramLikeButton
+import com.example.network.LiveStreamRow
+import com.example.network.SupabaseClient
 
 fun buildHighlightedPostText(
     text: String,
     baseColor: Color,
-    highlightColor: Color = Color(0xFF1D9BF0),
+    highlightColor: Color = Color(0xFF3B82F6),
     isOwn: Boolean = false
 ): AnnotatedString {
-    val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat\.go/[^\s]+|mc\.lyno/[^\s]+)""")
-    val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat\.go/[^\s]+|mc\.lyno/[^\s]+|@[A-Za-z0-9_.]*|#[A-Za-z0-9_.]+)""")
+    val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
+    val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_.]+)""")
     val linkColor = if (isOwn) Color(0xFFE9D5FF) else DeepPurplePrimary
 
     return buildAnnotatedString {
@@ -207,13 +260,14 @@ fun buildHighlightedPostText(
                     append(text.substring(lastIndex, match.range.first))
                 }
             }
-            val token = match.value
-            val isUrl = urlRegex.matches(token)
-            val isUserMention = token.startsWith("@") &&
+            val rawToken = match.value
+            val (token, trailingPunct) = com.example.ui.components.stripTrailingUrlPunctuation(rawToken)
+            val isUrl = urlRegex.matches(token) || token.startsWith("/")
+            val isUserMention = !isUrl && token.startsWith("@") &&
                 token.length > 1 &&
                 !token.equals("@highlight", ignoreCase = true)
 
-            if (isUrl) {
+            if (isUrl && token.isNotBlank()) {
                 pushStringAnnotation(tag = "URL", annotation = token)
                 pushStringAnnotation(tag = "CLICKABLE", annotation = "URL:$token")
                 withStyle(
@@ -227,13 +281,16 @@ fun buildHighlightedPostText(
                 }
                 pop()
                 pop()
+                if (trailingPunct.isNotEmpty()) {
+                    withStyle(style = SpanStyle(color = baseColor)) { append(trailingPunct) }
+                }
             } else if (isUserMention) {
                 pushStringAnnotation(tag = "MENTION", annotation = token)
                 pushStringAnnotation(tag = "MENTION_HANDLE", annotation = token)
                 pushStringAnnotation(tag = "CLICKABLE", annotation = "MENTION:$token")
                 withStyle(
                     style = SpanStyle(
-                        color = Color(0xFF1D9BF0),
+                        color = highlightColor,
                         fontWeight = FontWeight.Medium
                     )
                 ) {
@@ -242,6 +299,25 @@ fun buildHighlightedPostText(
                 pop()
                 pop()
                 pop()
+                if (trailingPunct.isNotEmpty()) {
+                    withStyle(style = SpanStyle(color = baseColor)) { append(trailingPunct) }
+                }
+            } else if (token.startsWith("#") && token.length > 1) {
+                pushStringAnnotation(tag = "HASHTAG", annotation = token)
+                pushStringAnnotation(tag = "CLICKABLE", annotation = "HASHTAG:$token")
+                withStyle(
+                    style = SpanStyle(
+                        color = if (isOwn) Color(0xFF93C5FD) else Color(0xFF3B82F6),
+                        fontWeight = FontWeight.Bold
+                    )
+                ) {
+                    append(token)
+                }
+                pop()
+                pop()
+                if (trailingPunct.isNotEmpty()) {
+                    withStyle(style = SpanStyle(color = baseColor)) { append(trailingPunct) }
+                }
             } else {
                 withStyle(
                     style = SpanStyle(
@@ -249,7 +325,7 @@ fun buildHighlightedPostText(
                         fontWeight = FontWeight.Bold
                     )
                 ) {
-                    append(token)
+                    append(rawToken)
                 }
             }
             lastIndex = match.range.last + 1
@@ -271,10 +347,10 @@ fun extractMentionedHandlesFromText(text: String): List<String> {
         .toList()
 }
 
-fun savePostPhotoToGallery(context: Context, imageResName: String, postId: String): Boolean {
-    return runCatching {
+suspend fun savePostPhotoToGallery(context: Context, imageResName: String, postId: String, index: Int = 0): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    try {
         val resolver = context.contentResolver
-        val fileName = "MegaChatGo_${postId}_${System.currentTimeMillis()}.jpg"
+        val fileName = "MegaChatGo_${postId}_${index}_${System.currentTimeMillis()}.jpg"
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
@@ -282,24 +358,30 @@ fun savePostPhotoToGallery(context: Context, imageResName: String, postId: Strin
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/MegaChatGo")
             }
         }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-            ?: return false
-        resolver.openOutputStream(uri)?.use { outStream ->
-            val drawableId = resolveDrawableId(imageResName)
-            val bitmap: Bitmap? = when {
-                drawableId != null -> BitmapFactory.decodeResource(context.resources, drawableId)
-                imageResName.startsWith("content://") || imageResName.startsWith("file://") -> {
-                    resolver.openInputStream(Uri.parse(imageResName))?.use { input ->
-                        BitmapFactory.decodeStream(input)
-                    }
-                }
-                else -> null
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues) ?: return@withContext false
+
+        val loader = context.imageLoader
+        val request = ImageRequest.Builder(context)
+            .data(if (isCustomImageUri(imageResName)) imageResName else resolveDrawableId(imageResName))
+            .allowHardware(false)
+            .build()
+
+        val result = loader.execute(request)
+        if (result is SuccessResult) {
+            val bitmap = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                ?: return@withContext false
+            resolver.openOutputStream(uri)?.use { outStream ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 92, outStream)
+                outStream.flush()
             }
-            val finalBitmap = bitmap ?: Bitmap.createBitmap(400, 400, Bitmap.Config.ARGB_8888)
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 92, outStream)
+            true
+        } else {
+            false
         }
-        true
-    }.getOrDefault(false)
+    } catch (e: Exception) {
+        android.util.Log.e("SaveToGallery", "Failed to save photo $index: ${e.message}")
+        false
+    }
 }
 
 class DeepPurpleMentionVisualTransformation(
@@ -330,8 +412,12 @@ fun estimatePostLineCount(text: String, charsPerLine: Int = 52): Int {
     }
 }
 
-fun isPostMoreThanFourLines(text: String): Boolean {
-    return text.lines().size > 4 || estimatePostLineCount(text, charsPerLine = 52) > 4
+fun isPostTooLong(text: String, limit: Int): Boolean {
+    return text.lines().size > limit || estimatePostLineCount(text, charsPerLine = 52) > limit
+}
+
+fun isPostMoreThanFifteenLines(text: String): Boolean {
+    return isPostTooLong(text, 15)
 }
 
 fun isCustomImageUri(source: String): Boolean {
@@ -378,6 +464,62 @@ fun FullScreenPostImagesDialog(
     )
     val coroutineScope = rememberCoroutineScope()
     var gallerySavedFeedback by remember(postId) { mutableStateOf<String?>(null) }
+    var isSavingImages by remember(postId) { mutableStateOf(false) }
+    var saveProgressText by remember(postId) { mutableStateOf<String?>(null) }
+    var showSaveOptionsDropdown by remember(postId) { mutableStateOf(false) }
+
+    val performSaveAllPhotos: () -> Unit = {
+        coroutineScope.launch {
+            isSavingImages = true
+            val total = imageList.size
+            var successCount = 0
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                for (i in 0 until total) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        saveProgressText = "Saving ${i + 1}/$total..."
+                    }
+                    val img = imageList[i]
+                    val ok = try {
+                        savePostPhotoToGallery(context, img, postId, i)
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (ok) successCount++
+                    kotlinx.coroutines.delay(16)
+                }
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                isSavingImages = false
+                saveProgressText = null
+                gallerySavedFeedback = if (total > 1) {
+                    "Saved $successCount of $total photos to gallery 📸"
+                } else {
+                    "Saved photo to gallery 📸"
+                }
+                Toast.makeText(context, gallerySavedFeedback, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val performSaveCurrentPhoto: () -> Unit = {
+        coroutineScope.launch {
+            isSavingImages = true
+            val currentIdx = fullScreenPagerState.currentPage
+            val currentImg = imageList.getOrElse(currentIdx) { imageResName }
+            saveProgressText = "Saving photo ${currentIdx + 1}..."
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    savePostPhotoToGallery(context, currentImg, postId, currentIdx)
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            isSavingImages = false
+            saveProgressText = null
+            val msg = if (ok) "Saved photo ${currentIdx + 1} to gallery 📸" else "Failed to save photo"
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -389,9 +531,14 @@ fun FullScreenPostImagesDialog(
                 .fillMaxSize()
                 .testTag("post_fullscreen_photo_dialog")
         ) {
+            var currentZoomScale by remember { mutableFloatStateOf(1f) }
+            LaunchedEffect(fullScreenPagerState.currentPage) {
+                currentZoomScale = 1f
+            }
             Box(modifier = Modifier.fillMaxSize()) {
                 HorizontalPager(
                     state = fullScreenPagerState,
+                    userScrollEnabled = currentZoomScale <= 1.02f,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("post_fullscreen_photo_pager")
@@ -400,12 +547,21 @@ fun FullScreenPostImagesDialog(
                     val pageDrawable = resolveDrawableId(currentSource)
                     val pageIsCustomUri = isCustomImageUri(currentSource)
 
-                    Box(
+                    ZoomableMediaBox(
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("post_fullscreen_photo_page_$page"),
-                        contentAlignment = Alignment.Center
-                    ) {
+                        onScaleChanged = { newScale ->
+                            if (page == fullScreenPagerState.currentPage) {
+                                currentZoomScale = newScale
+                            }
+                        }
+                    ) { zoomModifier ->
+                        val tagModifier = if (page == fullScreenPagerState.currentPage) {
+                            Modifier.testTag("post_fullscreen_photo_image")
+                        } else {
+                            Modifier
+                        }
                         if (pageIsCustomUri) {
                             AsyncImage(
                                 model = Uri.parse(currentSource),
@@ -413,13 +569,8 @@ fun FullScreenPostImagesDialog(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(
-                                        if (page == fullScreenPagerState.currentPage) {
-                                            Modifier.testTag("post_fullscreen_photo_image")
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
+                                    .then(zoomModifier)
+                                    .then(tagModifier)
                             )
                         } else if (pageDrawable != null) {
                             Image(
@@ -428,13 +579,8 @@ fun FullScreenPostImagesDialog(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .then(
-                                        if (page == fullScreenPagerState.currentPage) {
-                                            Modifier.testTag("post_fullscreen_photo_image")
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
+                                    .then(zoomModifier)
+                                    .then(tagModifier)
                             )
                         }
                     }
@@ -537,32 +683,111 @@ fun FullScreenPostImagesDialog(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            val activeImg = imageList.getOrElse(fullScreenPagerState.currentPage) { imageResName }
-                            savePostPhotoToGallery(context, activeImg, postId)
-                            gallerySavedFeedback = "Saved photo to gallery 📸"
-                            runCatching {
-                                Toast.makeText(context, "Saved photo to gallery 📸", Toast.LENGTH_SHORT).show()
+                    Box {
+                        Button(
+                            onClick = {
+                                if (isSavingImages) return@Button
+                                if (imageList.size > 1) {
+                                    showSaveOptionsDropdown = true
+                                } else {
+                                    performSaveCurrentPhoto()
+                                }
+                            },
+                            enabled = !isSavingImages,
+                            colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.testTag("post_fullscreen_download_button")
+                        ) {
+                            if (isSavingImages) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = Color.White,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = saveProgressText ?: "Saving...",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Download,
+                                    contentDescription = "Download photo to gallery",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Save to Gallery",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
                             }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.testTag("post_fullscreen_download_button")
+                        }
+
+                        DropdownMenu(
+                            expanded = showSaveOptionsDropdown,
+                            onDismissRequest = { showSaveOptionsDropdown = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Save current photo (${fullScreenPagerState.currentPage + 1}/${imageList.size})",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    showSaveOptionsDropdown = false
+                                    performSaveCurrentPhoto()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Save all photos (${imageList.size})",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    showSaveOptionsDropdown = false
+                                    performSaveAllPhotos()
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (isSavingImages && saveProgressText != null) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.82f),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .testTag("post_fullscreen_saving_indicator")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Download,
-                            contentDescription = "Download photo to gallery",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Save to Gallery",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp)
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = DeepPurplePrimary,
+                                strokeWidth = 2.5.dp
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = saveProgressText!!,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
                 }
 
@@ -581,24 +806,12 @@ fun FullScreenPostImagesDialog(
                             fontWeight = FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        com.example.ui.components.InstagramDots(
+                            totalPages = imageList.size,
+                            currentPage = fullScreenPagerState.currentPage,
+                            isDarkTheme = true,
                             modifier = Modifier.testTag("post_fullscreen_photo_dots")
-                        ) {
-                            imageList.indices.forEach { idx ->
-                                val isCurrent = fullScreenPagerState.currentPage == idx
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (isCurrent) 8.dp else 6.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isCurrent) DeepPurplePrimary
-                                            else Color.White.copy(alpha = 0.45f)
-                                        )
-                                )
-                            }
-                        }
+                        )
                     }
                 }
 
@@ -655,76 +868,31 @@ fun insertMentionWithAutoSpace(currentText: String, rawHandle: String): String {
  * - Direct Like & Comment actions
  * - Hashtags (#Lyno_Platforms) and mentions (@peep) highlighted in deep purple
  */
-/**
- * Live hearts bubbles 🫧 floating animation effect when liking a post
- */
-@Composable
-fun LiveHeartBubblesEffect(
-    trigger: Int,
-    modifier: Modifier = Modifier
-) {
-    if (trigger <= 0) return
-    val animProgress = remember(trigger) { Animatable(0f) }
-    LaunchedEffect(trigger) {
-        animProgress.snapTo(0f)
-        animProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 850, easing = LinearOutSlowInEasing)
-        )
-    }
-
-    val bubbleSpecs = remember(trigger) {
-        listOf(
-            Triple(-16f, -48f, Color(0xFFEC4899)),
-            Triple(16f, -62f, Color(0xFFA855F7)),
-            Triple(-8f, -76f, Color(0xFFF43F5E)),
-            Triple(22f, -42f, Color(0xFFD946EF)),
-            Triple(0f, -88f, Color(0xFF8B5CF6)),
-            Triple(-20f, -56f, Color(0xFFFB7185))
-        )
-    }
-
-    val progress = animProgress.value
-    if (progress in 0.01f..0.99f) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            bubbleSpecs.forEachIndexed { idx, (xOffset, yOffset, bubbleColor) ->
-                val delayOffset = idx * 0.07f
-                val effectiveP = ((progress - delayOffset) / (1f - delayOffset)).coerceIn(0f, 1f)
-                if (effectiveP > 0f) {
-                    val currentX = xOffset * effectiveP
-                    val currentY = yOffset * effectiveP
-                    val currentScale = (0.5f + effectiveP * 0.7f).coerceIn(0.5f, 1.25f)
-                    val currentAlpha = (1f - effectiveP).coerceIn(0f, 1f)
-                    Icon(
-                        imageVector = Icons.Filled.Favorite,
-                        contentDescription = null,
-                        tint = bubbleColor,
-                        modifier = Modifier
-                            .offset(x = currentX.dp, y = currentY.dp)
-                            .scale(currentScale)
-                            .graphicsLayer { alpha = currentAlpha }
-                            .size(13.dp)
-                    )
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun MegaPostCard(
     post: UpdatePostEntity,
     authorHasStoryRing: Boolean = false,
+    authorIsStoryViewed: Boolean = false,
     commentsCountOverride: Int? = null,
     onOpenPost: () -> Unit = {},
     onOpenComments: () -> Unit = onOpenPost,
     onOpenAuthorProfile: (() -> Unit)? = null,
+    onOpenAuthorStory: (() -> Unit)? = null,
     onOpenMentionedPeep: ((String) -> Unit)? = null,
     onLike: () -> Unit,
     onDeletePost: (() -> Unit)? = null,
     onRepost: ((UpdatePostEntity) -> Unit)? = null,
     onRepostPost: ((UpdatePostEntity) -> Unit)? = onRepost,
     onAddToStory: ((UpdatePostEntity) -> Unit)? = null,
+    storyShareCount: Int = 0,
+    onPhotoClick: ((Int) -> Unit)? = null,
+    onVideoClick: (() -> Unit)? = null,
+    isUpdatesFeed: Boolean = false,
+    isAutoplay: Boolean = false,
+    currentUserId: String = "",
+    currentUserName: String = "",
+    currentUserHandle: String = "",
     modifier: Modifier = Modifier,
     cardTestTag: String = "update_post_card_${post.id}"
 ) {
@@ -733,20 +901,23 @@ fun MegaPostCard(
             resolveDrawableId(it) != null || isCustomImageUri(it)
         }
     }
-    val hasImage = imageList.isNotEmpty()
+    val postMediaList = remember(post) { post.allMedia() }
+    val hasMedia = postMediaList.isNotEmpty()
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
 
     var isTextExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
-    var textHasOverflow by remember(post.contentText, hasImage) {
+    val lineLimit = if (hasMedia) 4 else 15
+    var textHasOverflow by remember(post.contentText, hasMedia) {
         mutableStateOf(
-            hasImage && isPostMoreThanFourLines(post.contentText)
+            isPostTooLong(post.contentText, lineLimit)
         )
     }
     var showCardFullScreenPhoto by rememberSaveable(post.id) { mutableStateOf(false) }
     var cardFullScreenInitialPage by rememberSaveable(post.id) { mutableIntStateOf(0) }
     var showPostMenu by remember { mutableStateOf(false) }
+    var showReportPostSheet by remember { mutableStateOf(false) }
     var pendingMenuAction by remember { mutableStateOf<String?>(null) } // "DELETE", "REPOST", "ADD_TO_STORY"
     var postTextLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
     var showCopiedFeedback by remember(post.id) { mutableStateOf(false) }
@@ -762,7 +933,7 @@ fun MegaPostCard(
 
     val effectiveCommentsCount = commentsCountOverride ?: post.commentsCount
 
-    if (showCardFullScreenPhoto && hasImage) {
+    if (showCardFullScreenPhoto && hasMedia) {
         FullScreenPostImagesDialog(
             postId = post.id,
             contentText = post.contentText,
@@ -772,16 +943,36 @@ fun MegaPostCard(
         )
     }
 
-    if (pendingMenuAction != null) {
+    var isDeleting by remember { mutableStateOf(false) }
+    var deleteStatus by remember { mutableStateOf("") }
+
+    if (isDeleting) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Deleting Post", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator(color = DeepPurplePrimary)
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(deleteStatus, textAlign = TextAlign.Center)
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
+
+    if (pendingMenuAction != null && !isDeleting) {
+        val dialogStrings = com.example.data.LocalAppLanguage.current.localizedStrings
         val dialogQuestion = when (pendingMenuAction) {
             "DELETE" -> "Are you sure you want to delete this post ?"
-            "REPOST" -> "Are you sure you want to repost this post ?"
+            "REPOST" -> if (post.isRepostedByMe) "Are you sure you want to remove your repost ?" else "Are you sure you want to repost this post ?"
             else -> "Are you sure you want to add this post to your story ?"
         }
         val confirmButtonLabel = when (pendingMenuAction) {
-            "DELETE" -> "Delete"
-            "REPOST" -> "Re-post"
-            else -> "Add to story"
+            "DELETE" -> dialogStrings.deleteLabel
+            "REPOST" -> if (post.isRepostedByMe) dialogStrings.removeRepostLabel else dialogStrings.repostLabel
+            else -> dialogStrings.addToStoryLabel
         }
         AlertDialog(
             onDismissRequest = { pendingMenuAction = null },
@@ -804,10 +995,36 @@ fun MegaPostCard(
                     onClick = {
                         val action = pendingMenuAction
                         pendingMenuAction = null
-                        when (action) {
-                            "DELETE" -> onDeletePost?.invoke()
-                            "REPOST" -> onRepostPost?.invoke(post)
-                            "ADD_TO_STORY" -> onAddToStory?.invoke(post)
+                        if (action == "DELETE") {
+                            coroutineScope.launch {
+                                isDeleting = true
+                                deleteStatus = "Deleting post..."
+                                try {
+                                    val targetOriginalId = post.effectiveOriginalId()
+                                    val supabase = com.example.network.SupabaseClient
+                                    val updatedViaFrom = supabase.from("posts").update(mapOf("is_deleted" to true)) {
+                                        filter { eq("id", targetOriginalId) }
+                                    }
+                                    val updatedRemote = updatedViaFrom || supabase.update("posts", targetOriginalId, mapOf("is_deleted" to true))
+                                    if (updatedRemote || !targetOriginalId.contains("-")) {
+                                        deleteStatus = "Post deleted ✅"
+                                        delay(350)
+                                        onDeletePost?.invoke()
+                                    } else {
+                                        deleteStatus = "Failed to delete. Try again."
+                                        delay(1500)
+                                    }
+                                } catch (e: Exception) {
+                                    deleteStatus = "Failed to delete. Try again."
+                                    delay(1500)
+                                } finally {
+                                    isDeleting = false
+                                }
+                            }
+                        } else if (action == "REPOST") {
+                            onRepostPost?.invoke(post)
+                        } else if (action == "ADD_TO_STORY") {
+                            onAddToStory?.invoke(post)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -823,23 +1040,18 @@ fun MegaPostCard(
                     onClick = { pendingMenuAction = null },
                     modifier = Modifier.testTag("post_action_confirm_no_${post.id}")
                 ) {
-                    Text("Cancel")
+                    Text(dialogStrings.cancelLabel)
                 }
             },
             modifier = Modifier.testTag("post_action_confirm_dialog_${post.id}")
         )
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 1.dp,
-        shadowElevation = 2.dp,
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 5.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpenPost)
+            .background(Color.Transparent)
+            .padding(0.dp)
             .then(
                 if (!cardTestTag.startsWith("profile_post_item_")) {
                     Modifier.testTag(cardTestTag)
@@ -847,8 +1059,13 @@ fun MegaPostCard(
                     Modifier
                 }
             )
+            .clickable(onClick = onOpenPost)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 16.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -862,15 +1079,78 @@ fun MegaPostCard(
                         }
                     )
             ) {
-            // Author Row
+            if (post.isRepostPointer()) {
+                val isOwnRepost = (currentUserId.isNotBlank() && post.repostedByUserId.equals(currentUserId, ignoreCase = true)) ||
+                    post.repostedByUserId == "self_user" ||
+                    (currentUserName.isNotBlank() && post.repostedByName.equals(currentUserName, ignoreCase = true)) ||
+                    post.repostedByName.equals("You", ignoreCase = true)
+                val reposterLabel = if (isOwnRepost) "You" else post.repostedByName.ifBlank { "Someone" }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("post_repost_header_${post.id}")
+                ) {
+                    MegaAvatar(
+                        avatarResName = post.repostedByAvatar.ifBlank { post.authorAvatarResName },
+                        name = post.repostedByName.ifBlank { reposterLabel },
+                        size = 20.dp,
+                        isOnline = false
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Repeat,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "$reposterLabel reposted • ${post.authorName}'s post",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = DeepPurplePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    val isReposterOwner = com.example.ui.components.isOwnerIdentity(
+                        name = post.repostedByName,
+                        directory = com.example.ui.components.LocalMegaChatBadgeDirectory.current
+                    )
+                    if (isReposterOwner) {
+                        com.example.ui.components.MegaChatVerifiedAndOwnerBadges(
+                            isVerified = true,
+                            isOwner = true,
+                            badgeSize = 13.dp,
+                            leadingSpacing = 4.dp
+                        )
+                    }
+                    if (isOwnRepost && post.repostedByName.isNotBlank() && !post.repostedByName.equals("You", ignoreCase = true)) {
+                        Text(
+                            text = " · ${post.repostedByName}",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            // Author Row: px-4 start, tighter end padding so 3-dots sits further right
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 6.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .then(
-                            if (onOpenAuthorProfile != null) {
+                            if (authorHasStoryRing && onOpenAuthorStory != null) {
+                                Modifier.clickable(onClick = onOpenAuthorStory)
+                            } else if (onOpenAuthorProfile != null) {
                                 Modifier.clickable(onClick = onOpenAuthorProfile)
                             } else {
                                 Modifier
@@ -881,12 +1161,13 @@ fun MegaPostCard(
                     MegaAvatar(
                         avatarResName = post.authorAvatarResName,
                         name = post.authorName,
-                        size = 42.dp,
+                        size = 40.dp,
                         isOnline = false,
-                        hasStoryRing = authorHasStoryRing
+                        hasStoryRing = authorHasStoryRing,
+                        isStoryViewed = authorIsStoryViewed
                     )
                 }
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -899,42 +1180,45 @@ fun MegaPostCard(
                         )
                         .testTag("post_author_name_${post.id}")
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = post.authorName,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        if (post.isVerified) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Filled.Verified,
-                                contentDescription = "Verified",
-                                tint = DeepPurpleVerified,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
+                    com.example.ui.components.OwnerNameBadge(
+                        name = post.authorName,
+                        isVerified = post.isVerified,
+                        handle = post.authorHandle,
+                        userId = post.adminId,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        badgeSize = 16.dp,
+                        badgeLeadingSpacing = 6.dp
+                    )
                     Text(
-                        text = "${post.authorHandle} • ${post.location} • ${post.timeAgo}",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "${post.authorHandle} • ${com.example.network.SupabaseClient.formatSupabasePostTime(post.createdAt)}",
+                        fontSize = 13.sp,
+                        color = Color.Gray,
+                        modifier = Modifier.clickable {
+                            if (onOpenMentionedPeep != null) {
+                                onOpenMentionedPeep(post.authorHandle)
+                            } else {
+                                onOpenAuthorProfile?.invoke()
+                            }
+                        }
                     )
                 }
 
-                // 3-Dots Menu replacing the direct trash bin button
+                // 3-Dots Menu moved slightly further right toward edge of post
                 Box {
+                    val topMenuIconColor = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6)
                     IconButton(
                         onClick = { showPostMenu = true },
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(36.dp)
+                            .offset(x = 4.dp)
                             .testTag("post_more_button_${post.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.MoreVert,
                             contentDescription = "More post options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = topMenuIconColor,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -944,6 +1228,7 @@ fun MegaPostCard(
                         onDismissRequest = { showPostMenu = false },
                         modifier = Modifier.testTag("post_menu_dropdown_${post.id}")
                     ) {
+                        val localizedPostStrings = com.example.data.LocalAppLanguage.current.localizedStrings
                         if (onDeletePost != null) {
                             DropdownMenuItem(
                                 text = {
@@ -955,7 +1240,7 @@ fun MegaPostCard(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Delete post", color = Color(0xFFEF4444), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(localizedPostStrings.deletePostLabel, color = Color(0xFFEF4444), fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 },
                                 onClick = {
@@ -965,37 +1250,43 @@ fun MegaPostCard(
                                 modifier = Modifier.testTag("post_menu_delete_${post.id}")
                             )
                         }
-                        DropdownMenuItem(
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Repeat,
-                                        contentDescription = null,
-                                        tint = DeepPurplePrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Re-post", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            },
-                            onClick = {
-                                showPostMenu = false
-                                pendingMenuAction = "REPOST"
-                            },
-                            modifier = Modifier.testTag("post_menu_repost_${post.id}")
-                        )
-                        if (hasImage) {
+                        if (onRepostPost != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Repeat,
+                                            contentDescription = null,
+                                            tint = Color(0xFF5B21B6),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (post.isRepostedByMe) localizedPostStrings.removeRepostLabel else localizedPostStrings.repostLabel,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showPostMenu = false
+                                    pendingMenuAction = "REPOST"
+                                },
+                                modifier = Modifier.testTag("post_menu_repost_${post.id}")
+                            )
+                        }
+                        if (onAddToStory != null) {
                             DropdownMenuItem(
                                 text = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Filled.AutoAwesomeMotion,
                                             contentDescription = null,
-                                            tint = DeepPurplePrimary,
+                                            tint = Color(0xFF5B21B6),
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Add to story", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(localizedPostStrings.addToStoryLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 },
                                 onClick = {
@@ -1005,6 +1296,47 @@ fun MegaPostCard(
                                 modifier = Modifier.testTag("post_menu_add_to_story_${post.id}")
                             )
                         }
+
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Link,
+                                        contentDescription = null,
+                                        tint = Color(0xFF5B21B6),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(localizedPostStrings.copyLinkLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            },
+                            onClick = {
+                                showPostMenu = false
+                                coroutineScope.launch {
+                                    val existing = post.shareLinkId?.trim().orEmpty()
+                                    val finalCode = if (com.example.ui.components.PostShareLinkHelper.isValidElevenCharCode(existing)) {
+                                        existing
+                                    } else {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.example.network.SupabaseClient.updatePostShareLinkIdWithRetry(
+                                                postId = post.effectiveOriginalId(),
+                                                generateCode = { com.example.ui.components.PostShareLinkHelper.generateElevenCharCode() },
+                                                maxRetries = 5
+                                            )
+                                        } ?: com.example.ui.components.PostShareLinkHelper.generateElevenCharCode()
+                                    }
+                                    com.example.ui.components.SharedPostPreviewCache.primePreview(
+                                        context = context,
+                                        post = post.copy(shareLinkId = finalCode)
+                                    )
+                                    val link = com.example.ui.components.PostShareLinkHelper.buildShareUrl(finalCode)
+                                    runCatching { clipboardManager.setText(AnnotatedString(link)) }
+                                    copyPostTextToClipboard(context, link)
+                                    Toast.makeText(context, "Post link copied to clipboard 🔗", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("post_menu_copy_link_${post.id}")
+                        )
                         if (post.contentText.isNotBlank()) {
                             DropdownMenuItem(
                                 text = {
@@ -1012,11 +1344,11 @@ fun MegaPostCard(
                                         Icon(
                                             imageVector = Icons.Filled.ContentCopy,
                                             contentDescription = null,
-                                            tint = DeepPurplePrimary,
+                                            tint = Color(0xFF5B21B6),
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Copy text", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(localizedPostStrings.copyTextLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 },
                                 onClick = {
@@ -1026,8 +1358,63 @@ fun MegaPostCard(
                                 modifier = Modifier.testTag("post_menu_copy_text_${post.id}")
                             )
                         }
+                        val isOwnPostForReport = onDeletePost != null ||
+                            (currentUserId.isNotBlank() && post.adminId.equals(currentUserId, ignoreCase = true))
+                        if (!isOwnPostForReport) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Flag,
+                                            contentDescription = null,
+                                            tint = Color(0xFFEF4444),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Report post",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFEF4444)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showPostMenu = false
+                                    showReportPostSheet = true
+                                },
+                                modifier = Modifier.testTag("post_menu_report_${post.id}")
+                            )
+                        }
                     }
                 }
+            }
+
+            if (showReportPostSheet) {
+                val targetPostId = post.effectiveOriginalId()
+                val targetAuthorId = post.adminId.takeIf { it.isNotBlank() }
+                val reportEvidence = remember(post.id, post.contentText, post.authorName) {
+                    kotlinx.serialization.json.buildJsonObject {
+                        put("author_name", kotlinx.serialization.json.JsonPrimitive(post.authorName))
+                        put("author_handle", kotlinx.serialization.json.JsonPrimitive(post.authorHandle))
+                        put("content_preview", kotlinx.serialization.json.JsonPrimitive(post.contentText.take(280)))
+                        put("media_type", kotlinx.serialization.json.JsonPrimitive(post.mediaType.orEmpty().ifBlank { "text" }))
+                        put("created_at", kotlinx.serialization.json.JsonPrimitive(post.createdAt.ifBlank { post.timeAgo }))
+                    }
+                }
+                val activeReporterId = currentUserId.ifBlank {
+                    com.example.network.SupabaseClient.currentAuthUserId().orEmpty()
+                }
+                com.example.ui.components.UniversalReportBottomSheet(
+                    headerLabel = "Report Post",
+                    questionText = "Why are you reporting this post?",
+                    reportType = "post",
+                    reporterId = activeReporterId,
+                    reportedUserId = targetAuthorId,
+                    postId = targetPostId,
+                    evidence = reportEvidence,
+                    onDismiss = { showReportPostSheet = false }
+                )
             }
 
             if (post.contentText.isNotBlank()) {
@@ -1040,28 +1427,29 @@ fun MegaPostCard(
                         fontWeight = FontWeight.Bold,
                         color = DeepPurplePrimary,
                         modifier = Modifier
-                            .padding(bottom = 4.dp)
+                            .padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
                             .clickable { isTextExpanded = false }
                             .testTag("post_see_less_${post.id}")
                     )
                 }
 
-                // Post text
-                val maxLinesForPost = if (isTextExpanded) Int.MAX_VALUE else 3
+                // Post text (3 lines if has image, 15 lines if text-only)
+                val maxLinesForPost = if (isTextExpanded) Int.MAX_VALUE else lineLimit
                 val annotatedPostText = buildHighlightedPostText(post.contentText, MaterialTheme.colorScheme.onBackground)
                 Text(
                     text = annotatedPostText,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     lineHeight = 20.sp,
                     maxLines = maxLinesForPost,
                     overflow = if (isTextExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                     onTextLayout = { layoutResult: TextLayoutResult ->
                         postTextLayoutResult = layoutResult
                         if (!isTextExpanded) {
-                            textHasOverflow = layoutResult.didOverflowHeight
+                            textHasOverflow = layoutResult.hasVisualOverflow || layoutResult.didOverflowHeight || layoutResult.lineCount > lineLimit || isPostTooLong(post.contentText, lineLimit)
                         }
                     },
                     modifier = Modifier
+                        .padding(horizontal = 16.dp)
                         .semantics {
                             onLongClick(label = "Copy post text") {
                                 copyPostTextAction()
@@ -1070,9 +1458,11 @@ fun MegaPostCard(
                         }
                         .then(
                             run {
+                                val ambientInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
+                                val ambientMentionClick = com.example.ui.components.LocalOnMentionClick.current
                                 val hasClickable = annotatedPostText.getStringAnnotations("CLICKABLE", 0, annotatedPostText.length).isNotEmpty()
                                 if (hasClickable) {
-                                    Modifier.pointerInput(annotatedPostText, onOpenMentionedPeep) {
+                                    Modifier.pointerInput(annotatedPostText, onOpenMentionedPeep, ambientInternalLinkClick, ambientMentionClick) {
                                         detectTapGestures(
                                             onTap = { tapPos ->
                                                 val layout = postTextLayoutResult
@@ -1083,12 +1473,21 @@ fun MegaPostCard(
                                                     end = (offset + 1).coerceAtMost(annotatedPostText.length)
                                                 ).firstOrNull()?.item
                                                 if (urlMatch != null) {
-                                                    val href = if (!urlMatch.startsWith("http://") && !urlMatch.startsWith("https://")) "https://$urlMatch" else urlMatch
-                                                    runCatching {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(href))
-                                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                        context.startActivity(intent)
-                                                    }
+                                                    com.example.ui.components.handleMegaChatLinkClick(
+                                                        rawUrl = urlMatch,
+                                                        context = context,
+                                                        onInternalLinkClick = ambientInternalLinkClick,
+                                                        onMentionClick = onOpenMentionedPeep ?: ambientMentionClick
+                                                    )
+                                                    return@detectTapGestures
+                                                }
+                                                val clickedHashtag = annotatedPostText.getStringAnnotations(
+                                                    tag = "HASHTAG",
+                                                    start = (offset - 1).coerceAtLeast(0),
+                                                    end = (offset + 1).coerceAtMost(annotatedPostText.length)
+                                                ).firstOrNull()?.item
+                                                if (clickedHashtag != null) {
+                                                    ambientInternalLinkClick?.invoke(clickedHashtag)
                                                     return@detectTapGestures
                                                 }
                                                 val clickedMention = annotatedPostText.getStringAnnotations(
@@ -1096,8 +1495,8 @@ fun MegaPostCard(
                                                     start = (offset - 1).coerceAtLeast(0),
                                                     end = (offset + 1).coerceAtMost(annotatedPostText.length)
                                                 ).firstOrNull()?.item
-                                                if (clickedMention != null && onOpenMentionedPeep != null) {
-                                                    onOpenMentionedPeep(clickedMention)
+                                                if (clickedMention != null) {
+                                                    (onOpenMentionedPeep ?: ambientMentionClick)?.invoke(clickedMention)
                                                 } else {
                                                     onOpenPost()
                                                 }
@@ -1120,7 +1519,7 @@ fun MegaPostCard(
                         fontWeight = FontWeight.Bold,
                         color = DeepPurplePrimary,
                         modifier = Modifier
-                            .padding(top = 2.dp)
+                            .padding(start = 16.dp, end = 16.dp, top = 2.dp)
                             .clickable { isTextExpanded = true }
                             .testTag("post_see_more_${post.id}")
                     )
@@ -1128,278 +1527,156 @@ fun MegaPostCard(
             }
             }
 
-            if (hasImage) {
-                Spacer(modifier = Modifier.height(8.dp))
-                if (imageList.size == 1) {
-                    val singleSource = imageList.first()
-                    val singleImgId = resolveDrawableId(singleSource)
-                    val isCustomUpload = isCustomImageUri(singleSource) && singleImgId == null
-                    Box(
+            // Post Media (Photos/Videos Carousel)
+            if (hasMedia) {
+                Spacer(modifier = Modifier.height(10.dp))
+                com.example.ui.components.PostMedia(
+                    entity = post,
+                    modifier = Modifier.fillMaxWidth(),
+                    onPhotoClick = onPhotoClick ?: { onOpenPost() },
+                    onVideoClick = onVideoClick ?: { onOpenPost() },
+                    isUpdatesFeed = isUpdatesFeed,
+                    isAutoplay = isAutoplay,
+                    showDotsInternal = true
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            } else {
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            // Action Row: Like, Comment, and Repost (Deep Purple filled when reposted, outline when not)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+            ) {
+                val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+                val commentIconColor = if (post.isCommented) Color(0xFF1D9BF0) else if (isDark) Color.White else Color(0xFF5B21B6)
+                val storyIconColor = if (isDark) Color.White else Color(0xFF5B21B6)
+                val repostOutlineColor = if (isDark) Color.White else Color(0xFF5B21B6)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        InstagramLikeButton(
+                            isLiked = post.isLiked,
+                            onLikeClick = onLike
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = post.likesCount.coerceAtLeast(0).toString(),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.testTag("post_likes_count_${post.id}")
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (isCustomUpload) Modifier.aspectRatio(1f)
-                                else Modifier.height(220.dp)
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = onOpenComments
                             )
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenPost)
-                            .testTag("update_post_image_${post.id}"),
-                        contentAlignment = Alignment.Center
+                            .padding(vertical = 4.dp)
+                            .testTag("update_post_comments_button_${post.id}")
                     ) {
-                        if (isCustomImageUri(singleSource)) {
-                            AsyncImage(
-                                model = Uri.parse(singleSource),
-                                contentDescription = post.contentText,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                        Icon(
+                            imageVector = if (post.isCommented) Icons.Filled.ChatBubble else Icons.Filled.ChatBubbleOutline,
+                            contentDescription = "Comments",
+                            tint = commentIconColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = effectiveCommentsCount.toString(),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.testTag("post_comments_count_${post.id}")
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clickable(
+                                enabled = onAddToStory != null,
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = { onAddToStory?.invoke(post) }
                             )
-                        } else if (singleImgId != null) {
-                            Image(
-                                painter = painterResource(id = singleImgId),
-                                contentDescription = post.contentText,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                            .padding(vertical = 4.dp)
+                            .testTag("post_add_to_story_button_${post.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesomeMotion,
+                            contentDescription = com.example.data.LocalAppLanguage.current.localizedStrings.addToStoryLabel,
+                            tint = storyIconColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        if (storyShareCount > 0) {
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = storyShareCount.toString(),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.testTag("post_add_to_story_count_${post.id}")
                             )
                         }
                     }
-                } else {
-                    val pagerState = rememberPagerState(pageCount = { imageList.size })
-                    val hasAnyCustomUpload = imageList.any { isCustomImageUri(it) && resolveDrawableId(it) == null }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxWidth()
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clickable(
+                                enabled = onRepostPost != null,
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                                onClick = { onRepostPost?.invoke(post) }
+                            )
+                            .padding(vertical = 4.dp)
+                            .semantics { selected = post.isRepostedByMe }
+                            .testTag("post_repost_button_${post.id}")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (hasAnyCustomUpload) Modifier.aspectRatio(1f)
-                                    else Modifier.height(220.dp)
-                                )
-                                .clip(RoundedCornerShape(14.dp))
-                                .testTag("update_post_image_${post.id}")
-                        ) {
-                            HorizontalPager(
-                                state = pagerState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("post_carousel_pager_${post.id}")
-                            ) { page ->
-                                val imgSource = imageList[page]
-                                val pageDrawableId = resolveDrawableId(imgSource)
-                                if (isCustomImageUri(imgSource)) {
-                                    AsyncImage(
-                                        model = Uri.parse(imgSource),
-                                        contentDescription = "${post.contentText} (Photo ${page + 1} of ${imageList.size})",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clickable(onClick = onOpenPost)
-                                            .testTag("post_carousel_image_${post.id}_$page")
-                                    )
-                                } else if (pageDrawableId != null) {
-                                    Image(
-                                        painter = painterResource(id = pageDrawableId),
-                                        contentDescription = "${post.contentText} (Photo ${page + 1} of ${imageList.size})",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clickable(onClick = onOpenPost)
-                                            .testTag("post_carousel_image_${post.id}_$page")
-                                    )
-                                }
-                            }
-
-                            // Instagram-style top-right photo counter pill (e.g., 1/3)
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.68f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .testTag("post_carousel_counter_${post.id}")
-                            ) {
-                                Text(
-                                    text = "${pagerState.currentPage + 1}/${imageList.size}",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-
-                            // Left / Right quick navigation controls in addition to horizontal finger swipe
-                            if (pagerState.currentPage > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .padding(start = 6.dp)
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.52f))
-                                        .clickable {
-                                            coroutineScope.launch {
-                                                pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
-                                            }
-                                        }
-                                        .testTag("post_carousel_prev_${post.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                        contentDescription = "Previous photo",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            if (pagerState.currentPage < imageList.lastIndex) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .padding(end = 6.dp)
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.52f))
-                                        .clickable {
-                                            coroutineScope.launch {
-                                                pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(imageList.lastIndex))
-                                            }
-                                        }
-                                        .testTag("post_carousel_next_${post.id}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = "Next photo",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-
-                            // Full-screen button to open full-screen swipeable photo viewer
+                        if (post.isRepostedByMe) {
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp)
-                                    .size(28.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.6f))
-                                    .clickable {
-                                        cardFullScreenInitialPage = pagerState.currentPage
-                                        showCardFullScreenPhoto = true
-                                    }
-                                    .testTag("post_carousel_fullscreen_${post.id}"),
+                                    .background(DeepPurplePrimary),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Fullscreen,
-                                    contentDescription = "View photos in full screen",
+                                    imageVector = Icons.Filled.Repeat,
+                                    contentDescription = "Reposted",
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Repeat,
+                                contentDescription = "Repost",
+                                tint = repostOutlineColor,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Instagram-style dot indicators below the multi-photo post
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.testTag("post_carousel_dots_${post.id}")
-                        ) {
-                            imageList.indices.forEach { idx ->
-                                val isCurrent = pagerState.currentPage == idx
-                                Box(
-                                    modifier = Modifier
-                                        .size(if (isCurrent) 7.dp else 5.5.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isCurrent) DeepPurplePrimary
-                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                        )
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Clean Action Row: ONLY Like & Comment (no Setswana AI, no download icon, no share icon)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clickable(onClick = {
-                            heartBubbleTrigger++
-                            onLike()
-                        })
-                        .padding(vertical = 4.dp)
-                        .testTag("post_like_button_${post.id}")
-                ) {
-                    val scale by androidx.compose.animation.core.animateFloatAsState(
-                        targetValue = if (post.isLiked) 1.3f else 1f,
-                        animationSpec = androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                        ),
-                        label = "like_scale"
-                    )
-                    val color by androidx.compose.animation.animateColorAsState(
-                        targetValue = if (post.isLiked) Color(0xFFEC4899) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        label = "like_color"
-                    )
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (post.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = "Like",
-                            tint = color,
-                            modifier = Modifier.size(20.dp).scale(scale)
-                        )
-                        LiveHeartBubblesEffect(
-                            trigger = heartBubbleTrigger,
-                            modifier = Modifier.size(20.dp)
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = post.repostCount.coerceAtLeast(0).toString(),
+                            fontSize = 13.5.sp,
+                            fontWeight = if (post.isRepostedByMe) FontWeight.Bold else FontWeight.Medium,
+                            color = if (post.isRepostedByMe) DeepPurplePrimary else MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.testTag("post_repost_count_${post.id}")
                         )
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = post.likesCount.toString(),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.testTag("post_likes_count_${post.id}")
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clickable(onClick = onOpenComments)
-                        .padding(vertical = 4.dp)
-                        .testTag("update_post_comments_button_${post.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.ChatBubbleOutline,
-                        contentDescription = "Comments",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = effectiveCommentsCount.toString(),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.testTag("post_comments_count_${post.id}")
-                    )
                 }
             }
         }
@@ -1415,11 +1692,20 @@ fun MegaPostCard(
  */
 @Composable
 fun MegaSearchScreen(
+    initialSearchQuery: String = "",
     peeps: List<PeepEntity>,
+    searchResults: List<PeepEntity> = emptyList(),
+    onSearchQueryChange: (String) -> Unit = {},
     savedAccounts: List<SavedAccount> = emptyList(),
     posts: List<UpdatePostEntity>,
     userProfile: UserProfileState = UserProfileState(),
     postComments: Map<String, List<PostCommentItem>> = emptyMap(),
+    activeLiveStreams: List<LiveStreamRow> = emptyList(),
+    deletedAccountIds: Set<String> = emptySet(),
+    followsPairs: List<Pair<String, String>> = emptyList(),
+    channels: List<ChannelEntity> = emptyList(),
+    onWaveClick: (ChannelEntity) -> Unit = {},
+    onWatchLive: (LiveStreamRow) -> Unit = {},
     onSyncSupabase: () -> Unit = {},
     onAccountClick: (PeepEntity) -> Unit = {},
     onToggleLikePost: (UpdatePostEntity) -> Unit = {},
@@ -1432,63 +1718,236 @@ fun MegaSearchScreen(
         onSyncSupabase()
     }
 
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchQuery by rememberSaveable(initialSearchQuery) { mutableStateOf(initialSearchQuery) }
     var dismissedAccountIds by remember { mutableStateOf(setOf<String>()) }
     var selectedPostIdForDetail by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val allSupabaseAccounts = remember(peeps, savedAccounts, userProfile) {
+    LaunchedEffect(initialSearchQuery) {
+        if (initialSearchQuery != searchQuery) {
+            searchQuery = initialSearchQuery
+        }
+    }
+
+    val cleanHashtagQuery = searchQuery.trim()
+    val isHashtagSearch = cleanHashtagQuery.startsWith("#")
+
+    var remoteHashtagPosts by remember { mutableStateOf<List<UpdatePostEntity>>(emptyList()) }
+    LaunchedEffect(cleanHashtagQuery, isHashtagSearch) {
+        if (isHashtagSearch && cleanHashtagQuery.length > 1) {
+            val remote = SupabaseClient.fetchPostsByHashtag(cleanHashtagQuery)
+            if (remote.isNotEmpty()) {
+                remoteHashtagPosts = remote
+            }
+        } else {
+            remoteHashtagPosts = emptyList()
+        }
+    }
+
+    val allHashtagsWithStats = remember(posts, remoteHashtagPosts) {
+        val tagCounts = mutableMapOf<String, Int>()
+        val tagDisplay = mutableMapOf<String, String>()
+        (posts + remoteHashtagPosts).distinctBy { it.id }.forEach { p ->
+            val tags = if (p.hashtags.isNotEmpty()) p.hashtags else com.example.ui.components.extractHashtagsFromText(p.contentText)
+            tags.forEach { rawTag ->
+                val clean = if (rawTag.startsWith("#")) rawTag.trim() else "#${rawTag.trim()}"
+                val lower = clean.lowercase()
+                tagCounts[lower] = (tagCounts[lower] ?: 0) + 1
+                if (!tagDisplay.containsKey(lower)) {
+                    tagDisplay[lower] = clean
+                }
+            }
+        }
+        tagCounts.map { (lower, count) ->
+            val displayTag = tagDisplay[lower] ?: lower
+            displayTag to count
+        }.sortedByDescending { it.second }
+    }
+
+    val matchingHashtagSuggestions = remember(allHashtagsWithStats, cleanHashtagQuery, isHashtagSearch) {
+        if (!isHashtagSearch) {
+            emptyList()
+        } else {
+            val prefix = cleanHashtagQuery.lowercase()
+            allHashtagsWithStats.filter { (tag, _) ->
+                tag.lowercase().startsWith(prefix) || tag.lowercase().contains(prefix)
+            }
+        }
+    }
+
+    fun isAccountDeleted(rawId: String): Boolean {
+        val clean = rawId.removePrefix("peep_").trim()
+        if (clean.isBlank() || deletedAccountIds.isEmpty()) return false
+        return clean in deletedAccountIds || "peep_$clean" in deletedAccountIds || rawId.trim() in deletedAccountIds
+    }
+
+    val allSupabaseAccounts = remember(peeps, savedAccounts, userProfile, deletedAccountIds) {
         val merged = mutableListOf<PeepEntity>()
         val seenHandles = mutableSetOf<String>()
 
         peeps.forEach { peep ->
-            val cleanKey = peep.handle.removePrefix("@").trim().lowercase()
-            if (cleanKey.isNotBlank() && seenHandles.add(cleanKey)) {
-                merged.add(peep)
+            if (!isAccountDeleted(peep.id)) {
+                val cleanKey = peep.handle.removePrefix("@").trim().lowercase()
+                if (cleanKey.isNotBlank() && seenHandles.add(cleanKey)) {
+                    merged.add(peep)
+                }
             }
         }
 
         savedAccounts.forEach { acc ->
-            val cleanKey = acc.handle.removePrefix("@").trim().lowercase()
-            if (cleanKey.isNotBlank() && seenHandles.add(cleanKey)) {
-                merged.add(
-                    PeepEntity(
-                        id = acc.id,
-                        name = acc.name,
-                        handle = if (acc.handle.startsWith("@")) acc.handle else "@${acc.handle}",
-                        city = acc.city,
-                        roleBio = acc.bio.ifBlank { "Registered on MegaChat Go • Supabase" },
-                        avatarResName = acc.effectiveUploadedAvatar(),
-                        isOnline = false,
-                        hasStory = false,
-                        mutualCount = 14,
-                        isAdded = true,
-                        linkedChatId = "chat_${cleanKey}"
+            if (!isAccountDeleted(acc.id)) {
+                val cleanKey = acc.handle.removePrefix("@").trim().lowercase()
+                if (cleanKey.isNotBlank() && seenHandles.add(cleanKey)) {
+                    merged.add(
+                        PeepEntity(
+                            id = acc.id,
+                            name = acc.name,
+                            handle = if (acc.handle.startsWith("@")) acc.handle else "@${acc.handle}",
+                            city = acc.city,
+                            roleBio = acc.bio.ifBlank { "Registered on MegaChat Go • server" },
+                            avatarResName = acc.effectiveUploadedAvatar(),
+                            isOnline = false,
+                            hasStory = false,
+                            mutualCount = 14,
+                            isAdded = true,
+                            linkedChatId = "chat_${cleanKey}"
+                        )
                     )
-                )
+                }
             }
         }
 
         merged
     }
 
-    val filteredAccounts = remember(allSupabaseAccounts, searchQuery, dismissedAccountIds) {
-        if (searchQuery.isBlank()) {
+    val filteredAccounts = remember(allSupabaseAccounts, searchResults, searchQuery, dismissedAccountIds, deletedAccountIds, isHashtagSearch) {
+        if (searchQuery.isBlank() || isHashtagSearch) {
             emptyList()
         } else {
-            allSupabaseAccounts.filterNot { it.id in dismissedAccountIds }.filter { acc ->
-                acc.name.contains(searchQuery, ignoreCase = true) ||
-                    acc.handle.contains(searchQuery, ignoreCase = true) ||
-                    acc.city.contains(searchQuery, ignoreCase = true) ||
-                    acc.roleBio.contains(searchQuery, ignoreCase = true)
-            }
+            val localMatches = allSupabaseAccounts
+                .filterNot { it.id in dismissedAccountIds || isAccountDeleted(it.id) }
+                .filter { acc ->
+                    acc.name.contains(searchQuery, ignoreCase = true) ||
+                        acc.handle.contains(searchQuery, ignoreCase = true) ||
+                        acc.city.contains(searchQuery, ignoreCase = true) ||
+                        acc.roleBio.contains(searchQuery, ignoreCase = true)
+                }
+            (searchResults + localMatches)
+                .filterNot { it.id in dismissedAccountIds || isAccountDeleted(it.id) }
+                .distinctBy { it.id.removePrefix("peep_") }
+                .sortedWith(
+                    compareBy<PeepEntity> { acc ->
+                        when {
+                            acc.isOwner -> 1
+                            com.example.ui.theme.MegaPremiumHelper.isPremium(acc) -> 0
+                            else -> 2
+                        }
+                    }.thenBy { it.name.lowercase() }
+                )
         }
     }
 
-    val megaChatPostsWithPhotos = remember(posts, searchQuery) {
-        if (searchQuery.isBlank()) {
-            posts
+    val myUid = remember(userProfile.id) {
+        userProfile.id.ifBlank { SupabaseClient.auth.currentUserOrNull()?.id.orEmpty() }
+            .removePrefix("peep_")
+            .trim()
+    }
+    val followedAuthorIds = remember(followsPairs, peeps, myUid) {
+        val fromPairs = if (myUid.isNotBlank()) {
+            followsPairs.asSequence()
+                .filter { it.first.removePrefix("peep_").equals(myUid, ignoreCase = true) }
+                .map { it.second.removePrefix("peep_").trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
         } else {
-            posts.filter { post ->
+            emptySet()
+        }
+        val fromPeeps = peeps.asSequence()
+            .filter { it.isAdded }
+            .map { it.id.removePrefix("peep_").trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        fromPairs + fromPeeps
+    }
+    val followedAuthorHandles = remember(peeps, followedAuthorIds) {
+        peeps.asSequence()
+            .filter { it.isAdded || it.id.removePrefix("peep_").trim() in followedAuthorIds }
+            .map { it.handle.removePrefix("@").trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    val filteredWaves = remember(channels, searchQuery, isHashtagSearch) {
+        if (searchQuery.isBlank() || isHashtagSearch) {
+            emptyList()
+        } else {
+            channels
+                .filterNot { it.isDeleted }
+                .filter { wave ->
+                    wave.name.contains(searchQuery, ignoreCase = true) ||
+                        wave.description.contains(searchQuery, ignoreCase = true) ||
+                        wave.category.contains(searchQuery, ignoreCase = true)
+                }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<ChannelEntity> { it.isVerified }.thenBy { it.name.lowercase() })
+        }
+    }
+
+    val megaChatPostsWithPhotos = remember(
+        posts,
+        remoteHashtagPosts,
+        searchQuery,
+        cleanHashtagQuery,
+        isHashtagSearch,
+        deletedAccountIds,
+        userProfile.id,
+        userProfile.handle,
+        followedAuthorIds,
+        followedAuthorHandles,
+        peeps
+    ) {
+        val selfCleanId = myUid
+        val selfCleanHandle = userProfile.handle.removePrefix("@").trim().lowercase()
+        val combinedBase = (posts + remoteHashtagPosts).distinctBy { it.id }
+        val activePosts = combinedBase
+            .filterNot { post -> isAccountDeleted(post.adminId) }
+            .filter { post ->
+                val postAuthorId = post.adminId.removePrefix("peep_").trim()
+                val postAuthorHandle = post.authorHandle.removePrefix("@").trim().lowercase()
+                val isOwn = (selfCleanId.isNotBlank() && postAuthorId.equals(selfCleanId, ignoreCase = true)) ||
+                    (selfCleanHandle.isNotBlank() && postAuthorHandle.isNotBlank() && postAuthorHandle == selfCleanHandle)
+                if (isOwn) {
+                    true
+                } else {
+                    val isPrivateAuthor = SupabaseClient.isProfilePrivateByIdOrHandle(postAuthorId, post.authorHandle)
+                    if (!isPrivateAuthor) {
+                        true
+                    } else {
+                        (postAuthorId.isNotBlank() && postAuthorId in followedAuthorIds) ||
+                            (postAuthorHandle.isNotBlank() && postAuthorHandle in followedAuthorHandles)
+                    }
+                }
+            }
+        if (isHashtagSearch) {
+            val tagWithoutHash = cleanHashtagQuery.removePrefix("#").lowercase()
+            activePosts.filter { post ->
+                val postTags = if (post.hashtags.isNotEmpty()) {
+                    post.hashtags
+                } else {
+                    com.example.ui.components.extractHashtagsFromText(post.contentText)
+                }
+                if (tagWithoutHash.isEmpty()) {
+                    postTags.isNotEmpty()
+                } else {
+                    postTags.any { tag ->
+                        val tClean = tag.trim().removePrefix("#").lowercase()
+                        tClean == tagWithoutHash || tClean.contains(tagWithoutHash)
+                    } || post.contentText.contains(cleanHashtagQuery, ignoreCase = true)
+                }
+            }.sortedByDescending { SupabaseClient.parseTimestamptzToMillis(it.createdAt) }
+        } else if (searchQuery.isBlank()) {
+            activePosts
+        } else {
+            activePosts.filter { post ->
                 post.contentText.contains(searchQuery, ignoreCase = true) ||
                     post.authorName.contains(searchQuery, ignoreCase = true) ||
                     post.authorHandle.contains(searchQuery, ignoreCase = true) ||
@@ -1527,7 +1986,12 @@ fun MegaSearchScreen(
     }
 
     BackHandler {
-        onBack()
+        if (searchQuery.isNotBlank()) {
+            searchQuery = ""
+            onSearchQueryChange("")
+        } else {
+            onBack()
+        }
     }
 
     val isDark = userProfile.isDarkMode
@@ -1538,10 +2002,14 @@ fun MegaSearchScreen(
     val dividerColor = if (isDark) MaterialTheme.colorScheme.outline.copy(alpha = 0.22f) else Color(0xFFE5E7EB)
     val rowDividerColor = if (isDark) MaterialTheme.colorScheme.outline.copy(alpha = 0.14f) else Color(0xFFF3F4F6)
 
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(bgColor)
+            .imePadding()
             .testTag("mega_search_screen")
     ) {
         // Top Bar: Back Button + Pill Search Field ("Search accounts or posts...")
@@ -1552,7 +2020,16 @@ fun MegaSearchScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = onBack,
+                onClick = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    if (searchQuery.isNotBlank()) {
+                        searchQuery = ""
+                        onSearchQueryChange("")
+                    } else {
+                        onBack()
+                    }
+                },
                 modifier = Modifier
                     .size(40.dp)
                     .testTag("search_back_button")
@@ -1603,11 +2080,24 @@ fun MegaSearchScreen(
                         }
                         BasicTextField(
                             value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            onValueChange = {
+                                searchQuery = it
+                                onSearchQueryChange(it)
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.None,
                                 imeAction = ImeAction.Search
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                },
+                                onDone = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                }
                             ),
                             textStyle = TextStyle(
                                 fontSize = 14.sp,
@@ -1627,7 +2117,10 @@ fun MegaSearchScreen(
                             tint = Color(0xFF9CA3AF),
                             modifier = Modifier
                                 .size(18.dp)
-                                .clickable { searchQuery = "" }
+                                .clickable {
+                                    searchQuery = ""
+                                    onSearchQueryChange("")
+                                }
                                 .testTag("search_clear_query_button")
                         )
                     }
@@ -1637,19 +2130,175 @@ fun MegaSearchScreen(
 
         HorizontalDivider(thickness = 0.8.dp, color = dividerColor)
 
-        LazyColumn(
+        com.example.ui.components.ConnectivityBanner()
+
+        val displayedSearchLives = remember(activeLiveStreams, searchQuery, deletedAccountIds) {
+            val nonDeletedLives = activeLiveStreams.filterNot { isAccountDeleted(it.host_id) }
+            if (searchQuery.isBlank()) nonDeletedLives
+            else nonDeletedLives.filter {
+                (it.host_name.orEmpty()).contains(searchQuery, ignoreCase = true) ||
+                    (it.host_username.orEmpty()).contains(searchQuery, ignoreCase = true) ||
+                    it.title.contains(searchQuery, ignoreCase = true)
+            }
+        }
+        if (displayedSearchLives.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .testTag("search_lives_section")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444))
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Lives",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = primaryTextColor,
+                        fontFamily = InterFontFamily
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_lives_row")
+                ) {
+                    items(displayedSearchLives, key = { it.id.ifBlank { it.room_name } }) { live ->
+                        val hostName = live.host_name?.takeIf { it.isNotBlank() } ?: "Host"
+                        val cardKey = live.id.ifBlank { live.room_name }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(74.dp)
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onWatchLive(live)
+                                }
+                                .testTag("search_live_item_$cardKey")
+                        ) {
+                            Box(contentAlignment = Alignment.BottomCenter) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(60.dp)
+                                        .border(2.5.dp, Color(0xFFEF4444), CircleShape)
+                                        .padding(3.dp)
+                                ) {
+                                    MegaAvatar(
+                                        avatarResName = live.host_avatar_url.orEmpty(),
+                                        name = hostName,
+                                        size = 54.dp,
+                                        isOnline = true,
+                                        hasStoryRing = false
+                                    )
+                                }
+                                Surface(
+                                    color = Color(0xFFEF4444),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, bgColor)
+                                ) {
+                                    Text(
+                                        text = "LIVE",
+                                        color = Color.White,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = hostName,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = rowDividerColor)
+        }
+
+        val searchGridState = rememberLazyGridState()
+        LaunchedEffect(searchQuery, filteredAccounts.firstOrNull()?.id) {
+            if (searchQuery.isNotBlank() &&
+                (searchGridState.firstVisibleItemIndex > 0 || searchGridState.firstVisibleItemScrollOffset > 0)
+            ) {
+                searchGridState.scrollToItem(0)
+            }
+        }
+        LaunchedEffect(searchGridState.isScrollInProgress) {
+            if (searchGridState.isScrollInProgress) {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+            }
+        }
+
+        val searchBgPalette = remember {
+            listOf(
+                Color(0xFF7C3AED), // Violet
+                Color(0xFFDB2777), // Pink
+                Color(0xFF059669), // Emerald
+                Color(0xFFDC2626), // Red
+                Color(0xFFEA580C), // Orange
+                Color(0xFF2563EB), // Blue
+                Color(0xFF9333EA), // Purple
+                Color(0xFF0D9488)  // Teal
+            )
+        }
+        val visibleVideoPostIds by remember(megaChatPostsWithPhotos) {
+            derivedStateOf {
+                val visibleKeys = searchGridState.layoutInfo.visibleItemsInfo
+                    .mapNotNull { it.key as? String }
+                    .toSet()
+                megaChatPostsWithPhotos
+                    .asSequence()
+                    .filter { post ->
+                        "search_post_${post.id}" in visibleKeys &&
+                            post.allMedia().firstOrNull()?.type == "video"
+                    }
+                    .take(2)
+                    .map { it.id }
+                    .toSet()
+            }
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            state = searchGridState,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 72.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .testTag("search_content_list"),
-            contentPadding = PaddingValues(bottom = 48.dp)
+                .testTag("search_content_list")
         ) {
             // Section 1: Accounts matching search query (only shown when searching)
             if (searchQuery.isNotBlank() && filteredAccounts.isNotEmpty()) {
-                item(key = "search_accounts_header_item") {
+                item(
+                    key = "search_accounts_header_item",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
+                            .padding(start = 4.dp, end = 4.dp, top = 14.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1665,9 +2314,10 @@ fun MegaSearchScreen(
                 }
 
                 // Accounts registered in Supabase
-                items(
+                gridItems(
                     items = filteredAccounts,
-                    key = { "supabase_account_${it.id}" }
+                    key = { "supabase_account_${it.id}" },
+                    span = { GridItemSpan(maxLineSpan) }
                 ) { account ->
                     val isSelf = account.handle.equals(userProfile.handle, ignoreCase = true)
                     val visibleAvatar = resolveVisibleProfileAvatar(
@@ -1686,8 +2336,12 @@ fun MegaSearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onAccountClick(account) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onAccountClick(account)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 10.dp)
                                 .testTag("search_account_row_${account.id}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1701,29 +2355,22 @@ fun MegaSearchScreen(
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = account.handle.removePrefix("@"),
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        color = primaryTextColor,
-                                        fontFamily = InterFontFamily,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (account.isVerified) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Verified,
-                                            contentDescription = "Verified",
-                                            tint = DeepPurpleVerified,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
+                                com.example.ui.components.OwnerNameBadge(
+                                    name = account.name.ifBlank { account.handle.removePrefix("@") },
+                                    isVerified = account.isVerified,
+                                    handle = account.handle,
+                                    userId = account.id,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = primaryTextColor,
+                                    fontFamily = InterFontFamily,
+                                    badgeSize = 15.dp,
+                                    badgeLeadingSpacing = 6.dp
+                                )
                                 Spacer(modifier = Modifier.height(1.dp))
+                                val cleanHandle = account.handle.removePrefix("@").trim()
                                 Text(
-                                    text = account.name,
+                                    text = if (cleanHandle.isNotBlank()) "@$cleanHandle" else account.handle,
                                     fontWeight = FontWeight.Normal,
                                     fontSize = 12.5.sp,
                                     color = secondaryTextColor,
@@ -1753,86 +2400,365 @@ fun MegaSearchScreen(
                         HorizontalDivider(
                             thickness = 0.6.dp,
                             color = rowDividerColor,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
                 }
             }
 
-            // Section 2: "Recent Posts" Header
-            item(key = "search_recent_posts_header_item") {
-                Text(
-                    text = "Recent Posts",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = primaryTextColor,
-                    fontFamily = InterFontFamily,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp)
-                        .testTag("search_recent_posts_header")
-                )
-            }
-
-            // 3-Column Photo Grid of Posts Posted in MegaChat Go
-            val postRows = megaChatPostsWithPhotos.chunked(3)
-            itemsIndexed(
-                items = postRows,
-                key = { rowIndex, row -> "search_posts_row_${rowIndex}_${row.firstOrNull()?.id.orEmpty()}" }
-            ) { rowIndex, rowPosts ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+            // Section 1.5: Waves matching search query (with realtime verified badge from profiles_waves.is_verified)
+            if (searchQuery.isNotBlank() && filteredWaves.isNotEmpty()) {
+                item(
+                    key = "search_waves_header_item",
+                    span = { GridItemSpan(maxLineSpan) }
                 ) {
-                    for (colIndex in 0 until 3) {
-                        val post = rowPosts.getOrNull(colIndex)
-                        val globalIndex = rowIndex * 3 + colIndex
-                        if (post != null) {
-                            val firstImgSource = post.imageResName.substringBefore(",").trim()
-                            val resolvedDrawable = resolveDrawableId(firstImgSource)
-                                ?: R.drawable.img_botswana_sunset_1790436069455
-                            val isCustomUri = isCustomImageUri(firstImgSource)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, end = 4.dp, top = 14.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Waves",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = primaryTextColor,
+                            fontFamily = InterFontFamily,
+                            modifier = Modifier.testTag("search_waves_header")
+                        )
+                    }
+                }
 
+                gridItems(
+                    items = filteredWaves,
+                    key = { "supabase_wave_${it.id}" },
+                    span = { GridItemSpan(maxLineSpan) }
+                ) { wave ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onWaveClick(wave)
+                                }
+                                .padding(horizontal = 4.dp, vertical = 10.dp)
+                                .testTag("search_wave_row_${wave.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(0xFFF3F4F6))
-                                    .clickable {
-                                        selectedPostIdForDetail = post.id
-                                    }
-                                    .testTag("search_post_photo_${post.id}")
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(DeepPurplePrimary),
+                                contentAlignment = Alignment.Center
                             ) {
-                                if (isCustomUri) {
-                                    AsyncImage(
-                                        model = Uri.parse(firstImgSource),
-                                        contentDescription = "${post.authorName}'s post: ${post.contentText}",
+                                val drawableId = resolveDrawableId(wave.imageResName)
+                                if (drawableId != null) {
+                                    Image(
+                                        painter = painterResource(id = drawableId),
+                                        contentDescription = wave.name,
                                         contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .testTag("search_post_photo_index_$globalIndex")
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (wave.imageResName.startsWith("http://") || wave.imageResName.startsWith("https://") || wave.imageResName.startsWith("content://") || wave.imageResName.startsWith("file://")) {
+                                    val waveCtx = LocalContext.current
+                                    val waveReq = remember(wave.imageResName, wave.updatedAt, waveCtx) {
+                                        com.example.cache.SmartMediaCacheManager.buildImageRequest(
+                                            context = waveCtx,
+                                            rawUrl = wave.imageResName,
+                                            updatedAt = wave.updatedAt,
+                                            mediaCategory = com.example.cache.CachedMediaCategory.WAVE_AVATAR
+                                        )
+                                    }
+                                    AsyncImage(
+                                        model = waveReq,
+                                        contentDescription = wave.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
-                                    Image(
-                                        painter = painterResource(id = resolvedDrawable),
-                                        contentDescription = "${post.authorName}'s post: ${post.contentText}",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .testTag("search_post_photo_index_$globalIndex")
+                                    Text(text = "✨️", fontSize = 18.sp)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                com.example.ui.components.OwnerNameBadge(
+                                    name = wave.name.replace("Channels", "Waves", ignoreCase = true).replace("Channel", "Wave", ignoreCase = true),
+                                    isVerified = wave.isVerified,
+                                    isOwnerOverride = com.example.ui.components.isOwnerIdentity(
+                                        handle = wave.adminUsername,
+                                        userId = wave.adminId,
+                                        directory = com.example.ui.components.LocalMegaChatBadgeDirectory.current
+                                    ),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = primaryTextColor,
+                                    fontFamily = InterFontFamily,
+                                    badgeSize = 15.dp,
+                                    badgeLeadingSpacing = 5.dp,
+                                    verifiedTestTag = "search_wave_verified_badge_${wave.id}"
+                                )
+                                Spacer(modifier = Modifier.height(1.dp))
+                                Text(
+                                    text = "${wave.category} • ${wave.subscribersCount} surfers",
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 12.5.sp,
+                                    color = secondaryTextColor,
+                                    fontFamily = InterFontFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = rowDividerColor,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Section 0: Hashtag Suggestions when typing #...
+            if (isHashtagSearch && matchingHashtagSuggestions.isNotEmpty()) {
+                item(
+                    key = "search_hashtag_suggestions_item",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 6.dp)
+                            .testTag("search_hashtag_suggestions_row")
+                    ) {
+                        matchingHashtagSuggestions.take(8).forEach { (tag, count) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        searchQuery = tag
+                                        onSearchQueryChange(tag)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 9.dp)
+                                    .testTag("search_hashtag_suggestion_${tag.removePrefix("#").lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = tag,
+                                    color = if (isDark) Color(0xFF93C5FD) else Color(0xFF3B82F6),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    fontFamily = InterFontFamily
+                                )
+                                Text(
+                                    text = "$count ${if (count == 1) "post" else "posts"}",
+                                    color = secondaryTextColor,
+                                    fontSize = 12.5.sp,
+                                    fontFamily = InterFontFamily
+                                )
+                            }
+                            HorizontalDivider(
+                                thickness = 0.6.dp,
+                                color = rowDividerColor,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 0.5: Big #Hashtag Header + Count when viewing a hashtag
+            if (isHashtagSearch && cleanHashtagQuery.length > 1) {
+                item(
+                    key = "search_hashtag_header_item",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = cleanHashtagQuery,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 24.sp,
+                            color = if (isDark) Color(0xFF93C5FD) else Color(0xFF3B82F6),
+                            fontFamily = InterFontFamily,
+                            modifier = Modifier.testTag("search_hashtag_title")
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val count = megaChatPostsWithPhotos.size
+                        Text(
+                            text = "$count ${if (count == 1) "post" else "posts"}",
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp,
+                            color = secondaryTextColor,
+                            fontFamily = InterFontFamily,
+                            modifier = Modifier.testTag("search_hashtag_count")
+                        )
+                    }
+                }
+                if (megaChatPostsWithPhotos.isEmpty()) {
+                    item(
+                        key = "search_hashtag_empty_item",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No posts yet for $cleanHashtagQuery",
+                                color = secondaryTextColor,
+                                fontSize = 14.sp,
+                                fontFamily = InterFontFamily
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3-Column Grid of Posts (Video autoplay muted when visible, Photos, Text-only vibrant cards)
+            gridItemsIndexed(
+                items = megaChatPostsWithPhotos,
+                key = { _, post -> "search_post_${post.id}" }
+            ) { globalIndex, post ->
+                val mediaItems = remember(post.id, post.imageResName, post.mediaUrl, post.mediaType) {
+                    post.allMedia()
+                }
+                val firstMedia = mediaItems.firstOrNull()
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFFF3F4F6))
+                        .clickable {
+                            selectedPostIdForDetail = post.id
+                        }
+                        .testTag("search_post_photo_${post.id}")
+                ) {
+                    when {
+                        firstMedia?.type == "video" -> {
+                            VideoPlayer(
+                                videoUrl = firstMedia.url,
+                                thumbnailUrl = firstMedia.thumbnail,
+                                autoPlay = (post.id in visibleVideoPostIds),
+                                isMutedDefault = true,
+                                allowControls = false,
+                                isLooping = true,
+                                wrapVideoHeight = false,
+                                useActiveRegistry = false,
+                                cornerRadius = 4.dp,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("search_post_photo_index_$globalIndex"),
+                                onTap = {
+                                    selectedPostIdForDetail = post.id
+                                }
+                            )
+                        }
+                        firstMedia != null -> {
+                            val firstImgSource = firstMedia.url.trim()
+                            val resolvedDrawable = resolveDrawableId(firstImgSource.removePrefix("drawable://"))
+                            val isCustomUri = isCustomImageUri(firstImgSource) || firstImgSource.startsWith("http", ignoreCase = true)
+                            if (isCustomUri) {
+                                AsyncImage(
+                                    model = Uri.parse(firstImgSource),
+                                    contentDescription = "${post.authorName}'s post: ${post.contentText}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("search_post_photo_index_$globalIndex")
+                                )
+                            } else if (resolvedDrawable != null) {
+                                Image(
+                                    painter = painterResource(id = resolvedDrawable),
+                                    contentDescription = "${post.authorName}'s post: ${post.contentText}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("search_post_photo_index_$globalIndex")
+                                )
+                            } else {
+                                val cardBg = searchBgPalette[kotlin.math.abs(post.id.hashCode()) % searchBgPalette.size]
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(cardBg)
+                                        .padding(8.dp)
+                                        .testTag("search_post_photo_index_$globalIndex"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = post.contentText.trim().take(80),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                        } else {
-                            Spacer(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                            )
                         }
+                        else -> {
+                            // Text-only post: vibrant deterministic non-white/non-black background card
+                            val cardBg = searchBgPalette[kotlin.math.abs(post.id.hashCode()) % searchBgPalette.size]
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(cardBg)
+                                    .padding(8.dp)
+                                    .testTag("search_post_photo_index_$globalIndex"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = post.contentText.trim().take(80).ifBlank { post.authorName },
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Small heart icon showing likes_count at bottom left of post
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(4.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Favorite,
+                            contentDescription = "Likes",
+                            tint = if (post.isLiked) Color(0xFFEF4444) else Color.White,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "${post.likesCount.coerceAtLeast(0)}",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -1854,19 +2780,79 @@ fun MegaPostDetailScreen(
     peeps: List<PeepEntity> = emptyList(),
     userProfile: UserProfileState = UserProfileState(),
     comments: List<PostCommentItem> = emptyList(),
+    megaViewModel: MegaViewModel = viewModel(),
     onToggleLike: () -> Unit,
     onAddComment: (String) -> Unit,
     onEditComment: (commentId: String, newText: String) -> Unit = { _, _ -> },
     onDeleteComment: (commentId: String) -> Unit = {},
-    onToggleLikeComment: (commentId: String) -> Unit = {},
+    onToggleLikeComment: ((commentId: String) -> Unit)? = null,
     onSharePost: () -> Unit = {},
     onDeletePost: (() -> Unit)? = null,
     onOpenAuthorProfile: (PeepEntity) -> Unit = {},
+    highlightedCommentId: String? = null,
+    autoFocusCommentInput: Boolean = false,
+    onAutoFocusConsumed: () -> Unit = {},
     onBack: () -> Unit
 ) {
+    val targetOriginalPostId = remember(post.id, post.originalPostId) { post.effectiveOriginalId() }
+    val detailCoroutineScope = rememberCoroutineScope()
+    LaunchedEffect(targetOriginalPostId) {
+        megaViewModel.fetchLikesForPost(targetOriginalPostId)
+        megaViewModel.fetchCommentsForPost(targetOriginalPostId)
+    }
+
+    val followsPairs by megaViewModel.followsPairs.collectAsStateWithLifecycle()
+    val vmLikedPostIds by megaViewModel.likedPostIds.collectAsStateWithLifecycle()
+    val vmPostLikesCounts by megaViewModel.postLikesCounts.collectAsStateWithLifecycle()
+    val vmRepostedPostIds by megaViewModel.repostedPostIds.collectAsStateWithLifecycle()
+    val vmPostRepostCounts by megaViewModel.postRepostCounts.collectAsStateWithLifecycle()
+    val vmStories by megaViewModel.stories.collectAsStateWithLifecycle()
+    val detailStoryShareCount = remember(vmStories, targetOriginalPostId) {
+        vmStories.count {
+            it.isActive &&
+                it.sharedPostId.isNotBlank() &&
+                UpdatePostEntity.normalizeOriginalPostId(it.sharedPostId.trim()) == targetOriginalPostId
+        }
+    }
+    var localToggledLiked by remember(targetOriginalPostId) { mutableStateOf<Boolean?>(null) }
+    var localToggledCount by remember(targetOriginalPostId) { mutableStateOf<Int?>(null) }
+    val effectiveIsLiked = localToggledLiked ?: (post.isLiked || (targetOriginalPostId in vmLikedPostIds))
+    val effectiveLikesCount = localToggledCount ?: (vmPostLikesCounts[targetOriginalPostId] ?: post.likesCount)
+    val effectiveIsReposted = post.isRepostedByMe || (targetOriginalPostId in vmRepostedPostIds)
+    val effectiveRepostCount = (vmPostRepostCounts[targetOriginalPostId] ?: post.repostCount).coerceAtLeast(0)
+
     var commentFieldValue by remember(post.id) {
         mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
     }
+    
+    if (post.isDeleted) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    imageVector = Icons.Filled.PersonOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(64.dp)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "This post was deleted",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                TextButton(onClick = onBack) {
+                    Text("Go Back", color = DeepPurplePrimary)
+                }
+            }
+        }
+        return
+    }
+
     val commentDraft = commentFieldValue.text
     var mentionSearchQuery by rememberSaveable(post.id) { mutableStateOf("") }
     var isHighlightSelected by rememberSaveable(post.id) { mutableStateOf(false) }
@@ -1874,15 +2860,27 @@ fun MegaPostDetailScreen(
     var selectedCommentIdForMenu by remember(post.id) { mutableStateOf<String?>(null) }
     var commentIdPendingDelete by remember(post.id) { mutableStateOf<String?>(null) }
     var showDeletePostConfirmDialog by remember(post.id) { mutableStateOf(false) }
+    var showDetailReportPostSheet by remember(post.id) { mutableStateOf(false) }
+    var reportingCommentTarget by remember(post.id) { mutableStateOf<Triple<String, String?, String>?>(null) }
     var editingCommentId by remember(post.id) { mutableStateOf<String?>(null) }
     var editCommentDraft by remember(post.id) { mutableStateOf("") }
 
     var localCommentEdits by remember(post.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var localDeletedCommentIds by remember(post.id) { mutableStateOf<Set<String>>(emptySet()) }
-    var localLikedCommentState by remember(post.id) { mutableStateOf<Map<String, Pair<Boolean, Int>>>(emptyMap()) }
+    var localLikedCommentState by remember(comments) { mutableStateOf<Map<String, Pair<Boolean, Int>>>(emptyMap()) }
 
     val commentFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(autoFocusCommentInput, post.id) {
+        if (autoFocusCommentInput) {
+            kotlinx.coroutines.delay(150L)
+            runCatching {
+                commentFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+            onAutoFocusConsumed()
+        }
+    }
     val commentsListState = rememberLazyListState()
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -1909,6 +2907,27 @@ fun MegaPostDetailScreen(
                     likesCount = likeOverride?.second ?: comment.likesCount
                 )
             }
+    }
+
+    val postImagesList = remember(post.imageResName) {
+        parsePostImageList(post.imageResName).filter {
+            resolveDrawableId(it) != null || isCustomImageUri(it)
+        }
+    }
+    val resolvedDrawable = resolveDrawableId(post.imageResName)
+    val isCustomUri = isCustomImageUri(post.imageResName.substringBefore(","))
+    val hasImage = post.allMedia().isNotEmpty() || postImagesList.isNotEmpty() || resolvedDrawable != null || isCustomUri || !post.mediaUrl.isNullOrBlank()
+
+    // Auto-scroll to highlighted comment if provided
+    LaunchedEffect(highlightedCommentId, effectiveComments) {
+        if (!highlightedCommentId.isNullOrBlank() && effectiveComments.isNotEmpty()) {
+            val targetIdx = effectiveComments.indexOfFirst { it.id == highlightedCommentId }
+            if (targetIdx >= 0) {
+                // Header items: Author Header (1), Content/Photo (up to 2), Actions (1), Header (1)
+                val headerOffset = 3 + (if (post.contentText.isNotBlank()) 1 else 0) + (if (hasImage) 1 else 0)
+                commentsListState.animateScrollToItem(headerOffset + targetIdx)
+            }
+        }
     }
 
     var previousCommentCount by remember(post.id) { mutableIntStateOf(effectiveComments.size) }
@@ -1958,6 +2977,49 @@ fun MegaPostDetailScreen(
                 }
             },
             modifier = Modifier.testTag("post_detail_delete_confirm_dialog")
+        )
+    }
+
+    if (showDetailReportPostSheet) {
+        val reportEvidence = remember(post.id, post.contentText) {
+            kotlinx.serialization.json.buildJsonObject {
+                put("author_name", kotlinx.serialization.json.JsonPrimitive(post.authorName))
+                put("author_handle", kotlinx.serialization.json.JsonPrimitive(post.authorHandle))
+                put("content_preview", kotlinx.serialization.json.JsonPrimitive(post.contentText.take(280)))
+                put("media_type", kotlinx.serialization.json.JsonPrimitive(post.mediaType.orEmpty().ifBlank { "text" }))
+            }
+        }
+        val activeReporter = com.example.network.SupabaseClient.currentAuthUserId().orEmpty()
+        com.example.ui.components.UniversalReportBottomSheet(
+            headerLabel = "Report Post",
+            questionText = "Why are you reporting this post?",
+            reportType = "post",
+            reporterId = activeReporter,
+            reportedUserId = post.adminId.takeIf { it.isNotBlank() },
+            postId = post.effectiveOriginalId(),
+            evidence = reportEvidence,
+            onDismiss = { showDetailReportPostSheet = false }
+        )
+    }
+
+    reportingCommentTarget?.let { (cId, cAuthorId, cText) ->
+        val cEvidence = remember(cId, cText) {
+            kotlinx.serialization.json.buildJsonObject {
+                put("comment_preview", kotlinx.serialization.json.JsonPrimitive(cText.take(280)))
+                put("post_id", kotlinx.serialization.json.JsonPrimitive(post.effectiveOriginalId()))
+            }
+        }
+        val activeReporter = com.example.network.SupabaseClient.currentAuthUserId().orEmpty()
+        com.example.ui.components.UniversalReportBottomSheet(
+            headerLabel = "Report Comment",
+            questionText = "Why are you reporting this comment?",
+            reportType = "comment",
+            reporterId = activeReporter,
+            reportedUserId = cAuthorId,
+            postId = post.effectiveOriginalId(),
+            commentId = cId,
+            evidence = cEvidence,
+            onDismiss = { reportingCommentTarget = null }
         )
     }
 
@@ -2061,20 +3123,20 @@ fun MegaPostDetailScreen(
         targetPeepId = matchedAuthorPeep.id,
         isFollowingOrFollower = if (isSelfPost) true else matchedAuthorPeep.isAdded
     )
-
-    val postImagesList = remember(post.imageResName) {
-        parsePostImageList(post.imageResName).filter {
-            resolveDrawableId(it) != null || isCustomImageUri(it)
-        }
+    val isAuthorOnline = remember(isSelfPost, userProfile.ghostMode, matchedAuthorPeep.isOnline) {
+        if (isSelfPost) !userProfile.ghostMode else matchedAuthorPeep.isOnline
     }
-    val resolvedDrawable = resolveDrawableId(post.imageResName)
-    val isCustomUri = isCustomImageUri(post.imageResName.substringBefore(","))
-    val hasImage = postImagesList.isNotEmpty() || resolvedDrawable != null || isCustomUri
+    val relativePostTime = remember(post.createdAt, post.timeAgo) {
+        com.example.network.SupabaseClient.formatSupabasePostTime(post.createdAt)
+            .ifBlank { com.example.network.SupabaseClient.formatSupabasePostTime(post.timeAgo) }
+            .ifBlank { post.timeAgo.ifBlank { "Just now" } }
+    }
 
     var isTextExpanded by rememberSaveable(post.id) { mutableStateOf(false) }
+    val lineLimit = if (hasImage) 3 else 15
     var textHasOverflow by remember(post.contentText, hasImage) {
         mutableStateOf(
-            hasImage && isPostMoreThanFourLines(post.contentText)
+            isPostTooLong(post.contentText, lineLimit)
         )
     }
 
@@ -2101,14 +3163,17 @@ fun MegaPostDetailScreen(
     var initialFullScreenPhotoIndex by rememberSaveable(post.id) { mutableIntStateOf(0) }
     var captionLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    val resolveMentionedPeep: (String) -> PeepEntity = { rawHandle ->
-        val normalized = "@" + rawHandle.trim().removePrefix("@")
-        val isSelfMention = normalized.equals(userProfile.handle, ignoreCase = true)
+    val resolveMentionedPeepOrNull: (String) -> PeepEntity? = { rawHandle ->
+        val normalized = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(rawHandle)
+        val isSelfMention = normalized.equals(
+            com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(userProfile.handle),
+            ignoreCase = true
+        )
         if (isSelfMention) {
             PeepEntity(
                 id = "self_user",
                 name = userProfile.name,
-                handle = userProfile.handle,
+                handle = normalized,
                 city = userProfile.city,
                 roleBio = userProfile.bio,
                 avatarResName = userProfile.effectiveUploadedAvatar(),
@@ -2120,24 +3185,49 @@ fun MegaPostDetailScreen(
             )
         } else {
             availablePeepsForMentions.find {
-                it.handle.equals(normalized, ignoreCase = true) ||
-                    it.name.replace(" ", "_").equals(normalized.removePrefix("@"), ignoreCase = true)
-            } ?: PeepEntity(
-                id = "peep_${normalized.removePrefix("@").lowercase()}",
-                name = normalized.removePrefix("@")
-                    .split("_", ".")
-                    .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } },
-                handle = normalized,
-                city = "Gaborone 🇧🇼",
-                roleBio = "MegaChat Go Peep 🇧🇼",
-                avatarResName = "",
-                isOnline = false,
-                hasStory = false,
-                mutualCount = 18,
-                isAdded = true,
-                linkedChatId = "chat_lesego"
-            )
+                !it.id.startsWith("peep_") && (
+                    it.handle.equals(normalized, ignoreCase = true) ||
+                        it.name.replace(" ", "_").equals(normalized.removePrefix("@"), ignoreCase = true)
+                    )
+            }
         }
+    }
+
+    val mentionHandler = com.example.ui.components.LocalOnMentionClick.current
+    val openVerifiedMentionedPeep: (String) -> Unit = { rawHandle ->
+        if (mentionHandler != null) {
+            mentionHandler(rawHandle)
+        } else {
+            val local = resolveMentionedPeepOrNull(rawHandle)
+            if (local != null) {
+                onOpenAuthorProfile(local)
+            } else {
+                android.widget.Toast.makeText(
+                    context,
+                    "No profile found related to that username",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    val resolveMentionedPeep: (String) -> PeepEntity = { rawHandle ->
+        val normalized = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(rawHandle)
+        resolveMentionedPeepOrNull(normalized) ?: PeepEntity(
+            id = "peep_${normalized.removePrefix("@").lowercase()}",
+            name = normalized.removePrefix("@")
+                .split("_", ".")
+                .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } },
+            handle = normalized,
+            city = "Gaborone 🇧🇼",
+            roleBio = "MegaChat Go Peep 🇧🇼",
+            avatarResName = "",
+            isOnline = false,
+            hasStory = false,
+            mutualCount = 18,
+            isAdded = true,
+            linkedChatId = "chat_lesego"
+        )
     }
 
     if (showFullScreenPhoto && hasImage) {
@@ -2188,7 +3278,7 @@ fun MegaPostDetailScreen(
                         fontFamily = InterFontFamily
                     )
                     Text(
-                        text = "Posted by ${post.authorName} ($formattedAuthorHandle) • ${post.timeAgo}",
+                        text = "Posted by ${post.authorName} ($formattedAuthorHandle) • $relativePostTime",
                         fontSize = 11.5.sp,
                         color = secondaryTextColor,
                         fontFamily = InterFontFamily,
@@ -2227,34 +3317,27 @@ fun MegaPostDetailScreen(
                             avatarResName = visibleAuthorAvatar,
                             name = post.authorName,
                             size = 34.dp,
-                            isOnline = true
+                            isOnline = isAuthorOnline
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = post.authorName,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp,
-                                color = primaryTextColor,
-                                fontFamily = InterFontFamily,
-                                modifier = Modifier
-                                    .clickable { onOpenAuthorProfile(matchedAuthorPeep) }
-                                    .testTag("post_detail_author_name")
-                            )
-                            if (post.isVerified) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Filled.Verified,
-                                    contentDescription = "Verified",
-                                    tint = DeepPurpleVerified,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
+                        com.example.ui.components.OwnerNameBadge(
+                            name = post.authorName,
+                            isVerified = post.isVerified,
+                            handle = post.authorHandle,
+                            userId = post.adminId,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.5.sp,
+                            color = primaryTextColor,
+                            fontFamily = InterFontFamily,
+                            badgeSize = 16.dp,
+                            badgeLeadingSpacing = 6.dp,
+                            textTestTag = "post_detail_author_name",
+                            modifier = Modifier.clickable { onOpenAuthorProfile(matchedAuthorPeep) }
+                        )
                         Text(
-                            text = "$formattedAuthorHandle • ${post.location} • ${post.timeAgo}",
+                            text = "$formattedAuthorHandle • ${post.location} • $relativePostTime",
                             fontSize = 11.5.sp,
                             color = secondaryTextColor,
                             fontFamily = InterFontFamily,
@@ -2269,12 +3352,13 @@ fun MegaPostDetailScreen(
                                 onClick = { showDetailMoreMenu = true },
                                 modifier = Modifier
                                     .size(34.dp)
+                                    .offset(x = 8.dp)
                                     .testTag("post_detail_more_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.MoreVert,
                                     contentDescription = "More post options",
-                                    tint = secondaryTextColor,
+                                    tint = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -2283,6 +3367,30 @@ fun MegaPostDetailScreen(
                                 onDismissRequest = { showDetailMoreMenu = false },
                                 modifier = Modifier.testTag("post_detail_menu_dropdown")
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Link,
+                                                contentDescription = null,
+                                                tint = DeepPurplePrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Copy link", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    },
+                                    onClick = {
+                                        showDetailMoreMenu = false
+                                        detailCoroutineScope.launch {
+                                            val link = megaViewModel.ensurePostShareUrl(post)
+                                            runCatching { clipboardManager.setText(AnnotatedString(link)) }
+                                            copyPostTextToClipboard(context, link)
+                                            Toast.makeText(context, "Post link copied to clipboard 🔗", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("post_detail_menu_copy_link")
+                                )
                                 if (post.contentText.isNotBlank()) {
                                     DropdownMenuItem(
                                         text = {
@@ -2302,6 +3410,32 @@ fun MegaPostDetailScreen(
                                             copyDetailPostTextAction()
                                         },
                                         modifier = Modifier.testTag("post_detail_menu_copy_text")
+                                )
+                                }
+                                if (!isSelfPost) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Flag,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFEF4444),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Report post",
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFFEF4444)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            showDetailMoreMenu = false
+                                            showDetailReportPostSheet = true
+                                        },
+                                        modifier = Modifier.testTag("post_detail_menu_report_post")
                                     )
                                 }
                                 if (onDeletePost != null && isSelfPost) {
@@ -2344,13 +3478,14 @@ fun MegaPostDetailScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 2.dp)
                     ) {
-                        val isTextOnly = post.imageResName.isBlank()
-                        val maxLinesForPost = if (!isTextExpanded) 3 else Int.MAX_VALUE
+                        val isTextOnly = !hasImage
+                        val maxLinesForPost = if (!isTextExpanded) lineLimit else Int.MAX_VALUE
                         val annotatedCaption = buildHighlightedPostText(post.contentText, primaryTextColor)
                         val captionMentions = annotatedCaption.getStringAnnotations("MENTION", 0, annotatedCaption.length)
                         val captionUrls = annotatedCaption.getStringAnnotations("URL", 0, annotatedCaption.length)
+                        val captionHashtags = annotatedCaption.getStringAnnotations("HASHTAG", 0, annotatedCaption.length)
 
-                        if (isTextExpanded && (textHasOverflow || isPostMoreThanFourLines(post.contentText))) {
+                        if (isTextExpanded && (textHasOverflow || isPostTooLong(post.contentText, lineLimit))) {
                             Text(
                                 text = "See less",
                                 color = DeepPurplePrimary,
@@ -2372,7 +3507,9 @@ fun MegaPostDetailScreen(
                             overflow = if (!isTextExpanded) TextOverflow.Ellipsis else TextOverflow.Clip,
                             onTextLayout = { layoutResult: TextLayoutResult ->
                                 captionLayoutResult = layoutResult
-                                textHasOverflow = layoutResult.didOverflowHeight || layoutResult.lineCount > 3 || isPostMoreThanFourLines(post.contentText)
+                                if (!isTextExpanded) {
+                                    textHasOverflow = layoutResult.hasVisualOverflow || layoutResult.didOverflowHeight || layoutResult.lineCount > lineLimit || isPostTooLong(post.contentText, lineLimit)
+                                }
                             },
                             modifier = Modifier
                                 .semantics {
@@ -2382,8 +3519,9 @@ fun MegaPostDetailScreen(
                                     }
                                 }
                                 .then(
-                                    if (captionMentions.isNotEmpty() || captionUrls.isNotEmpty()) {
-                                        Modifier.pointerInput(annotatedCaption) {
+                                    if (captionMentions.isNotEmpty() || captionUrls.isNotEmpty() || captionHashtags.isNotEmpty()) {
+                                        val ambientInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
+                                        Modifier.pointerInput(annotatedCaption, ambientInternalLinkClick) {
                                             detectTapGestures(
                                                 onTap = { tapPos ->
                                                     val layout = captionLayoutResult
@@ -2395,11 +3533,22 @@ fun MegaPostDetailScreen(
                                                             end = (charIdx + 1).coerceAtMost(annotatedCaption.length)
                                                         ).firstOrNull()?.item
                                                         if (hitUrl != null) {
-                                                            try {
-                                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(hitUrl))
-                                                                context.startActivity(intent)
-                                                                return@detectTapGestures
-                                                            } catch (_: Exception) {}
+                                                            com.example.ui.components.handleMegaChatLinkClick(
+                                                                rawUrl = hitUrl,
+                                                                context = context,
+                                                                onInternalLinkClick = ambientInternalLinkClick,
+                                                                onMentionClick = openVerifiedMentionedPeep
+                                                            )
+                                                            return@detectTapGestures
+                                                        }
+                                                        val hitHashtag = annotatedCaption.getStringAnnotations(
+                                                            tag = "HASHTAG",
+                                                            start = (charIdx - 1).coerceAtLeast(0),
+                                                            end = (charIdx + 1).coerceAtMost(annotatedCaption.length)
+                                                        ).firstOrNull()?.item
+                                                        if (hitHashtag != null) {
+                                                            ambientInternalLinkClick?.invoke(hitHashtag)
+                                                            return@detectTapGestures
                                                         }
                                                         val hitMention = annotatedCaption.getStringAnnotations(
                                                             tag = "MENTION",
@@ -2407,7 +3556,7 @@ fun MegaPostDetailScreen(
                                                             end = (charIdx + 1).coerceAtMost(annotatedCaption.length)
                                                         ).firstOrNull()?.item
                                                         if (hitMention != null) {
-                                                            onOpenAuthorProfile(resolveMentionedPeep(hitMention))
+                                                            openVerifiedMentionedPeep(hitMention)
                                                         }
                                                     }
                                                 }
@@ -2417,7 +3566,7 @@ fun MegaPostDetailScreen(
                                 )
                                 .testTag("post_detail_caption")
                         )
-                        if (!isTextExpanded && (textHasOverflow || isPostMoreThanFourLines(post.contentText))) {
+                        if (!isTextExpanded && (textHasOverflow || isPostTooLong(post.contentText, lineLimit))) {
                             Text(
                                 text = "See more",
                                 color = DeepPurplePrimary,
@@ -2435,150 +3584,17 @@ fun MegaPostDetailScreen(
 
 
 
-            // 3. Post Photo(s) (if uploaded with 1 or more images) - swipeable Instagram-style carousel + touch to view full screen
+            // 3. Post Media (Photos/Videos Carousel)
             if (hasImage) {
-                item(key = "post_detail_image_box") {
-                    if (postImagesList.size <= 1) {
-                        val isCustomUpload = isCustomUri && resolvedDrawable == null
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .then(
-                                    if (isCustomUpload) Modifier.aspectRatio(1f)
-                                    else Modifier.height(145.dp)
-                                )
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { showFullScreenPhoto = true }
-                                .testTag("post_detail_photo")
-                        ) {
-                            if (isCustomUri) {
-                                AsyncImage(
-                                    model = Uri.parse(post.imageResName.substringBefore(",")),
-                                    contentDescription = post.contentText,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else if (resolvedDrawable != null) {
-                                Image(
-                                    painter = painterResource(id = resolvedDrawable),
-                                    contentDescription = post.contentText,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Fullscreen,
-                                        contentDescription = "Tap to view full screen",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Tap for full screen & save",
-                                        color = Color.White,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        val detailPagerState = rememberPagerState(pageCount = { postImagesList.size })
-                        val hasCustomUpload = postImagesList.any { isCustomImageUri(it) && resolveDrawableId(it) == null }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .then(
-                                        if (hasCustomUpload) Modifier.aspectRatio(1f)
-                                        else Modifier.height(155.dp)
-                                    )
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .testTag("post_detail_photo")
-                            ) {
-                                HorizontalPager(
-                                    state = detailPagerState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .testTag("post_detail_carousel_pager")
-                                ) { page ->
-                                    val src = postImagesList[page]
-                                    val dId = resolveDrawableId(src)
-                                    if (isCustomImageUri(src)) {
-                                        AsyncImage(
-                                            model = Uri.parse(src),
-                                            contentDescription = post.contentText,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clickable {
-                                                    initialFullScreenPhotoIndex = page
-                                                    showFullScreenPhoto = true
-                                                }
-                                        )
-                                    } else if (dId != null) {
-                                        Image(
-                                            painter = painterResource(id = dId),
-                                            contentDescription = post.contentText,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clickable {
-                                                    initialFullScreenPhotoIndex = page
-                                                    showFullScreenPhoto = true
-                                                }
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = "${detailPagerState.currentPage + 1}/${postImagesList.size}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                postImagesList.indices.forEach { idx ->
-                                    val isCurrent = detailPagerState.currentPage == idx
-                                    Box(
-                                        modifier = Modifier
-                                            .size(if (isCurrent) 6.5.dp else 5.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isCurrent) DeepPurplePrimary else secondaryTextColor.copy(alpha = 0.4f))
-                                    )
-                                }
-                            }
-                        }
-                    }
+                item(key = "post_detail_media_box") {
+                    com.example.ui.components.PostMedia(
+                        entity = post,
+                        modifier = Modifier.fillMaxWidth(),
+                        onPhotoClick = { page -> initialFullScreenPhotoIndex = page; showFullScreenPhoto = true },
+                        onVideoClick = { /* Handle video interaction if needed */ },
+                        isUpdatesFeed = false,
+                        showDotsInternal = true
+                    )
                 }
             }
 
@@ -2590,47 +3606,54 @@ fun MegaPostDetailScreen(
                         .padding(horizontal = 16.dp, vertical = 3.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(24.dp)
+                        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clickable(onClick = onToggleLike)
-                                    .testTag("post_detail_like_button"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (post.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                    contentDescription = "Like post",
-                                    tint = if (post.isLiked) Color(0xFFEC4899) else primaryTextColor,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
+                            InstagramLikeButton(
+                                isLiked = effectiveIsLiked,
+                                onLikeClick = {
+                                    val nextLiked = !effectiveIsLiked
+                                    localToggledLiked = nextLiked
+                                    localToggledCount = (effectiveLikesCount + if (nextLiked) 1 else -1).coerceAtLeast(0)
+                                    onToggleLike()
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "${post.likesCount}",
+                                text = "${effectiveLikesCount.coerceAtLeast(0)}",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 color = primaryTextColor,
                                 fontFamily = InterFontFamily,
                                 modifier = Modifier
-                                    .clickable(onClick = onToggleLike)
+                                    .clickable(
+                                        indication = null,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        onClick = onToggleLike
+                                    )
                                     .testTag("post_detail_likes_count_text")
                             )
                         }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.testTag("post_detail_comments_count")
+                            modifier = Modifier
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {} // Already on details
+                                )
+                                .testTag("post_detail_comments_count")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.ChatBubbleOutline,
+                                imageVector = if (post.isCommented) Icons.Filled.ChatBubble else Icons.Filled.ChatBubbleOutline,
                                 contentDescription = "Comments",
-                                tint = primaryTextColor,
-                                modifier = Modifier.size(19.dp)
+                                tint = if (post.isCommented) Color(0xFF1D9BF0) else if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
+                                modifier = Modifier.size(22.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -2639,6 +3662,81 @@ fun MegaPostDetailScreen(
                                 fontSize = 13.5.sp,
                                 color = primaryTextColor,
                                 fontFamily = InterFontFamily
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = { megaViewModel.sharePostToStory(post) }
+                                )
+                                .padding(vertical = 4.dp)
+                                .testTag("post_detail_add_to_story_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesomeMotion,
+                                contentDescription = com.example.data.LocalAppLanguage.current.localizedStrings.addToStoryLabel,
+                                tint = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (detailStoryShareCount > 0) {
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "$detailStoryShareCount",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp,
+                                    color = primaryTextColor,
+                                    fontFamily = InterFontFamily,
+                                    modifier = Modifier.testTag("post_detail_add_to_story_count")
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = { megaViewModel.repostUpdatePost(post) }
+                                )
+                                .semantics { selected = effectiveIsReposted }
+                                .testTag("post_detail_repost_button")
+                        ) {
+                            if (effectiveIsReposted) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(DeepPurplePrimary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Repeat,
+                                        contentDescription = "Reposted",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Repeat,
+                                    contentDescription = "Repost",
+                                    tint = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else DeepPurplePrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "$effectiveRepostCount",
+                                fontWeight = if (effectiveIsReposted) FontWeight.Bold else FontWeight.SemiBold,
+                                fontSize = 13.5.sp,
+                                color = if (effectiveIsReposted) DeepPurplePrimary else primaryTextColor,
+                                fontFamily = InterFontFamily,
+                                modifier = Modifier.testTag("post_detail_repost_count")
                             )
                         }
                     }
@@ -2657,7 +3755,7 @@ fun MegaPostDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Comments (${effectiveComments.size})",
+                        text = "${com.example.data.LocalAppLanguage.current.localizedStrings.commentsLabel} (${effectiveComments.size})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         color = primaryTextColor,
@@ -2690,25 +3788,89 @@ fun MegaPostDetailScreen(
                     key = { _, it -> it.id }
                 ) { commentIdx, comment ->
                     val commentLazyIndex = headerItemsCount + commentIdx
-                    val isOwnComment = comment.authorHandle.removePrefix("@").equals(
-                        userProfile.handle.removePrefix("@"),
-                        ignoreCase = true
-                    ) || comment.authorName.equals(userProfile.name, ignoreCase = true)
+                    val matchedCommentPeep = peeps.find {
+                        (comment.userId.isNotBlank() && it.id == comment.userId) ||
+                            (comment.authorHandle.isNotBlank() && it.handle.removePrefix("@").equals(comment.authorHandle.removePrefix("@"), ignoreCase = true)) ||
+                            (comment.authorName.isNotBlank() && it.name.equals(comment.authorName, ignoreCase = true))
+                    }
+                    val displayCommentAuthorName = comment.authorName
+                        .takeIf { it.isNotBlank() && !it.startsWith("@") && !it.equals("User", ignoreCase = true) }
+                        ?: matchedCommentPeep?.name?.takeIf { it.isNotBlank() }
+                        ?: comment.authorName.removePrefix("@").ifBlank { "User" }
+                    val isCommentAuthorVerified = comment.isVerified || matchedCommentPeep?.isVerified == true
+                    val isOwnComment = (comment.userId.isNotBlank() && comment.userId == userProfile.id) ||
+                        comment.authorHandle.removePrefix("@").equals(
+                            userProfile.handle.removePrefix("@"),
+                            ignoreCase = true
+                        ) || comment.authorName.equals(userProfile.name, ignoreCase = true) ||
+                        (userProfile.fullName.isNotBlank() && comment.authorName.equals(userProfile.fullName, ignoreCase = true))
 
-                    val triggerLikeOnOtherComment = {
-                        if (!isOwnComment) {
-                            val nextLiked = !comment.isLiked
-                            val nextCount = if (nextLiked) comment.likesCount + 1 else (comment.likesCount - 1).coerceAtLeast(0)
-                            localLikedCommentState = localLikedCommentState + (comment.id to (nextLiked to nextCount))
+                    val commentTargetUserId = comment.userId.ifBlank {
+                        matchedCommentPeep?.id.orEmpty()
+                    }
+                    val myUserId = userProfile.id.ifBlank {
+                        com.example.network.SupabaseClient.auth.currentUserOrNull()?.id.orEmpty()
+                    }
+                    val isFollowingCommentAuthor = remember(followsPairs, commentTargetUserId, myUserId, matchedCommentPeep?.isAdded) {
+                        (commentTargetUserId.isNotBlank() && myUserId.isNotBlank() &&
+                            followsPairs.any { it.first == myUserId && it.second == commentTargetUserId }) ||
+                            (matchedCommentPeep?.isAdded == true)
+                    }
+
+                    val triggerLikeOnComment = {
+                        val nextLiked = !comment.isLiked
+                        val delta = if (nextLiked) 1 else -1
+                        val nextCount = (comment.likesCount + delta).coerceAtLeast(0)
+                        localLikedCommentState = localLikedCommentState + (comment.id to (nextLiked to nextCount))
+                        if (onToggleLikeComment != null) {
                             onToggleLikeComment(comment.id)
+                        } else {
+                            megaViewModel.toggleLikeCommentOnPost(targetOriginalPostId, comment.id)
                         }
+                    }
+
+                    val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
+                    val isCommentAuthorOwner = (isOwnComment && userProfile.isOwner) ||
+                        matchedCommentPeep?.isOwner == true ||
+                        com.example.ui.components.isOwnerIdentity(
+                            name = displayCommentAuthorName,
+                            handle = comment.authorHandle,
+                            userId = comment.userId,
+                            directory = badgeDir
+                        )
+                    val commentBubblePrimaryText = when {
+                        !isCommentAuthorOwner -> primaryTextColor
+                        isOwnComment || isDark -> Color.White
+                        else -> Color(0xFF1A0736)
+                    }
+                    val commentBubbleSecondaryText = when {
+                        !isCommentAuthorOwner -> secondaryTextColor
+                        isOwnComment || isDark -> Color.White.copy(alpha = 0.78f)
+                        else -> Color(0xFF4C1D95).copy(alpha = 0.80f)
+                    }
+                    val commentBubbleMentionColor = when {
+                        !isCommentAuthorOwner -> DeepPurplePrimary
+                        isOwnComment || isDark -> Color(0xFFE9D5FF)
+                        else -> DeepPurplePrimary
                     }
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .background(
+                                if (comment.isHighlighted) SoftPurpleTint.copy(alpha = 0.25f)
+                                else Color.Transparent,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
                     ) {
+                        if (comment.isHighlighted) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(12.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Highlighted Comment ✨", color = Color(0xFFF59E0B), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2730,163 +3892,240 @@ fun MegaPostDetailScreen(
                                             }
                                         },
                                         onDoubleTap = {
-                                            if (!isOwnComment) {
-                                                triggerLikeOnOtherComment()
-                                            }
+                                            triggerLikeOnComment()
                                         }
                                     )
                                 }
                                 .testTag("post_comment_item_${comment.id}"),
                             verticalAlignment = Alignment.Top
                         ) {
+                            val isCommentAuthorOnline = if (isOwnComment) {
+                                !userProfile.ghostMode
+                            } else {
+                                matchedCommentPeep?.isOnline == true
+                            }
                             MegaAvatar(
                                 avatarResName = comment.authorAvatarResName,
-                                name = comment.authorName,
+                                name = displayCommentAuthorName,
                                 size = 32.dp,
-                                isOnline = false
+                                isOnline = isCommentAuthorOnline
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = comment.authorName,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp,
-                                        color = primaryTextColor,
-                                        fontFamily = InterFontFamily
-                                    )
-                                    if (comment.isVerified) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Verified,
-                                            contentDescription = "Verified",
-                                            tint = DeepPurpleVerified,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    val editedSuffix = if (comment.isEdited) " • edited" else ""
-                                    Text(
-                                        text = "${comment.authorHandle} • ${comment.timeAgo}$editedSuffix",
-                                        fontSize = 11.sp,
-                                        color = secondaryTextColor,
-                                        fontFamily = InterFontFamily
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                val annotatedComment = buildHighlightedPostText(comment.text, primaryTextColor)
-                                val commentMentions = annotatedComment.getStringAnnotations("MENTION", 0, annotatedComment.length)
-                                val commentUrls = annotatedComment.getStringAnnotations("URL", 0, annotatedComment.length)
-                                var commentLayoutResult by remember(comment.id, comment.text) { mutableStateOf<TextLayoutResult?>(null) }
-                                Text(
-                                    text = annotatedComment,
-                                    fontSize = 13.sp,
-                                    fontFamily = InterFontFamily,
-                                    lineHeight = 17.sp,
-                                    onTextLayout = { commentLayoutResult = it },
-                                    modifier = Modifier
-                                        .then(
-                                            Modifier.pointerInput(comment.id, comment.text, isOwnComment) {
-                                                detectTapGestures(
-                                                    onTap = { tapPos ->
-                                                        val layout = commentLayoutResult
-                                                        if (layout != null) {
-                                                            val charIdx = layout.getOffsetForPosition(tapPos)
-                                                            val hitUrl = annotatedComment.getStringAnnotations(
-                                                                tag = "URL",
-                                                                start = (charIdx - 1).coerceAtLeast(0),
-                                                                end = (charIdx + 1).coerceAtMost(annotatedComment.length)
-                                                            ).firstOrNull()?.item
-                                                            if (hitUrl != null) {
-                                                                try {
-                                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(hitUrl))
-                                                                    context.startActivity(intent)
-                                                                    return@detectTapGestures
-                                                                } catch (_: Exception) {}
-                                                            }
-                                                            val hitMention = annotatedComment.getStringAnnotations(
-                                                                tag = "MENTION",
-                                                                start = (charIdx - 1).coerceAtLeast(0),
-                                                                end = (charIdx + 1).coerceAtMost(annotatedComment.length)
-                                                            ).firstOrNull()?.item
-                                                            if (hitMention != null) {
-                                                                onOpenAuthorProfile(resolveMentionedPeep(hitMention))
-                                                            }
-                                                        }
-                                                    },
-                                                    onLongPress = {
-                                                        if (isOwnComment) {
-                                                            selectedCommentIdForMenu = comment.id
-                                                        }
-                                                    },
-                                                    onDoubleTap = {
-                                                        if (!isOwnComment) {
-                                                            triggerLikeOnOtherComment()
-                                                        }
-                                                    }
+                            val commentBubbleSpec = remember(comment.bubbleStyle, isCommentAuthorOwner) {
+                                com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayCommentBubble(
+                                    commentBubbleStyle = comment.bubbleStyle,
+                                    isAuthorOwner = isCommentAuthorOwner
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        when {
+                                            commentBubbleSpec.tier != com.example.ui.theme.AppearanceTier.FREE &&
+                                                commentBubbleSpec.id != com.example.ui.theme.MegaAppearanceCatalog.OWNER_DEFAULT_COMMENT_BUBBLE_ID -> {
+                                                Modifier.megaStyledCommentBubble(
+                                                    spec = commentBubbleSpec,
+                                                    isDarkMode = isDark
                                                 )
                                             }
-                                        )
-                                        .testTag("post_comment_text_${comment.id}")
-                                )
-                                val mentionedHandlesInComment = remember(comment.text) {
-                                    extractMentionedHandlesFromText(comment.text)
-                                }
-                                if (mentionedHandlesInComment.isNotEmpty()) {
+                                            isCommentAuthorOwner -> {
+                                                ownerSpiderWebBubbleModifier(
+                                                    isMine = isOwnComment,
+                                                    isDarkMode = isDark,
+                                                    shape = RoundedCornerShape(14.dp)
+                                                )
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            }
+                                            else -> Modifier
+                                        }
+                                    )
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(top = 3.dp)
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = if (isCommentAuthorOwner) Modifier.padding(end = 16.dp) else Modifier
                                     ) {
-                                        mentionedHandlesInComment.forEach { mentionedHandle ->
-                                            val cleanTag = mentionedHandle.removePrefix("@")
-                                            Text(
-                                                text = mentionedHandle,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = DeepPurplePrimary,
-                                                modifier = Modifier
-                                                    .clickable {
-                                                        onOpenAuthorProfile(resolveMentionedPeep(mentionedHandle))
+                                        com.example.ui.components.OwnerNameBadge(
+                                            name = displayCommentAuthorName,
+                                            isVerified = isCommentAuthorVerified,
+                                            isOwner = isCommentAuthorOwner,
+                                            handle = comment.authorHandle,
+                                            userId = comment.userId,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = commentBubblePrimaryText,
+                                            fontFamily = InterFontFamily,
+                                            badgeSize = 14.dp,
+                                            badgeLeadingSpacing = 6.dp,
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .clickable {
+                                                    if (matchedCommentPeep != null) {
+                                                        onOpenAuthorProfile(matchedCommentPeep)
+                                                    } else {
+                                                        openVerifiedMentionedPeep(comment.authorHandle)
                                                     }
-                                                    .testTag("comment_mentioned_peep_${comment.id}_$cleanTag")
+                                                }
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        val editedSuffix = if (comment.isEdited) " • edited" else ""
+                                        val relativeCommentTime = com.example.network.SupabaseClient
+                                            .formatRelativeTimeFromEpoch(comment.createdAt)
+                                            .ifBlank { com.example.network.SupabaseClient.formatSupabasePostTime(comment.timeAgo) }
+                                            .ifBlank { comment.timeAgo.ifBlank { "Just now" } }
+                                        Text(
+                                            text = "$relativeCommentTime$editedSuffix",
+                                            fontSize = 11.sp,
+                                            color = commentBubbleSecondaryText,
+                                            fontFamily = InterFontFamily,
+                                            modifier = Modifier.clickable {
+                                                if (matchedCommentPeep != null) {
+                                                    onOpenAuthorProfile(matchedCommentPeep)
+                                                } else {
+                                                    openVerifiedMentionedPeep(comment.authorHandle)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    val annotatedComment = buildHighlightedPostText(
+                                        text = comment.text,
+                                        baseColor = commentBubblePrimaryText,
+                                        highlightColor = commentBubbleMentionColor,
+                                        isOwn = isCommentAuthorOwner && (isOwnComment || isDark)
+                                    )
+                                    val commentMentions = annotatedComment.getStringAnnotations("MENTION", 0, annotatedComment.length)
+                                    val commentUrls = annotatedComment.getStringAnnotations("URL", 0, annotatedComment.length)
+                                    val ambientInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
+                                    var commentLayoutResult by remember(comment.id, comment.text) { mutableStateOf<TextLayoutResult?>(null) }
+                                    Text(
+                                        text = annotatedComment,
+                                        fontSize = 13.sp,
+                                        fontFamily = InterFontFamily,
+                                        lineHeight = 17.sp,
+                                        onTextLayout = { commentLayoutResult = it },
+                                        modifier = Modifier
+                                            .then(
+                                                Modifier.pointerInput(comment.id, comment.text, isOwnComment, ambientInternalLinkClick) {
+                                                    detectTapGestures(
+                                                        onTap = { tapPos ->
+                                                            val layout = commentLayoutResult
+                                                            if (layout != null) {
+                                                                val charIdx = layout.getOffsetForPosition(tapPos)
+                                                                val hitUrl = annotatedComment.getStringAnnotations(
+                                                                    tag = "URL",
+                                                                    start = (charIdx - 1).coerceAtLeast(0),
+                                                                    end = (charIdx + 1).coerceAtMost(annotatedComment.length)
+                                                                ).firstOrNull()?.item
+                                                                if (hitUrl != null) {
+                                                                    com.example.ui.components.handleMegaChatLinkClick(
+                                                                        rawUrl = hitUrl,
+                                                                        context = context,
+                                                                        onInternalLinkClick = ambientInternalLinkClick,
+                                                                        onMentionClick = openVerifiedMentionedPeep
+                                                                    )
+                                                                    return@detectTapGestures
+                                                                }
+                                                                val hitHashtag = annotatedComment.getStringAnnotations(
+                                                                    tag = "HASHTAG",
+                                                                    start = (charIdx - 1).coerceAtLeast(0),
+                                                                    end = (charIdx + 1).coerceAtMost(annotatedComment.length)
+                                                                ).firstOrNull()?.item
+                                                                if (hitHashtag != null) {
+                                                                    ambientInternalLinkClick?.invoke(hitHashtag)
+                                                                    return@detectTapGestures
+                                                                }
+                                                                val hitMention = annotatedComment.getStringAnnotations(
+                                                                    tag = "MENTION",
+                                                                    start = (charIdx - 1).coerceAtLeast(0),
+                                                                    end = (charIdx + 1).coerceAtMost(annotatedComment.length)
+                                                                ).firstOrNull()?.item
+                                                                if (hitMention != null) {
+                                                                    openVerifiedMentionedPeep(hitMention)
+                                                                }
+                                                            }
+                                                        },
+                                                        onLongPress = {
+                                                            selectedCommentIdForMenu = comment.id
+                                                        },
+                                                        onDoubleTap = {
+                                                            triggerLikeOnComment()
+                                                        }
+                                                    )
+                                                }
                                             )
+                                            .testTag("post_comment_text_${comment.id}")
+                                    )
+                                    val mentionedHandlesInComment = remember(comment.text) {
+                                        extractMentionedHandlesFromText(comment.text)
+                                    }
+                                    if (mentionedHandlesInComment.isNotEmpty()) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(top = 3.dp)
+                                        ) {
+                                            mentionedHandlesInComment.forEach { mentionedHandle ->
+                                                val cleanTag = mentionedHandle.removePrefix("@")
+                                                Text(
+                                                    text = mentionedHandle,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = commentBubbleMentionColor,
+                                                    modifier = Modifier
+                                                        .clickable {
+                                                            openVerifiedMentionedPeep(mentionedHandle)
+                                                        }
+                                                        .testTag("comment_mentioned_peep_${comment.id}_$cleanTag")
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                                if (isCommentAuthorOwner) {
+                                    Text(
+                                        text = "🕷",
+                                        fontSize = 10.sp,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 4.dp, y = (-4).dp)
+                                    )
+                                }
                             }
 
-                            if (!isOwnComment) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 8.dp, top = 4.dp)
-                                ) {
-                                    Box(
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+                            ) {
+                                if (!isOwnComment && commentTargetUserId.isNotBlank() && commentTargetUserId != myUserId && isCommentAuthorVerified && !isFollowingCommentAuthor) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = DeepPurplePrimary,
                                         modifier = Modifier
-                                            .clickable { triggerLikeOnOtherComment() }
-                                            .testTag("comment_like_button_${comment.id}")
+                                            .clickable {
+                                                megaViewModel.followUser(commentTargetUserId)
+                                            }
+                                            .testTag("comment_follow_btn_${comment.id}")
                                     ) {
-                                        Icon(
-                                            imageVector = if (comment.isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                            contentDescription = if (comment.isLiked) "Liked comment" else "Double tap to like comment",
-                                            tint = if (comment.isLiked) DeepPurplePrimary else secondaryTextColor,
-                                            modifier = Modifier
-                                                .size(17.dp)
-                                                .testTag("comment_like_heart_${comment.id}")
-                                        )
-                                    }
-                                    if (comment.likesCount > 0 || comment.isLiked) {
-                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
-                                            text = "${comment.likesCount.coerceAtLeast(if (comment.isLiked) 1 else 0)}",
+                                            text = "Follow",
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (comment.isLiked) DeepPurplePrimary else secondaryTextColor,
-                                            modifier = Modifier
-                                                .clickable { triggerLikeOnOtherComment() }
-                                                .testTag("comment_like_count_${comment.id}")
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
+                                    Spacer(modifier = Modifier.width(8.dp))
                                 }
+
+                                CommentHeartLikeButton(
+                                    isLiked = comment.isLiked,
+                                    likesCount = comment.likesCount,
+                                    onLikeClick = { triggerLikeOnComment() },
+                                    testTagPrefix = comment.id,
+                                    purpleColor = DeepPurplePrimary,
+                                    unlikedColor = secondaryTextColor
+                                )
                             }
                         }
 
@@ -2960,6 +4199,61 @@ fun MegaPostDetailScreen(
 
                                     Spacer(modifier = Modifier.weight(1f))
 
+                                    Text(
+                                        text = "Cancel",
+                                        fontSize = 11.5.sp,
+                                        color = secondaryTextColor,
+                                        modifier = Modifier.clickable { selectedCommentIdForMenu = null }
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isOwnComment && selectedCommentIdForMenu == comment.id) {
+                            Surface(
+                                color = if (isDark) Color(0xFF23173D) else SoftPurpleTint,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .testTag("comment_report_actions_${comment.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clickable {
+                                                reportingCommentTarget = Triple(
+                                                    comment.id,
+                                                    commentTargetUserId.takeIf { it.isNotBlank() },
+                                                    comment.text
+                                                )
+                                                selectedCommentIdForMenu = null
+                                            }
+                                            .padding(vertical = 4.dp, horizontal = 6.dp)
+                                            .testTag("comment_report_action_${comment.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Flag,
+                                            contentDescription = "Report comment",
+                                            tint = Color(0xFFEF4444),
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Report comment",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFEF4444)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
                                     Text(
                                         text = "Cancel",
                                         fontSize = 11.5.sp,
@@ -3204,10 +4498,14 @@ fun MegaPostDetailScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = DeepPurplePrimary
                                         )
-                                        Text(
-                                            text = peep.name,
+                                        com.example.ui.components.OwnerNameBadge(
+                                            name = peep.name,
+                                            isVerified = peep.isVerified,
+                                            handle = peep.handle,
+                                            userId = peep.id,
                                             fontSize = 10.sp,
-                                            color = secondaryTextColor
+                                            color = secondaryTextColor,
+                                            badgeSize = 12.dp
                                         )
                                     }
                                 }
@@ -3219,7 +4517,12 @@ fun MegaPostDetailScreen(
         }
 
         // Bottom Add Comment Bar on top of keyboard with a small space and only the deep purple border on the input text
-        val commentPlaceholder = "Comment to $formattedAuthorHandle..."
+        val commentBarStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+        val commentPlaceholder = if (commentBarStrings.appLanguageTitle == "App Language") {
+            "Comment to $formattedAuthorHandle..."
+        } else {
+            commentBarStrings.addCommentPlaceholder
+        }
         val mentionVisualTransformation = remember(primaryTextColor) {
             DeepPurpleMentionVisualTransformation(
                 baseColor = primaryTextColor,
@@ -3341,7 +4644,7 @@ fun MegaPostDetailScreen(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "Post",
+                    text = commentBarStrings.sendLabel,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -3350,523 +4653,7 @@ fun MegaPostDetailScreen(
     }
 }
 
-/**
- * Full-screen Create a Post screen:
- * - Upload an image (optional) or choose text-only
- * - Write unlimited text which previews LIVE while typing on how the post will look on the feed
- * - Audience settings where user chooses who can view the post
- * - Delete post option
- */
-@Composable
-fun CreatePostScreen(
-    userProfile: UserProfileState = UserProfileState(),
-    onPublishPost: (content: String, location: String, includePhoto: Boolean, imageResOrUri: String, audience: AudiencePrivacyOption) -> Unit,
-    onDeletePost: () -> Unit,
-    onBack: () -> Unit
-) {
-    var postText by rememberSaveable { mutableStateOf("") }
-    var locationText by rememberSaveable { mutableStateOf(userProfile.city.ifBlank { "Gaborone, Botswana 🇧🇼" }) }
-    var selectedImagesCsv by rememberSaveable { mutableStateOf("") } // Supports 1, 2, or more images in user-chosen order
-    var selectedAudience by rememberSaveable { mutableStateOf(AudiencePrivacyOption.PUBLIC) }
-
-    val selectedImages = remember(selectedImagesCsv) {
-        parsePostImageList(selectedImagesCsv)
-    }
-
-    val sampleFallbackPool = remember {
-        listOf(
-            "img_botswana_sunset_1790436069455",
-            "img_avatar_lesego_1790436047817",
-            "img_avatar_thabo_1790436058384",
-            "img_avatar_kabelo_1790436036130"
-        )
-    }
-
-    val appendFallbackPhoto: () -> Unit = {
-        val nextPhoto = sampleFallbackPool.firstOrNull { it !in selectedImages }
-            ?: sampleFallbackPool[selectedImages.size % sampleFallbackPool.size]
-        selectedImagesCsv = (selectedImages + nextPhoto).joinToString(",")
-    }
-
-    val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(10)
-    ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
-            selectedImagesCsv = (selectedImages + uris.map { it.toString() }).joinToString(",")
-        } else {
-            appendFallbackPhoto()
-        }
-    }
-
-    val canPublishPost = postText.isNotBlank() || selectedImages.isNotEmpty()
-
-    BackHandler {
-        onBack()
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .testTag("create_post_screen")
-    ) {
-        // Top Header Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("create_post_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "Create a post",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        postText = ""
-                        selectedImagesCsv = ""
-                        onDeletePost()
-                    },
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("create_post_delete_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Delete post",
-                        tint = Color(0xFFEF4444),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Delete post", fontSize = 12.sp, color = Color(0xFFEF4444), fontWeight = FontWeight.SemiBold)
-                }
-
-                Button(
-                    onClick = {
-                        if (canPublishPost) {
-                            onPublishPost(
-                                postText.trim(),
-                                locationText,
-                                selectedImages.isNotEmpty(),
-                                selectedImages.joinToString(","),
-                                selectedAudience
-                            )
-                        }
-                    },
-                    enabled = canPublishPost,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DeepPurplePrimary,
-                        contentColor = Color.White,
-                        disabledContainerColor = DeepPurplePrimary.copy(alpha = 0.38f),
-                        disabledContentColor = Color.White.copy(alpha = 0.6f)
-                    ),
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("create_post_publish_button")
-                ) {
-                    Text(
-                        text = "Publish",
-                        color = if (canPublishPost) Color.White else Color.White.copy(alpha = 0.7f),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(thickness = 0.8.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // 1. Audience Settings: Who can view this post
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("create_post_audience_section")
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Public,
-                        contentDescription = null,
-                        tint = DeepPurplePrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Who can view this post: ${selectedAudience.label}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.5.sp,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                val postAudienceOptions = remember {
-                    AudiencePrivacyOption.entries.filter { it != AudiencePrivacyOption.NO_ONE }
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(postAudienceOptions) { option ->
-                        val selected = selectedAudience == option
-                        FilterChip(
-                            selected = selected,
-                            onClick = { selectedAudience = option },
-                            label = { Text(option.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeepPurplePrimary,
-                                selectedLabelColor = Color.White
-                            ),
-                            modifier = Modifier.testTag("create_post_audience_${option.name}")
-                        )
-                    }
-                }
-            }
-
-            // 2. Unlimited Text Input
-            OutlinedTextField(
-                value = postText,
-                onValueChange = { postText = it },
-                label = { Text("Write your post (unlimited text)...") },
-                placeholder = { Text("What's on your mind? Preview updates live below while you type...") },
-                minLines = 3,
-                maxLines = Int.MAX_VALUE,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Sentences
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("create_post_text_input")
-            )
-
-            // 3. Multi-Image Upload & Arrangement Section (Instagram-style 2+ photos & custom ordering)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (selectedImages.isEmpty()) "Upload Photos (1, 2 or more)" else "Uploaded Photos (${selectedImages.size})",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "Tap Upload Photo to add 2+ photos and arrange which photo starts first",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                multiPhotoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }.onFailure {
-                                appendFallbackPhoto()
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("create_post_upload_image_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AddPhotoAlternate,
-                            contentDescription = "Upload Image",
-                            tint = DeepPurplePrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (selectedImages.isEmpty()) "Upload Photo" else "Add Another Photo",
-                            fontSize = 12.sp,
-                            color = DeepPurplePrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (selectedImages.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Arrange photo order (choose 1st start photo, 2nd, 3rd...):",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = DeepPurplePrimary
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_post_photo_order_list")
-                    ) {
-                        itemsIndexed(selectedImages) { index, imgSource ->
-                            val ordinalLabel = when (index) {
-                                0 -> "1st (Start)"
-                                1 -> "2nd"
-                                2 -> "3rd"
-                                else -> "${index + 1}th"
-                            }
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .width(124.dp)
-                                    .testTag("create_post_photo_item_$index")
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                    ) {
-                                        val drawableId = resolveDrawableId(imgSource)
-                                        if (isCustomImageUri(imgSource)) {
-                                            AsyncImage(
-                                                model = Uri.parse(imgSource),
-                                                contentDescription = "Selected photo ${index + 1}",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else if (drawableId != null) {
-                                            Image(
-                                                painter = painterResource(id = drawableId),
-                                                contentDescription = "Selected photo ${index + 1}",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                        Surface(
-                                            color = if (index == 0) DeepPurplePrimary else Color.Black.copy(alpha = 0.7f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(4.dp)
-                                                .testTag("create_post_photo_badge_$index")
-                                        ) {
-                                            Text(
-                                                text = ordinalLabel,
-                                                color = Color.White,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(4.dp)
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(Color.Black.copy(alpha = 0.65f))
-                                                .clickable {
-                                                    val updated = selectedImages.toMutableList().also { it.removeAt(index) }
-                                                    selectedImagesCsv = updated.joinToString(",")
-                                                }
-                                                .testTag("create_post_remove_photo_$index"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Close,
-                                                contentDescription = "Remove photo",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(6.dp))
-
-                                    // Reorder controls: Move Left (<), Make 1st (Start), Move Right (>)
-                                    Row(
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (index > 0) DeepPurplePrimary.copy(alpha = 0.16f)
-                                                    else Color.Transparent
-                                                )
-                                                .clickable(enabled = index > 0) {
-                                                    if (index > 0) {
-                                                        val mutable = selectedImages.toMutableList()
-                                                        val item = mutable.removeAt(index)
-                                                        mutable.add(index - 1, item)
-                                                        selectedImagesCsv = mutable.joinToString(",")
-                                                    }
-                                                }
-                                                .testTag("create_post_move_left_$index"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                                contentDescription = "Move photo earlier",
-                                                tint = if (index > 0) DeepPurplePrimary else Color.Gray.copy(alpha = 0.4f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-
-                                        if (index > 0) {
-                                            Text(
-                                                text = "Make 1st",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = DeepPurplePrimary,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .clickable {
-                                                        val mutable = selectedImages.toMutableList()
-                                                        val item = mutable.removeAt(index)
-                                                        mutable.add(0, item)
-                                                        selectedImagesCsv = mutable.joinToString(",")
-                                                    }
-                                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                                    .testTag("create_post_make_first_$index")
-                                            )
-                                        } else {
-                                            Text(
-                                                text = "Start ★",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = DeepPurplePrimary
-                                            )
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .size(24.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (index < selectedImages.lastIndex) DeepPurplePrimary.copy(alpha = 0.16f)
-                                                    else Color.Transparent
-                                                )
-                                                .clickable(enabled = index < selectedImages.lastIndex) {
-                                                    if (index < selectedImages.lastIndex) {
-                                                        val mutable = selectedImages.toMutableList()
-                                                        val item = mutable.removeAt(index)
-                                                        mutable.add(index + 1, item)
-                                                        selectedImagesCsv = mutable.joinToString(",")
-                                                    }
-                                                }
-                                                .testTag("create_post_move_right_$index"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                contentDescription = "Move photo later",
-                                                tint = if (index < selectedImages.lastIndex) DeepPurplePrimary else Color.Gray.copy(alpha = 0.4f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = false,
-                            onClick = { selectedImagesCsv = "" },
-                            label = { Text("Remove Image (Text Only)", fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeepPurplePrimary,
-                                selectedLabelColor = Color.White
-                            ),
-                            modifier = Modifier.testTag("create_post_no_image_chip")
-                        )
-                    }
-                }
-            }
-
-            // 4. Live Preview While Typing
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("create_post_live_preview_section")
-            ) {
-                Text(
-                    text = "Live Post Preview (previews while typing)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = DeepPurplePrimary
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-
-                val previewPost = remember(postText, locationText, selectedImagesCsv, selectedAudience, userProfile) {
-                    UpdatePostEntity(
-                        id = "live_preview",
-                        authorName = userProfile.name,
-                        authorHandle = userProfile.handle,
-                        authorAvatarResName = userProfile.effectiveUploadedAvatar(),
-                        location = "$locationText • ${selectedAudience.label}",
-                        timeAgo = "Live Preview",
-                        contentText = postText.ifBlank { "Your post text will preview right here as you type..." },
-                        imageResName = selectedImagesCsv,
-                        likesCount = 1,
-                        commentsCount = 0,
-                        isLiked = true
-                    )
-                }
-
-                MegaPostCard(
-                    post = previewPost,
-                    onLike = {},
-                    onDeletePost = {
-                        postText = ""
-                        selectedImagesCsv = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    cardTestTag = "create_post_live_preview_card"
-                )
-            }
-        }
-    }
-}
-
+// CreatePostScreen moved to its own file: CreatePostScreen.kt
 // CreateStoryScreen moved to its own file: CreateStoryScreen.kt
 
 
@@ -3879,8 +4666,14 @@ fun MegaNotificationsScreen(
     notifications: List<ActivityNotificationItem>,
     posts: List<UpdatePostEntity>,
     peeps: List<PeepEntity> = emptyList(),
+    channels: List<ChannelEntity> = emptyList(),
     userProfile: UserProfileState = UserProfileState(),
     postComments: Map<String, List<PostCommentItem>> = emptyMap(),
+    followsPairs: List<Pair<String, String>> = emptyList(),
+    activeLiveStreams: List<com.example.network.LiveStreamRow> = emptyList(),
+    onFollowBack: ((ActivityNotificationItem) -> Unit)? = null,
+    onAcceptFollowRequest: ((ActivityNotificationItem) -> Unit)? = null,
+    onDeclineFollowRequest: ((ActivityNotificationItem) -> Unit)? = null,
     onMarkNotificationRead: (String) -> Unit = {},
     onMarkAllRead: () -> Unit = {},
     onToggleLikePost: (UpdatePostEntity) -> Unit = {},
@@ -3889,13 +4682,118 @@ fun MegaNotificationsScreen(
     onOpenWave: ((String) -> Unit)? = null,
     onOpenStoryById: (String) -> Unit = {},
     onOpenChat: ((String) -> Unit)? = null,
+    onOpenPost: ((String) -> Unit)? = null,
+    onOpenLiveNotification: ((ActivityNotificationItem) -> Unit)? = null,
+    onJoinLiveStream: ((com.example.network.LiveStreamRow) -> Unit)? = null,
+    localBroadcasts: List<com.example.maintenance.BroadcastRecord> = emptyList(),
+    onMarkBroadcastRead: ((String) -> Unit)? = null,
+    onOpenMaintenanceDetails: (() -> Unit)? = null,
+    onOpenAnnouncementApp: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedFilter by rememberSaveable { mutableStateOf("ALL") }
     var selectedPostIdForDetail by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCommentIdForDetail by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPeepsSheet by rememberSaveable { mutableStateOf(false) }
+    var activePeepsSheetPostId by rememberSaveable { mutableStateOf("") }
+    var activePeepsSheetIsLike by rememberSaveable { mutableStateOf(true) }
 
-    val openedPost = remember(posts, selectedPostIdForDetail) {
-        posts.find { it.id == selectedPostIdForDetail }
+    LaunchedEffect(Unit) {
+        onMarkAllRead()
+    }
+
+    var fetchedNotifPostsById by remember { mutableStateOf<Map<String, UpdatePostEntity>>(emptyMap()) }
+    val allKnownPosts = remember(posts, fetchedNotifPostsById) {
+        if (fetchedNotifPostsById.isEmpty()) posts
+        else (posts + fetchedNotifPostsById.values).distinctBy { it.id }
+    }
+
+    LaunchedEffect(notifications, posts) {
+        val candidatePostIds = notifications.mapNotNull { n ->
+            val link = n.commentId.trim()
+            val linkPid = when {
+                link.startsWith("/p/", true) -> link.removePrefix("/p/")
+                link.startsWith("p/", true) -> link.removePrefix("p/")
+                link.startsWith("/s/", true) -> link.removePrefix("/s/")
+                link.startsWith("/share/", true) -> link.removePrefix("/share/")
+                else -> ""
+            }.substringBefore("/").substringBefore("?").trim()
+            val rawPid = n.postId.removePrefix("/p/").removePrefix("/s/").removePrefix("/share/")
+                .substringBefore("/").substringBefore("?").trim()
+                .ifBlank { linkPid }
+            val norm = UpdatePostEntity.normalizeOriginalPostId(rawPid)
+            val isNonPost = n.type == ActivityNotificationType.NEW_FOLLOWER ||
+                n.type == ActivityNotificationType.FOLLOW_REQUEST ||
+                n.type == ActivityNotificationType.WAVE_NOTIFICATION ||
+                n.type == ActivityNotificationType.LIVE_NOTIFICATION ||
+                n.type == ActivityNotificationType.NEW_MESSAGE
+            if (isNonPost || norm.isBlank()) null else norm
+        }.distinct().filter { pid ->
+            allKnownPosts.none { it.id == pid || it.effectiveOriginalId() == pid || it.shareLinkId == pid }
+        }.take(25)
+
+        if (candidatePostIds.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val newlyFetched = mutableMapOf<String, UpdatePostEntity>()
+                for (pid in candidatePostIds) {
+                    val fetched = runCatching { SupabaseClient.fetchPostById(pid) }.getOrNull()
+                    if (fetched != null) {
+                        newlyFetched[fetched.id] = fetched
+                        newlyFetched[pid] = fetched
+                    }
+                }
+                if (newlyFetched.isNotEmpty()) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        fetchedNotifPostsById = fetchedNotifPostsById + newlyFetched
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(selectedPostIdForDetail) {
+        val targetId = selectedPostIdForDetail?.trim().orEmpty()
+        if (targetId.isBlank()) return@LaunchedEffect
+        val normTarget = UpdatePostEntity.normalizeOriginalPostId(targetId)
+        val alreadyHas = allKnownPosts.any {
+            it.id == targetId || it.id == normTarget || it.effectiveOriginalId() == normTarget || it.shareLinkId == targetId
+        }
+        if (!alreadyHas) {
+            val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { SupabaseClient.fetchPostById(normTarget.ifBlank { targetId }) }.getOrNull()
+            }
+            if (fetched != null) {
+                fetchedNotifPostsById = fetchedNotifPostsById + mapOf(fetched.id to fetched, normTarget to fetched, targetId to fetched)
+            }
+        }
+    }
+
+    val openedPost = remember(allKnownPosts, selectedPostIdForDetail, notifications) {
+        val targetId = selectedPostIdForDetail?.trim().orEmpty()
+        if (targetId.isEmpty()) null
+        else {
+            val normTarget = UpdatePostEntity.normalizeOriginalPostId(targetId)
+            allKnownPosts.find {
+                it.id == targetId || it.id == normTarget || it.effectiveOriginalId() == normTarget || it.shareLinkId == targetId
+            } ?: notifications.find {
+                val cleanN = UpdatePostEntity.normalizeOriginalPostId(
+                    it.postId.removePrefix("/p/").removePrefix("/s/").removePrefix("/share/").substringBefore("/").substringBefore("?").trim()
+                )
+                cleanN == normTarget || it.postId == targetId ||
+                    it.commentId.removePrefix("/p/").substringBefore("/").substringBefore("?").trim() == targetId
+            }?.let { notif ->
+                UpdatePostEntity(
+                    id = normTarget.ifBlank { targetId },
+                    authorName = notif.actorName.ifBlank { "User" },
+                    authorHandle = notif.actorHandle.ifBlank { "@user" },
+                    authorAvatarResName = notif.actorAvatarResName,
+                    contentText = notif.previewText.ifBlank { notif.titleText.ifBlank { "Post" } },
+                    imageResName = notif.postImageResName,
+                    timeAgo = notif.timeAgo
+                )
+            }
+        }
     }
     if (openedPost != null) {
         MegaPostDetailScreen(
@@ -3903,13 +4801,18 @@ fun MegaNotificationsScreen(
             peeps = peeps,
             userProfile = userProfile,
             comments = postComments[openedPost.id].orEmpty(),
+            highlightedCommentId = selectedCommentIdForDetail,
             onToggleLike = { onToggleLikePost(openedPost) },
             onAddComment = { text -> onAddCommentToPost(openedPost, text) },
             onOpenAuthorProfile = { peep ->
                 selectedPostIdForDetail = null
+                selectedCommentIdForDetail = null
                 onOpenAuthorProfile(peep)
             },
-            onBack = { selectedPostIdForDetail = null }
+            onBack = { 
+                selectedPostIdForDetail = null 
+                selectedCommentIdForDetail = null
+            }
         )
         return
     }
@@ -3918,9 +4821,78 @@ fun MegaNotificationsScreen(
         onBack()
     }
 
-    val filteredNotifications = remember(notifications, selectedFilter, userProfile.handle, userProfile.name) {
+    val broadcastItems = remember(localBroadcasts) {
+        localBroadcasts.map { rec ->
+            val mappedType = when (rec.type.lowercase()) {
+                com.example.maintenance.MaintenanceManager.TYPE_MAINTENANCE -> ActivityNotificationType.BROADCAST_MAINTENANCE
+                com.example.maintenance.MaintenanceManager.TYPE_MAINTENANCE_DONE -> ActivityNotificationType.BROADCAST_MAINTENANCE_DONE
+                else -> ActivityNotificationType.BROADCAST_ANNOUNCEMENT
+            }
+            val diffMin = ((System.currentTimeMillis() - rec.timestampMs) / 60_000L).coerceAtLeast(0L)
+            val timeLabel = when {
+                diffMin < 1L -> "Just now"
+                diffMin < 60L -> "${diffMin}m ago"
+                diffMin < 1440L -> "${diffMin / 60L}h ago"
+                else -> "${diffMin / 1440L}d ago"
+            }
+            ActivityNotificationItem(
+                id = "broadcast_${rec.id}",
+                type = mappedType,
+                postId = "",
+                actorName = "MegaChat Go",
+                actorHandle = "MegaChat Go",
+                actorAvatarResName = "MC",
+                titleText = rec.title,
+                previewText = rec.body,
+                timeAgo = timeLabel,
+                isRead = rec.isRead,
+                createdAtEpoch = rec.timestampMs,
+                commentId = rec.tag
+            )
+        }
+    }
+
+    val visibleNotifications = remember(notifications, posts, broadcastItems) {
+        val remoteVisible = notifications.filter { notif ->
+            // Exclude message reactions and push-only verification notices from Notifications screen
+            val isReaction = notif.type.name.contains("REACTION", ignoreCase = true) ||
+                notif.titleText.contains("reacted", ignoreCase = true) ||
+                notif.previewText.contains("reacted", ignoreCase = true)
+            if (isReaction) return@filter false
+
+            // WAVE MENTIONS ONLY: Notifications screen show wave mentions ONLY.
+            // Filter out wave_like / wave_comment / wave_post / wave_update, keep wave_mention / mention.
+            val typeStr = notif.type.name.lowercase()
+            val titleLower = notif.titleText.lowercase()
+            val previewLower = notif.previewText.lowercase()
+            val linkClean = notif.commentId.trim().lowercase()
+
+            val isWaveLike = typeStr.contains("like") || titleLower.contains("liked")
+            val isWaveComment = typeStr.contains("comment") || titleLower.contains("commented")
+            val isWavePost = typeStr.contains("post") || typeStr.contains("update") || typeStr.contains("notification")
+            val isWaveMention = typeStr.contains("mention") || titleLower.contains("mentioned") || previewLower.contains("mentioned")
+
+            val isWaveRelated = typeStr.contains("wave") || linkClean.contains("wave") || notif.channelId.isNotBlank()
+            if (isWaveRelated) {
+                if (!isWaveMention) return@filter false
+            } else if (isWaveLike || isWaveComment || isWavePost) {
+                if (!isWaveMention) return@filter false
+            }
+
+            // Hide notification if the associated post is deleted
+            if (notif.postId.isNotBlank()) {
+                val post = posts.find { it.id == notif.postId }
+                if (post != null && post.isDeleted) return@filter false
+            }
+
+            true
+        }
+        (broadcastItems + remoteVisible).sortedByDescending { it.createdAtEpoch }
+    }
+
+    val visibleForCurrentUser = remember(visibleNotifications, userProfile.handle, userProfile.name) {
         val currentHandleClean = userProfile.handle.trim().removePrefix("@")
-        val visibleForCurrentUser = notifications.filter { notif ->
+        visibleNotifications.filter { notif ->
             val excludedClean = notif.excludedActorHandle.trim().removePrefix("@")
             val isExcludedSender = excludedClean.isNotEmpty() &&
                 excludedClean.equals(currentHandleClean, ignoreCase = true)
@@ -3929,25 +4901,419 @@ fun MegaNotificationsScreen(
                 recipientClean.equals(currentHandleClean, ignoreCase = true)
             !isExcludedSender && matchesRecipient
         }
+    }
+
+    val myResolvedIds = remember(userProfile.id) {
+        setOfNotNull(
+            userProfile.id.trim().takeIf { it.isNotBlank() && it != "self_user" },
+            com.example.network.SupabaseClient.auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    val followerItemsWithFallback = remember(visibleForCurrentUser, followsPairs, peeps, myResolvedIds) {
+        val existingFollowerKeys = visibleForCurrentUser
+            .filter { it.type == ActivityNotificationType.NEW_FOLLOWER || it.type == ActivityNotificationType.FOLLOW_REQUEST }
+            .flatMap { item ->
+                listOfNotNull(
+                    item.actorId.trim().takeIf { it.isNotBlank() },
+                    item.postId.trim().takeIf { it.isNotBlank() },
+                    item.actorHandle.removePrefix("@").trim().lowercase().takeIf { it.isNotBlank() }
+                )
+            }
+            .toSet()
+
+        val followerIdsFromPairs = followsPairs
+            .filter { (_, followingId) -> followingId in myResolvedIds }
+            .map { it.first.trim() }
+            .filter { it.isNotBlank() && it !in myResolvedIds }
+            .distinct()
+
+        followerIdsFromPairs.mapNotNull { followerId ->
+            val peep = peeps.firstOrNull { it.id == followerId } ?: return@mapNotNull null
+            val handleKey = peep.handle.removePrefix("@").trim().lowercase()
+            if (followerId in existingFollowerKeys || (handleKey.isNotBlank() && handleKey in existingFollowerKeys)) {
+                null
+            } else {
+                ActivityNotificationItem(
+                    id = "follower_entry_$followerId",
+                    type = ActivityNotificationType.NEW_FOLLOWER,
+                    postId = followerId,
+                    actorId = followerId,
+                    actorName = peep.name,
+                    actorHandle = peep.handle,
+                    actorAvatarResName = peep.avatarResName,
+                    titleText = "New Follower",
+                    previewText = "${peep.name} started following you",
+                    timeAgo = "Following you",
+                    isRead = true,
+                    isVerified = peep.isVerified,
+                    commentId = if (handleKey.isNotBlank()) "/@$handleKey" else ""
+                )
+            }
+        }
+    }
+
+    val followRequests = remember(visibleForCurrentUser) {
+        visibleForCurrentUser.filter { it.type == ActivityNotificationType.FOLLOW_REQUEST }
+    }
+
+    val requestsTabItems = remember(visibleForCurrentUser, followerItemsWithFallback) {
+        val direct = visibleForCurrentUser.filter {
+            it.type == ActivityNotificationType.FOLLOW_REQUEST || it.type == ActivityNotificationType.NEW_FOLLOWER
+        }
+        (direct + followerItemsWithFallback).distinctBy { it.id }
+    }
+
+    val cachedLikerAvatarsByPost = remember(visibleForCurrentUser) {
+        com.example.data.LikesAndCommentsCache.getPostLikerAvatars(context)
+    }
+
+    val groupedNotifications = remember(visibleForCurrentUser, allKnownPosts, peeps, channels, cachedLikerAvatarsByPost) {
+        fun resolvePostThumb(postObj: UpdatePostEntity?, fallbackThumb: String): String {
+            val mediaThumb = postObj?.allMedia()?.firstOrNull()?.let { m ->
+                m.thumbnail?.trim()?.takeIf { it.isNotBlank() } ?: m.url.trim().takeIf { it.isNotBlank() }
+            }
+            val raw = mediaThumb
+                ?: postObj?.thumbnailUrl?.trim()?.ifBlank { null }
+                ?: postObj?.mediaUrl?.trim()?.ifBlank { null }
+                ?: postObj?.photoUrl?.trim()?.ifBlank { null }
+                ?: postObj?.imageResName?.substringBefore(",")?.trim()?.ifBlank { null }
+                ?: fallbackThumb.trim()
+            return if (raw.endsWith(".mp4", ignoreCase = true) || raw.contains("megachat_videos", ignoreCase = true)) {
+                raw.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+            } else {
+                raw
+            }
+        }
+
+        fun resolveWaveForMention(item: ActivityNotificationItem): ChannelEntity? {
+            val cleanLink = item.commentId.trim()
+            val resolvedWaveId = item.channelId.trim().ifBlank {
+                when {
+                    cleanLink.startsWith("/wave/", true) -> cleanLink.removePrefix("/wave/")
+                    cleanLink.startsWith("wave/", true) -> cleanLink.removePrefix("wave/")
+                    cleanLink.startsWith("/join/", true) -> cleanLink.removePrefix("/join/")
+                    else -> ""
+                }.substringBefore("/").substringBefore("?").substringBefore("#").trim()
+            }.ifBlank { item.postId.trim() }
+            val targetWaveName = item.waveName.trim().ifBlank { item.actorName.trim() }
+            return channels.firstOrNull { ch ->
+                (resolvedWaveId.isNotBlank() && (ch.id.equals(resolvedWaveId, ignoreCase = true) || ch.shareLinkId.equals(resolvedWaveId, ignoreCase = true))) ||
+                    (targetWaveName.isNotBlank() && ch.name.equals(targetWaveName, ignoreCase = true))
+            }
+        }
+
+        fun resolveActorAvatar(item: ActivityNotificationItem): String {
+            if (item.type == ActivityNotificationType.WAVE_MENTION) {
+                val matchedWave = resolveWaveForMention(item)
+                val waveAvatarFromChannel = matchedWave?.imageResName?.trim()?.takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("null", ignoreCase = true) &&
+                        !it.equals("none", ignoreCase = true) &&
+                        !it.equals("MC", ignoreCase = true)
+                }
+                if (waveAvatarFromChannel != null) return waveAvatarFromChannel
+                val explicitWaveAvatar = item.waveAvatar.trim().takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("null", ignoreCase = true) &&
+                        !it.equals("none", ignoreCase = true) &&
+                        !it.equals("MC", ignoreCase = true)
+                }
+                if (explicitWaveAvatar != null) return explicitWaveAvatar
+                // Never use the wave admin's profile picture for Wave mentions
+                val adminPeep = peeps.firstOrNull { peep ->
+                    (item.actorId.isNotBlank() && peep.id == item.actorId) ||
+                        (item.actorHandle.isNotBlank() && peep.handle.removePrefix("@").equals(item.actorHandle.removePrefix("@"), ignoreCase = true))
+                }
+                val fallbackDirect = item.actorAvatarResName.trim().takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("null", ignoreCase = true) &&
+                        !it.equals("none", ignoreCase = true) &&
+                        !it.equals("MC", ignoreCase = true) &&
+                        (adminPeep == null || !it.equals(adminPeep.avatarResName.trim(), ignoreCase = true))
+                }
+                return if (matchedWave != null) "" else fallbackDirect.orEmpty()
+            }
+            val direct = item.actorAvatarResName.trim()
+            if (direct.isNotBlank() &&
+                !direct.equals("null", ignoreCase = true) &&
+                !direct.equals("none", ignoreCase = true) &&
+                !direct.equals("MC", ignoreCase = true)
+            ) return direct
+            if (item.type == ActivityNotificationType.VERIFIED) return ""
+            val cleanHandle = item.actorHandle.removePrefix("@").trim()
+            val matched = peeps.firstOrNull { peep ->
+                (item.actorId.isNotBlank() && peep.id == item.actorId) ||
+                    (cleanHandle.isNotBlank() && peep.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true)) ||
+                    (item.actorName.isNotBlank() && peep.name.equals(item.actorName, ignoreCase = true))
+            }
+            return matched?.avatarResName.orEmpty().trim()
+                .takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("null", ignoreCase = true) &&
+                        !it.equals("none", ignoreCase = true) &&
+                        !it.equals("MC", ignoreCase = true)
+                }
+                .orEmpty()
+        }
+
+        val nonPostItems = mutableListOf<ActivityNotificationItem>()
+        val postLikesMap = mutableMapOf<String, MutableList<ActivityNotificationItem>>()
+        val postCommentsMap = mutableMapOf<String, MutableList<ActivityNotificationItem>>()
+
+        for (notif in visibleForCurrentUser) {
+            if (notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE ||
+                notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE_DONE ||
+                notif.type == ActivityNotificationType.BROADCAST_ANNOUNCEMENT
+            ) {
+                nonPostItems.add(notif)
+                continue
+            }
+            val rawLinkCheck = notif.commentId.trim()
+            val isLiveNotif = notif.type == ActivityNotificationType.LIVE_NOTIFICATION ||
+                rawLinkCheck.startsWith("/live", ignoreCase = true) ||
+                rawLinkCheck.startsWith("live/", ignoreCase = true) ||
+                notif.titleText.contains("went live", ignoreCase = true) ||
+                notif.titleText.contains("is live", ignoreCase = true)
+            val isWaveMentionNotif = notif.type == ActivityNotificationType.WAVE_MENTION
+            val isWaveNotif = !isWaveMentionNotif && (
+                notif.type == ActivityNotificationType.WAVE_NOTIFICATION ||
+                    notif.channelId.isNotBlank() ||
+                    rawLinkCheck.startsWith("/wave/", ignoreCase = true) ||
+                    rawLinkCheck.startsWith("wave/", ignoreCase = true) ||
+                    rawLinkCheck.startsWith("/join/", ignoreCase = true)
+                )
+            val isFollowNotif = notif.type == ActivityNotificationType.NEW_FOLLOWER ||
+                notif.type == ActivityNotificationType.FOLLOW_REQUEST
+            val isCommentHighlight = notif.type == ActivityNotificationType.COMMENT_HIGHLIGHT ||
+                notif.titleText.contains("highlighted a comment", ignoreCase = true) ||
+                notif.previewText.contains("highlighted a comment", ignoreCase = true)
+            val isLike = !isCommentHighlight && !isLiveNotif && !isWaveMentionNotif && !isWaveNotif && !isFollowNotif && (
+                notif.type.name.contains("LIKE", true) ||
+                    notif.titleText.contains("like", true) ||
+                    notif.previewText.contains("liked", true)
+                )
+            val isComment = !isCommentHighlight && !isLiveNotif && !isWaveMentionNotif && !isWaveNotif && !isFollowNotif && (
+                notif.type == ActivityNotificationType.POST_COMMENT ||
+                    notif.titleText.contains("comment", true) ||
+                    notif.previewText.contains("comment", true)
+                )
+            val linkPostId = when {
+                rawLinkCheck.startsWith("/p/", true) -> rawLinkCheck.removePrefix("/p/")
+                rawLinkCheck.startsWith("p/", true) -> rawLinkCheck.removePrefix("p/")
+                rawLinkCheck.startsWith("/s/", true) -> rawLinkCheck.removePrefix("/s/")
+                rawLinkCheck.startsWith("/share/", true) -> rawLinkCheck.removePrefix("/share/")
+                else -> ""
+            }.substringBefore("/").substringBefore("?").trim()
+            val rawPostId = notif.postId.removePrefix("/p/").removePrefix("/s/").removePrefix("/share/")
+                .substringBefore("/").substringBefore("?").trim()
+                .ifBlank { linkPostId }
+            val postId = UpdatePostEntity.normalizeOriginalPostId(rawPostId)
+            val resolvedActorAv = resolveActorAvatar(notif)
+            val baseNotif = if (resolvedActorAv != notif.actorAvatarResName && (resolvedActorAv.isNotBlank() || notif.actorAvatarResName.equals("MC", ignoreCase = true))) {
+                notif.copy(actorAvatarResName = resolvedActorAv)
+            } else {
+                notif
+            }
+
+            if (isCommentHighlight) {
+                val postObj = if (postId.isNotBlank()) {
+                    allKnownPosts.find { it.id == postId || it.effectiveOriginalId() == postId || it.shareLinkId == postId }
+                } else null
+                val resolvedThumb = resolvePostThumb(postObj, baseNotif.postImageResName)
+                val cleanHandle = baseNotif.actorHandle.removePrefix("@").trim()
+                val matchedPeep = peeps.firstOrNull { peep ->
+                    (baseNotif.actorId.isNotBlank() && peep.id == baseNotif.actorId) ||
+                        (cleanHandle.isNotBlank() && peep.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true))
+                }
+                val extractedFromBody = Regex("""^(.+?)\s+highlighted a comment""", RegexOption.IGNORE_CASE)
+                    .find(baseNotif.titleText.ifBlank { baseNotif.previewText }.replace("✨️", "").replace("✨", "").trim())
+                    ?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val actorDisplay = baseNotif.actorName
+                    .takeIf { it.isNotBlank() && !it.equals("User", ignoreCase = true) }
+                    ?: matchedPeep?.name?.takeIf { it.isNotBlank() }
+                    ?: extractedFromBody.takeIf { it.isNotBlank() }
+                    ?: cleanHandle.ifBlank { "Someone" }
+                nonPostItems.add(
+                    baseNotif.copy(
+                        type = ActivityNotificationType.COMMENT_HIGHLIGHT,
+                        postId = postId.ifBlank { baseNotif.postId },
+                        actorName = actorDisplay,
+                        titleText = "$actorDisplay highlighted a comment for you to check out",
+                        previewText = "On your post",
+                        actorAvatarResName = resolvedActorAv,
+                        postImageResName = if (resolvedThumb.isNotBlank()) resolvedThumb else baseNotif.postImageResName
+                    )
+                )
+            } else if (isLiveNotif) {
+                nonPostItems.add(baseNotif.copy(type = ActivityNotificationType.LIVE_NOTIFICATION, postImageResName = ""))
+            } else if (isWaveMentionNotif) {
+                val matchedWave = resolveWaveForMention(baseNotif)
+                nonPostItems.add(
+                    baseNotif.copy(
+                        type = ActivityNotificationType.WAVE_MENTION,
+                        waveName = matchedWave?.name?.ifBlank { baseNotif.waveName } ?: baseNotif.waveName,
+                        waveAvatar = resolvedActorAv,
+                        actorAvatarResName = resolvedActorAv,
+                        isVerified = matchedWave?.isVerified ?: baseNotif.isVerified,
+                        postImageResName = ""
+                    )
+                )
+            } else if (isWaveNotif) {
+                // Wave post updates are excluded from Notifications screen
+                continue
+            } else if (isFollowNotif) {
+                nonPostItems.add(baseNotif.copy(postImageResName = ""))
+            } else if (postId.isNotBlank() && (isLike || isComment)) {
+                val postObj = allKnownPosts.find { it.id == postId || it.effectiveOriginalId() == postId || it.shareLinkId == postId }
+                val resolvedThumb = resolvePostThumb(postObj, baseNotif.postImageResName)
+                val thumbNotif = baseNotif.copy(
+                    postId = postId,
+                    postImageResName = if (resolvedThumb.isNotBlank()) resolvedThumb else baseNotif.postImageResName
+                )
+                if (isLike) {
+                    postLikesMap.getOrPut(postId) { mutableListOf() }.add(thumbNotif)
+                } else {
+                    postCommentsMap.getOrPut(postId) { mutableListOf() }.add(thumbNotif)
+                }
+            } else if (postId.isNotBlank() && baseNotif.type != ActivityNotificationType.NEW_MESSAGE && baseNotif.type != ActivityNotificationType.STORY_NOTIFICATION && baseNotif.type != ActivityNotificationType.STORY_MENTION) {
+                val postObj = allKnownPosts.find { it.id == postId || it.effectiveOriginalId() == postId || it.shareLinkId == postId }
+                val resolvedThumb = resolvePostThumb(postObj, baseNotif.postImageResName)
+                nonPostItems.add(
+                    baseNotif.copy(
+                        postId = postId,
+                        postImageResName = if (resolvedThumb.isNotBlank()) resolvedThumb else baseNotif.postImageResName
+                    )
+                )
+            } else {
+                nonPostItems.add(baseNotif)
+            }
+        }
+
+        val result = mutableListOf<ActivityNotificationItem>()
+        // Add aggregated post likes groups
+        for ((postId, list) in postLikesMap) {
+            val latest = list.maxByOrNull { it.createdAtEpoch } ?: list.first()
+            val postObj = allKnownPosts.find { it.id == postId || it.effectiveOriginalId() == postId || it.shareLinkId == postId }
+            val thumbnail = resolvePostThumb(postObj, latest.postImageResName)
+
+            val orderedLikers = linkedMapOf<String, Pair<String, String>>() // key -> (avatar, name)
+            list.sortedByDescending { it.createdAtEpoch }.forEach { item ->
+                item.actorAvatars.forEachIndexed { idx, av ->
+                    val trimmed = av.trim()
+                    if (trimmed.isNotBlank()) {
+                        val name = item.actorNames.getOrNull(idx).orEmpty().ifBlank { item.actorName }
+                        orderedLikers.putIfAbsent("av_$trimmed", trimmed to name)
+                    }
+                }
+                val av = resolveActorAvatar(item)
+                val actorKey = item.actorId.ifBlank { item.actorHandle.removePrefix("@").lowercase() }.ifBlank { item.actorName.lowercase() }.ifBlank { av }
+                if (av.isNotBlank()) {
+                    orderedLikers.putIfAbsent(actorKey, av to item.actorName)
+                }
+            }
+            cachedLikerAvatarsByPost[postId].orEmpty().forEach { cachedAv ->
+                val trimmed = cachedAv.trim()
+                if (trimmed.isNotBlank() && orderedLikers.values.none { it.first == trimmed }) {
+                    orderedLikers.putIfAbsent("cache_$trimmed", trimmed to "")
+                }
+            }
+
+            val stackedAvatars = orderedLikers.values.map { it.first }.filter { it.isNotBlank() }.distinct().take(3)
+            val stackedNames = orderedLikers.values.map { it.second }.filter { it.isNotBlank() }.distinct().take(3)
+            val totalLikesCount = maxOf(
+                list.size,
+                list.maxOfOrNull { it.actorsTotalCount } ?: 1,
+                stackedAvatars.size
+            )
+            val titleText = if (totalLikesCount > 1) "$totalLikesCount+ new likes" else "1 new like"
+            result.add(
+                latest.copy(
+                    id = "grouped_likes_$postId",
+                    postId = postId,
+                    titleText = titleText,
+                    previewText = "On your post",
+                    postImageResName = thumbnail,
+                    actorAvatarResName = stackedAvatars.firstOrNull() ?: latest.actorAvatarResName,
+                    actorAvatars = stackedAvatars,
+                    actorNames = stackedNames.ifEmpty { latest.actorNames },
+                    actorsTotalCount = totalLikesCount,
+                    isRead = list.all { it.isRead }
+                )
+            )
+        }
+
+        // Add aggregated post comments groups
+        for ((postId, list) in postCommentsMap) {
+            val latest = list.maxByOrNull { it.createdAtEpoch } ?: list.first()
+            val postObj = allKnownPosts.find { it.id == postId || it.effectiveOriginalId() == postId || it.shareLinkId == postId }
+            val thumbnail = resolvePostThumb(postObj, latest.postImageResName)
+
+            val orderedCommenters = linkedMapOf<String, Pair<String, String>>() // key -> (avatar, name)
+            list.sortedByDescending { it.createdAtEpoch }.forEach { item ->
+                item.actorAvatars.forEachIndexed { idx, av ->
+                    val trimmed = av.trim()
+                    if (trimmed.isNotBlank()) {
+                        val name = item.actorNames.getOrNull(idx).orEmpty().ifBlank { item.actorName }
+                        orderedCommenters.putIfAbsent("av_$trimmed", trimmed to name)
+                    }
+                }
+                val av = resolveActorAvatar(item)
+                val actorKey = item.actorId.ifBlank { item.actorHandle.removePrefix("@").lowercase() }.ifBlank { item.actorName.lowercase() }.ifBlank { av }
+                if (av.isNotBlank()) {
+                    orderedCommenters.putIfAbsent(actorKey, av to item.actorName)
+                }
+            }
+
+            val stackedAvatars = orderedCommenters.values.map { it.first }.filter { it.isNotBlank() }.distinct().take(3)
+            val stackedNames = orderedCommenters.values.map { it.second }.filter { it.isNotBlank() }.distinct().take(3)
+            val totalCommentsCount = maxOf(
+                list.size,
+                list.maxOfOrNull { it.actorsTotalCount } ?: 1,
+                stackedAvatars.size
+            )
+            val titleText = if (totalCommentsCount > 1) "$totalCommentsCount+ new comments" else "1 new comment"
+            result.add(
+                latest.copy(
+                    id = "grouped_comments_$postId",
+                    titleText = titleText,
+                    previewText = "On your post",
+                    postImageResName = thumbnail,
+                    actorAvatarResName = stackedAvatars.firstOrNull() ?: latest.actorAvatarResName,
+                    actorAvatars = stackedAvatars,
+                    actorNames = stackedNames.ifEmpty { latest.actorNames },
+                    actorsTotalCount = totalCommentsCount,
+                    isRead = list.all { it.isRead }
+                )
+            )
+        }
+
+        (nonPostItems + result).sortedByDescending { it.createdAtEpoch }
+    }
+
+    val filteredNotifications = remember(groupedNotifications, requestsTabItems, selectedFilter) {
         when (selectedFilter) {
-            "MENTION" -> visibleForCurrentUser.filter {
+            "REQUESTS" -> requestsTabItems
+            "MENTION" -> groupedNotifications.filter {
                 it.type == ActivityNotificationType.STORY_MENTION ||
+                    it.type == ActivityNotificationType.WAVE_MENTION ||
+                    it.type == ActivityNotificationType.COMMENT_HIGHLIGHT ||
                     it.titleText.contains("mention", true) ||
                     it.previewText.contains("@")
             }
-            "WAVE" -> visibleForCurrentUser.filter {
-                it.type == ActivityNotificationType.WAVE_NOTIFICATION || it.channelId.isNotBlank()
+            "WAVE" -> groupedNotifications.filter {
+                it.type == ActivityNotificationType.WAVE_MENTION
             }
-            "STORY" -> visibleForCurrentUser.filter {
+            "STORY" -> groupedNotifications.filter {
                 it.type == ActivityNotificationType.STORY_NOTIFICATION || it.type == ActivityNotificationType.STORY_MENTION
             }
-            "POST_COMMENT" -> visibleForCurrentUser.filter {
-                it.type == ActivityNotificationType.POST_COMMENT
+            "POST_COMMENT" -> groupedNotifications.filter {
+                it.type == ActivityNotificationType.POST_COMMENT || it.type == ActivityNotificationType.COMMENT_HIGHLIGHT || it.titleText.contains("comment", true)
             }
-            "NEW_POST" -> visibleForCurrentUser.filter {
+            "NEW_POST" -> groupedNotifications.filter {
                 it.type == ActivityNotificationType.NEW_POST
             }
-            else -> visibleForCurrentUser
+            else -> groupedNotifications.filter { it.type != ActivityNotificationType.FOLLOW_REQUEST }
         }
     }
 
@@ -3987,8 +5353,9 @@ fun MegaNotificationsScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
+                    val notifStrings = com.example.data.LocalAppLanguage.current.localizedStrings
                     Text(
-                        text = "Notifications",
+                        text = notifStrings.notificationsTitle,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 20.sp,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -3997,8 +5364,12 @@ fun MegaNotificationsScreen(
                 }
             }
 
+            val notifActionStrings = com.example.data.LocalAppLanguage.current.localizedStrings
             TextButton(
-                onClick = onMarkAllRead,
+                onClick = {
+                    localBroadcasts.forEach { onMarkBroadcastRead?.invoke(it.id) }
+                    onMarkAllRead()
+                },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.testTag("notifications_mark_all_read_button")
             ) {
@@ -4009,26 +5380,29 @@ fun MegaNotificationsScreen(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Mark all read", color = DeepPurplePrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                Text(notifActionStrings.markAllReadLabel, color = DeepPurplePrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
             }
         }
 
         // Subtitle
         Text(
-            text = "Live Activity • Mentions ⚡ • Waves • Stories • Comments",
+            text = "Live Activity • Requests✨️ • Mentions ⚡ • Waves • Stories • Comments",
             fontSize = 11.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 4.dp)
         )
 
-        // Filter Chips: All | Mentions ⚡ | Waves 🌊 | Stories 📸 | Comments 💭 | Posts
-        val filterOptions = remember {
+        // Filter Chips: All | Requests✨️ | Mentions ⚡ | Waves 🌊 | Stories 📸 | Comments 💭 | Posts
+        val notifChipStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+        val filterOptions = remember(notifChipStrings) {
             listOf(
-                "ALL" to "All",
+                "LIVES" to "Lives 🔴",
+                "ALL" to notifChipStrings.allLabel,
+                "REQUESTS" to "${notifChipStrings.requestsLabel}✨️",
                 "MENTION" to "Mentions ⚡",
-                "WAVE" to "Waves 🌊",
+                "WAVE" to "${notifChipStrings.channelsTab} 🌊",
                 "STORY" to "Stories 📸",
-                "POST_COMMENT" to "Comments 💭",
+                "POST_COMMENT" to "${notifChipStrings.commentsLabel} 💭",
                 "NEW_POST" to "Posts"
             )
         }
@@ -4042,10 +5416,38 @@ fun MegaNotificationsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             filterOptions.forEach { (key, label) ->
+                val isReqTab = key == "REQUESTS"
+                val reqCount = requestsTabItems.count {
+                    it.type == ActivityNotificationType.FOLLOW_REQUEST || !it.isRead
+                }
                 FilterChip(
                     selected = selectedFilter == key,
                     onClick = { selectedFilter = key },
-                    label = { Text(label, fontSize = 12.sp) },
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, fontSize = 12.sp)
+                            if (isReqTab && reqCount > 0) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (selectedFilter == key) Color.White.copy(alpha = 0.25f)
+                                            else DeepPurplePrimary
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = reqCount.toString(),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = DeepPurplePrimary,
                         selectedLabelColor = Color.White
@@ -4083,6 +5485,134 @@ fun MegaNotificationsScreen(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (selectedFilter == "LIVES") {
+                if (activeLiveStreams.isEmpty()) {
+                    item(key = "empty_lives_item") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("No live broadcasts right now", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    items(activeLiveStreams.size, key = { index -> "live_stream_${activeLiveStreams[index].id}" }) { index ->
+                        val stream = activeLiveStreams[index]
+                        val isEnded = stream.status.equals("ended", true) || stream.ended_at != null
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onJoinLiveStream?.invoke(stream)
+                                }
+                                .testTag("live_notification_item_${stream.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .border(2.dp, Color.Red, CircleShape)
+                                        .padding(2.dp)
+                                        .clip(CircleShape)
+                                ) {
+                                    MegaAvatar(
+                                        avatarResName = stream.host_avatar_url.orEmpty(),
+                                        name = stream.host_name.orEmpty().ifBlank { "User" },
+                                        size = 44.dp,
+                                        isOnline = !isEnded,
+                                        useLogoFallback = true
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isEnded) "${stream.host_name.orEmpty()} Live ended" else "${stream.host_name.orEmpty().ifBlank { "User" }} is Live!",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    Text(
+                                        text = if (isEnded) "Ended" else "Tap to watch • ${stream.title.ifBlank { "Live broadcast" }}",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (selectedFilter == "ALL" && followRequests.isNotEmpty()) {
+                item(key = "follow_requests_summary_banner") {
+                    Surface(
+                        color = SoftPurpleTint.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { selectedFilter = "REQUESTS" }
+                            .testTag("notifications_follow_requests_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(DeepPurplePrimary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PersonAdd,
+                                    contentDescription = "Follow requests",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Follow Requests (${followRequests.size})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = followRequests.firstOrNull()?.let {
+                                        "${it.actorName} and ${followRequests.size - 1} others"
+                                            .takeIf { followRequests.size > 1 }
+                                            ?: "${it.actorName} requested to follow you"
+                                    } ?: "Approve or ignore requests",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "View requests",
+                                tint = DeepPurplePrimary
+                            )
+                        }
+                    }
+                }
+            }
+
             if (filteredNotifications.isEmpty()) {
                 item(key = "empty_notifications_item") {
                     Box(
@@ -4109,7 +5639,7 @@ fun MegaNotificationsScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.NotificationsNone,
+                                    imageVector = if (selectedFilter == "REQUESTS") Icons.Filled.PersonAdd else Icons.Filled.NotificationsNone,
                                     contentDescription = null,
                                     tint = DeepPurplePrimary.copy(alpha = alphaAnim),
                                     modifier = Modifier.size(36.dp)
@@ -4117,7 +5647,11 @@ fun MegaNotificationsScreen(
                             }
                             Spacer(modifier = Modifier.height(16.dp))
                             Text(
-                                text = "Empty state,your pop ups for posts and comments will appear here",
+                                text = when (selectedFilter) {
+                                    "REQUESTS" -> "No new followers or follow requests yet"
+                                    "WAVE" -> "No Wave mentions yet"
+                                    else -> "Empty state,your pop ups for posts and comments will appear here"
+                                },
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = DeepPurplePrimary.copy(alpha = alphaAnim),
@@ -4133,6 +5667,202 @@ fun MegaNotificationsScreen(
                     items = filteredNotifications,
                     key = { it.id }
                 ) { notif ->
+                val openNotifTarget: () -> Unit = openNotif@{
+                            val isBroadcastMaint = notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE ||
+                                notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE_DONE
+                            val isBroadcastAnnounce = notif.type == ActivityNotificationType.BROADCAST_ANNOUNCEMENT
+                            if (isBroadcastMaint || isBroadcastAnnounce) {
+                                val rawBroadcastKey = notif.id.removePrefix("broadcast_")
+                                onMarkBroadcastRead?.invoke(rawBroadcastKey)
+                                if (isBroadcastMaint) {
+                                    onOpenMaintenanceDetails?.invoke()
+                                } else {
+                                    onOpenAnnouncementApp?.invoke() ?: onBack()
+                                }
+                                return@openNotif
+                            }
+
+                            // 1. Mark as read
+                            onMarkNotificationRead(notif.id)
+
+                            // 1a. Live notification: validate active stream and open Live or toast "Live is no longer ongoing"
+                            val link = notif.commentId.ifBlank { notif.postId }.trim()
+                            val isLiveNotifClick = notif.type == ActivityNotificationType.LIVE_NOTIFICATION ||
+                                link.startsWith("/live", ignoreCase = true) ||
+                                link.startsWith("live/", ignoreCase = true) ||
+                                notif.titleText.contains("went live", ignoreCase = true) ||
+                                notif.titleText.contains("is live", ignoreCase = true)
+                            if (isLiveNotifClick) {
+                                if (onOpenLiveNotification != null) {
+                                    onOpenLiveNotification(notif)
+                                } else {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Live is no longer ongoing",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                return@openNotif
+                            }
+
+                            // 1aa. Verified notification: open own profile
+                            if (notif.type == ActivityNotificationType.VERIFIED ||
+                                link.equals("/profile", ignoreCase = true)
+                            ) {
+                                val selfPeep = PeepEntity(
+                                    id = "self_user",
+                                    name = userProfile.name.ifBlank { notif.actorName.ifBlank { "Me" } },
+                                    handle = userProfile.handle,
+                                    city = userProfile.city,
+                                    roleBio = userProfile.bio,
+                                    avatarResName = userProfile.avatarResName,
+                                    isVerified = userProfile.isVerified
+                                )
+                                onOpenAuthorProfile(selfPeep)
+                                return@openNotif
+                            }
+
+                            // 1b. Follow / Follow request notification: open actor's profile
+                            if (notif.type == ActivityNotificationType.NEW_FOLLOWER ||
+                                notif.type == ActivityNotificationType.FOLLOW_REQUEST
+                            ) {
+                                val targetActorId = notif.actorId.ifBlank { notif.postId }
+                                val cleanHandle = notif.actorHandle.removePrefix("@").trim()
+                                val matchedPeep = peeps.firstOrNull {
+                                    (targetActorId.isNotBlank() && it.id == targetActorId) ||
+                                        (cleanHandle.isNotBlank() && it.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true))
+                                } ?: PeepEntity(
+                                    id = targetActorId.ifBlank { cleanHandle },
+                                    name = notif.actorName.ifBlank { cleanHandle.ifBlank { "User" } },
+                                    handle = if (cleanHandle.isNotBlank()) "@$cleanHandle" else "@user",
+                                    city = "",
+                                    roleBio = "",
+                                    avatarResName = notif.actorAvatarResName
+                                )
+                                onOpenAuthorProfile(matchedPeep)
+                                return@openNotif
+                            }
+
+                            // 2. Comment Notification: Always open full-screen post with comments internally
+                            // so navigating back returns to Notifications screen and NEVER to Updates screen
+                            val isCommentNotif = notif.type == ActivityNotificationType.POST_COMMENT ||
+                                notif.type == ActivityNotificationType.COMMENT_HIGHLIGHT ||
+                                notif.titleText.contains("comment", ignoreCase = true) ||
+                                notif.previewText.contains("commented", ignoreCase = true)
+
+                            if (isCommentNotif) {
+                                val targetPostId = notif.postId.removePrefix("/p/").removePrefix("/s/").substringBefore("/").substringBefore("?").trim().ifBlank {
+                                    if (notif.commentId.startsWith("/p/")) {
+                                        notif.commentId.removePrefix("/p/").substringBefore("/").substringBefore("?").trim()
+                                    } else ""
+                                }
+                                if (targetPostId.isNotBlank()) {
+                                    if (!notif.commentId.startsWith("/")) {
+                                        selectedCommentIdForDetail = notif.commentId.ifBlank { null }
+                                    }
+                                    selectedPostIdForDetail = targetPostId
+                                    return@openNotif
+                                }
+                            }
+
+                            // 2b. Wave Notification / Wave Mention: open exact waveId + highlight postId if present
+                            if (notif.type == ActivityNotificationType.WAVE_MENTION ||
+                                notif.type == ActivityNotificationType.WAVE_NOTIFICATION ||
+                                link.startsWith("/wave/", ignoreCase = true) ||
+                                link.startsWith("wave/", ignoreCase = true) ||
+                                link.startsWith("/join/", ignoreCase = true)
+                            ) {
+                                val targetWaveId = notif.channelId.ifBlank {
+                                    link.removePrefix("/wave/")
+                                        .removePrefix("wave/")
+                                        .removePrefix("/join/")
+                                        .substringBefore("/")
+                                        .substringBefore("?")
+                                        .substringBefore("#")
+                                        .trim()
+                                        .ifBlank { notif.postId.trim() }
+                                }
+                                val targetPostFromLink = link.substringAfter("#post=", "")
+                                    .ifBlank { notif.postId.takeIf { it.isNotBlank() && it != targetWaveId }.orEmpty() }
+                                    .trim()
+                                if (targetWaveId.isNotBlank()) {
+                                    val targetRouteArg = if (targetPostFromLink.isNotBlank()) {
+                                        "$targetWaveId#post=$targetPostFromLink"
+                                    } else {
+                                        targetWaveId
+                                    }
+                                    onOpenWave?.invoke(targetRouteArg)
+                                    return@openNotif
+                                }
+                            }
+
+                            // 3. Navigate other links using link_url
+                            when {
+                                link.startsWith("/p/") -> {
+                                    val postId = link.removePrefix("/p/").substringBefore("/").substringBefore("?").trim()
+                                    if (postId.isNotBlank()) {
+                                        if (onOpenPost != null) {
+                                            onOpenPost(postId)
+                                        } else {
+                                            selectedPostIdForDetail = postId
+                                        }
+                                    } else if (notif.postId.isNotBlank()) {
+                                        val altPostId = notif.postId.removePrefix("/p/").substringBefore("/").substringBefore("?").trim()
+                                        if (onOpenPost != null) {
+                                            onOpenPost(altPostId)
+                                        } else {
+                                            selectedPostIdForDetail = altPostId
+                                        }
+                                    }
+                                }
+                                link.startsWith("/s/") || link.startsWith("/share/") -> {
+                                    val postId = link.removePrefix("/s/").removePrefix("/share/").substringBefore("/").substringBefore("?").trim()
+                                    if (postId.isNotBlank()) {
+                                        if (onOpenPost != null) {
+                                            onOpenPost(postId)
+                                        } else {
+                                            selectedPostIdForDetail = postId
+                                        }
+                                    }
+                                }
+                                link.startsWith("/@") -> {
+                                    val username = link.removePrefix("/@").substringBefore("/").trim()
+                                    if (username.isNotBlank()) {
+                                        val peep = peeps.firstOrNull { it.handle.removePrefix("@").equals(username, ignoreCase = true) }
+                                        if (peep != null) {
+                                            onOpenAuthorProfile(peep)
+                                        } else {
+                                            onOpenAuthorProfile(PeepEntity(id = username, name = username, handle = "@$username", city = "", roleBio = ""))
+                                        }
+                                    }
+                                }
+                                link.startsWith("/messages") -> {
+                                    val targetChat = notif.targetChatId.ifBlank { notif.postId }
+                                    onOpenChat?.invoke(targetChat)
+                                }
+                                link.isBlank() -> {
+                                    // OLD notifications where link_url = NULL/blank
+                                    val cleanPostId = notif.postId.removePrefix("/p/").removePrefix("/s/").substringBefore("/").substringBefore("?").trim()
+                                    if (cleanPostId.isNotBlank()) {
+                                        if (onOpenPost != null) {
+                                            onOpenPost(cleanPostId)
+                                        } else {
+                                            selectedPostIdForDetail = cleanPostId
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    val cleanPostId = notif.postId.removePrefix("/p/").removePrefix("/s/").removePrefix("/share/").substringBefore("/").substringBefore("?").trim()
+                                    if (cleanPostId.isNotBlank()) {
+                                        if (onOpenPost != null) {
+                                            onOpenPost(cleanPostId)
+                                        } else {
+                                            selectedPostIdForDetail = cleanPostId
+                                        }
+                                    }
+                                }
+                            }
+                        }
                 val bgTint = if (!notif.isRead) SoftPurpleTint.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                 Surface(
                     color = bgTint,
@@ -4140,19 +5870,7 @@ fun MegaNotificationsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            onMarkNotificationRead(notif.id)
-                            if (notif.type == ActivityNotificationType.NEW_MESSAGE || notif.targetChatId.isNotBlank()) {
-                                val targetChat = notif.targetChatId.ifBlank { notif.postId }
-                                onOpenChat?.invoke(targetChat)
-                            } else if (notif.type == ActivityNotificationType.STORY_NOTIFICATION || notif.type == ActivityNotificationType.STORY_MENTION) {
-                                onOpenStoryById(notif.postId)
-                            } else if (notif.type == ActivityNotificationType.WAVE_NOTIFICATION || notif.channelId.isNotBlank()) {
-                                onOpenWave?.invoke(notif.channelId.ifBlank { notif.postId })
-                            } else {
-                                selectedPostIdForDetail = notif.postId
-                            }
-                        }
+                        .clickable { openNotifTarget() }
                         .testTag("notification_item_${notif.id}")
                 ) {
                     Row(
@@ -4161,112 +5879,936 @@ fun MegaNotificationsScreen(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
-                            MegaAvatar(
-                                avatarResName = notif.actorAvatarResName,
-                                name = notif.actorName,
-                                size = 46.dp,
-                                isOnline = true
-                            )
-                            val badgeColor = when (notif.type) {
-                                ActivityNotificationType.STORY_MENTION -> Color(0xFFF59E0B)
-                                ActivityNotificationType.NEW_MESSAGE -> Color(0xFF2563EB)
-                                ActivityNotificationType.WAVE_NOTIFICATION -> Color(0xFF7C3AED)
-                                ActivityNotificationType.STORY_NOTIFICATION -> Color(0xFFEC4899)
-                                ActivityNotificationType.POST_COMMENT -> DeepPurplePrimary
-                                else -> DeepPurplePrimary
+                        val cleanPostId = notif.postId.removePrefix("/p/").removePrefix("/s/").substringBefore("/").substringBefore("?").trim()
+                            .ifBlank { notif.id.removePrefix("grouped_likes_").removePrefix("grouped_comments_") }
+                        val isLikeRow = notif.type.name.contains("LIKE", ignoreCase = true) ||
+                            notif.titleText.contains("like", ignoreCase = true) ||
+                            notif.previewText.contains("liked", ignoreCase = true)
+                        val isCommentRow = notif.type == ActivityNotificationType.POST_COMMENT ||
+                            notif.titleText.contains("comment", ignoreCase = true) ||
+                            notif.previewText.contains("comment", ignoreCase = true)
+                        val stackedAvatars = notif.actorAvatars.filter { it.isNotBlank() }.distinct().take(3)
+                        val isStackedRow = (isLikeRow || isCommentRow) && stackedAvatars.size > 1
+                        val isBroadcastRow = notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE ||
+                            notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE_DONE ||
+                            notif.type == ActivityNotificationType.BROADCAST_ANNOUNCEMENT
+                        val isWaveMentionRow = notif.type == ActivityNotificationType.WAVE_MENTION
+                        val matchedNotifWave = if (isWaveMentionRow) {
+                            val cleanLink = notif.commentId.trim()
+                            val resolvedWaveId = notif.channelId.trim().ifBlank {
+                                when {
+                                    cleanLink.startsWith("/wave/", true) -> cleanLink.removePrefix("/wave/")
+                                    cleanLink.startsWith("wave/", true) -> cleanLink.removePrefix("wave/")
+                                    cleanLink.startsWith("/join/", true) -> cleanLink.removePrefix("/join/")
+                                    else -> ""
+                                }.substringBefore("/").substringBefore("?").substringBefore("#").trim()
+                            }.ifBlank { notif.postId.trim() }
+                            val targetWaveName = notif.waveName.trim().ifBlank { notif.actorName.trim() }
+                            channels.firstOrNull { ch ->
+                                (resolvedWaveId.isNotBlank() && (ch.id.equals(resolvedWaveId, ignoreCase = true) || ch.shareLinkId.equals(resolvedWaveId, ignoreCase = true))) ||
+                                    (targetWaveName.isNotBlank() && ch.name.equals(targetWaveName, ignoreCase = true))
+                            }
+                        } else null
+                        if (isBroadcastRow) {
+                            val emojiIcon = when (notif.type) {
+                                ActivityNotificationType.BROADCAST_MAINTENANCE -> "🛠️"
+                                ActivityNotificationType.BROADCAST_MAINTENANCE_DONE -> "✅"
+                                else -> "📢"
                             }
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(20.dp)
+                                    .size(46.dp)
                                     .clip(CircleShape)
-                                    .background(badgeColor),
+                                    .background(Color(0xFF4A0E8A).copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (notif.type == ActivityNotificationType.STORY_MENTION) {
+                                Text(text = emojiIcon, fontSize = 22.sp)
+                            }
+                        } else if (isStackedRow) {
+                            Box(
+                                modifier = Modifier
+                                    .width((28 + (stackedAvatars.size - 1) * 13 + 14).dp)
+                                    .height(46.dp)
+                                    .clickable {
+                                        activePeepsSheetPostId = cleanPostId
+                                        activePeepsSheetIsLike = isLikeRow
+                                        showPeepsSheet = true
+                                    }
+                                    .testTag("notification_stacked_avatars_${notif.id}"),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                stackedAvatars.forEachIndexed { idx, avatarSrc ->
+                                    val circleSize = 28.dp
+                                    val offsetX = (idx * 13).dp
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = offsetX)
+                                            .size(circleSize)
+                                            .clip(CircleShape)
+                                            .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                            .clickable {
+                                                activePeepsSheetPostId = cleanPostId
+                                                activePeepsSheetIsLike = isLikeRow
+                                                showPeepsSheet = true
+                                            }
+                                            .testTag("notification_stacked_avatar_${notif.id}_$idx")
+                                    ) {
+                                        MegaAvatar(
+                                            avatarResName = avatarSrc,
+                                            name = notif.actorNames.getOrNull(idx).orEmpty().ifBlank { notif.actorName },
+                                            size = circleSize,
+                                            isOnline = false,
+                                            useLogoFallback = true
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isLikeRow) Color(0xFFEF4444) else DeepPurplePrimary),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Icon(
-                                        painter = painterResource(id = R.drawable.ic_notification_bolt),
+                                        imageVector = if (isLikeRow) Icons.Filled.Favorite else Icons.Filled.ChatBubble,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(11.dp)
+                                        modifier = Modifier.size(10.dp)
                                     )
+                                }
+                            }
+                        } else {
+                            Box(
+                                modifier = if (cleanPostId.isNotBlank() && (isLikeRow || isCommentRow)) {
+                                    Modifier.clickable {
+                                        activePeepsSheetPostId = cleanPostId
+                                        activePeepsSheetIsLike = isLikeRow
+                                        showPeepsSheet = true
+                                    }
+                                } else Modifier
+                            ) {
+                                val matchedActorPeep = peeps.firstOrNull { p ->
+                                    (notif.actorId.isNotBlank() && p.id == notif.actorId) ||
+                                        (notif.actorHandle.isNotBlank() && p.handle.removePrefix("@").equals(notif.actorHandle.removePrefix("@"), ignoreCase = true))
+                                }
+                                val waveMentionAvatar = if (isWaveMentionRow) {
+                                    matchedActorPeep?.avatarResName?.trim()?.takeIf {
+                                        it.isNotBlank() && !it.equals("null", true) && !it.equals("none", true) && !it.equals("MC", true)
+                                    } ?: notif.actorAvatarResName.trim().takeIf {
+                                        it.isNotBlank() && !it.equals("null", true) && !it.equals("none", true) && !it.equals("MC", true)
+                                    }.orEmpty()
                                 } else {
-                                    Icon(
-                                        imageVector = when (notif.type) {
-                                            ActivityNotificationType.NEW_MESSAGE -> Icons.Filled.ChatBubbleOutline
-                                            ActivityNotificationType.WAVE_NOTIFICATION -> Icons.Filled.AutoAwesome
-                                            ActivityNotificationType.STORY_NOTIFICATION -> Icons.Filled.AddPhotoAlternate
-                                            ActivityNotificationType.POST_COMMENT -> Icons.Filled.ChatBubbleOutline
-                                            else -> Icons.Filled.AutoAwesome
-                                        },
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(11.dp)
-                                    )
+                                    stackedAvatars.firstOrNull() ?: notif.actorAvatarResName
+                                }
+                                val avatarDisplayName = if (isWaveMentionRow) {
+                                    notif.actorName.ifBlank { notif.actorHandle.removePrefix("@").ifBlank { "User" } }
+                                } else {
+                                    notif.actorName
+                                }
+                                MegaAvatar(
+                                    avatarResName = waveMentionAvatar,
+                                    name = avatarDisplayName,
+                                    size = 46.dp,
+                                    isOnline = if (isWaveMentionRow) false else (matchedActorPeep?.isOnline == true),
+                                    useLogoFallback = if (isWaveMentionRow) false else true
+                                )
+                                val badgeColor = when {
+                                    isLikeRow -> Color(0xFFEF4444)
+                                    notif.type == ActivityNotificationType.VERIFIED -> Color(0xFF4A0E8A)
+                                    notif.type == ActivityNotificationType.LIVE_NOTIFICATION -> Color(0xFFEF4444)
+                                    notif.type == ActivityNotificationType.STORY_MENTION -> Color(0xFFF59E0B)
+                                    notif.type == ActivityNotificationType.NEW_MESSAGE -> Color(0xFF2563EB)
+                                    notif.type == ActivityNotificationType.WAVE_NOTIFICATION ||
+                                        notif.type == ActivityNotificationType.WAVE_MENTION -> Color(0xFF7C3AED)
+                                    notif.type == ActivityNotificationType.STORY_NOTIFICATION -> Color(0xFFEC4899)
+                                    notif.type == ActivityNotificationType.POST_COMMENT -> DeepPurplePrimary
+                                    notif.type == ActivityNotificationType.COMMENT_HIGHLIGHT -> Color(0xFFF59E0B)
+                                    notif.type == ActivityNotificationType.NEW_FOLLOWER -> Color(0xFF7C3AED)
+                                    notif.type == ActivityNotificationType.FOLLOW_REQUEST -> DeepPurplePrimary
+                                    else -> DeepPurplePrimary
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(badgeColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (notif.type == ActivityNotificationType.STORY_MENTION) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_notification_bolt),
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = when {
+                                                isLikeRow -> Icons.Filled.Favorite
+                                                notif.type == ActivityNotificationType.VERIFIED -> Icons.Filled.Verified
+                                                notif.type == ActivityNotificationType.LIVE_NOTIFICATION -> Icons.Filled.Videocam
+                                                notif.type == ActivityNotificationType.NEW_MESSAGE -> Icons.Filled.ChatBubbleOutline
+                                                notif.type == ActivityNotificationType.WAVE_NOTIFICATION ||
+                                                    notif.type == ActivityNotificationType.WAVE_MENTION -> Icons.Filled.AutoAwesome
+                                                notif.type == ActivityNotificationType.STORY_NOTIFICATION -> Icons.Filled.AddPhotoAlternate
+                                                notif.type == ActivityNotificationType.POST_COMMENT -> Icons.Filled.ChatBubbleOutline
+                                                notif.type == ActivityNotificationType.NEW_FOLLOWER ||
+                                                    notif.type == ActivityNotificationType.FOLLOW_REQUEST -> Icons.Filled.PersonAdd
+                                                else -> Icons.Filled.AutoAwesome
+                                            },
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
 
                         Spacer(modifier = Modifier.width(12.dp))
 
+                        val isMentionLike = notif.type == ActivityNotificationType.STORY_MENTION ||
+                            notif.type == ActivityNotificationType.COMMENT_HIGHLIGHT ||
+                            notif.titleText.contains("mention", true) ||
+                            notif.titleText.contains("highlight", true) ||
+                            notif.previewText.contains("mention", true) ||
+                            notif.previewText.contains("highlighted a comment", true)
+                        val displayTitle = if (notif.type == ActivityNotificationType.WAVE_MENTION) {
+                            notif.titleText.ifBlank { notif.waveName.ifBlank { notif.actorName.ifBlank { "Wave" } } }
+                        } else if (isMentionLike) {
+                            notif.titleText.replace("✨️", "").replace("✨", "").trim()
+                        } else {
+                            notif.titleText
+                        }
+                        val displayPreview = if (notif.type == ActivityNotificationType.WAVE_MENTION) {
+                            notif.previewText
+                        } else if (isMentionLike) {
+                            notif.previewText.replace("✨️", "").replace("✨", "").trim()
+                        } else {
+                            notif.previewText
+                        }
+
                         Column(modifier = Modifier.weight(1f)) {
-                            val showVerified = notif.isVerified && notif.type != ActivityNotificationType.STORY_MENTION && !notif.titleText.contains("mention", true) && !notif.previewText.contains("mention", true)
+                            val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
+                            val isNotifActorOwner = com.example.ui.components.isOwnerIdentity(
+                                name = notif.actorName,
+                                handle = notif.actorHandle,
+                                userId = notif.actorId,
+                                directory = badgeDir
+                            )
+                            val isWaveRow = notif.type == ActivityNotificationType.WAVE_MENTION
+                            val effectiveRowIsOwner = if (isWaveRow) false else isNotifActorOwner
+                            val showVerified = if (isWaveRow) {
+                                (matchedNotifWave?.isVerified == true) || notif.isVerified || isNotifActorOwner
+                            } else {
+                                (notif.isVerified || isNotifActorOwner) &&
+                                    notif.type != ActivityNotificationType.STORY_MENTION &&
+                                    !notif.titleText.contains("mention", true) &&
+                                    !notif.previewText.contains("mention", true)
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = notif.titleText,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                if (showVerified) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.Filled.Verified,
-                                        contentDescription = "Verified",
-                                        tint = DeepPurpleVerified,
-                                        modifier = Modifier.size(14.dp)
+                                if (isWaveRow) {
+                                    val mentionerName = notif.actorName.ifBlank { notif.actorHandle.removePrefix("@").ifBlank { "Someone" } }
+                                    val annotatedMentionTitle = buildAnnotatedString {
+                                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)) {
+                                            append(mentionerName)
+                                        }
+                                        withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = MaterialTheme.colorScheme.onBackground)) {
+                                            append(" mentioned you in a Wave")
+                                        }
+                                    }
+                                    Text(
+                                        text = annotatedMentionTitle,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                } else {
+                                    Text(
+                                        text = displayTitle,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (showVerified || effectiveRowIsOwner) {
+                                        com.example.ui.components.MegaChatVerifiedAndOwnerBadges(
+                                            isVerified = showVerified,
+                                            isOwner = effectiveRowIsOwner,
+                                            badgeSize = 15.dp,
+                                            leadingSpacing = 6.dp
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = notif.previewText,
-                                fontSize = 12.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (notif.type == ActivityNotificationType.WAVE_MENTION) {
+                                val mentionBodyColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                com.example.ui.components.LinkifiedText(
+                                    text = displayPreview,
+                                    color = mentionBodyColor,
+                                    mentionColor = DeepPurplePrimary,
+                                    mentionFontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Text(
+                                    text = displayPreview,
+                                    fontSize = 12.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Spacer(modifier = Modifier.height(3.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "${notif.actorHandle} • ${notif.timeAgo}",
+                                    text = if (notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE ||
+                                        notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE_DONE ||
+                                        notif.type == ActivityNotificationType.BROADCAST_ANNOUNCEMENT
+                                    ) {
+                                        "MegaChat Go • ${notif.timeAgo}"
+                                    } else if (notif.type == ActivityNotificationType.WAVE_MENTION ||
+                                        (notif.type == ActivityNotificationType.VERIFIED && (notif.actorHandle.isBlank() || notif.actorHandle == "@user"))
+                                    ) {
+                                        notif.timeAgo
+                                    } else {
+                                        "${notif.actorHandle} • ${notif.timeAgo}"
+                                    },
                                     fontSize = 11.sp,
                                     color = DeepPurplePrimary,
                                     fontWeight = FontWeight.Medium
                                 )
-                                if (showVerified) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.Filled.Verified,
-                                        contentDescription = "Verified",
-                                        tint = DeepPurpleVerified,
-                                        modifier = Modifier.size(11.5.dp)
+                                if (!isWaveRow && (showVerified || effectiveRowIsOwner)) {
+                                    com.example.ui.components.MegaChatVerifiedAndOwnerBadges(
+                                        isVerified = showVerified,
+                                        isOwner = effectiveRowIsOwner,
+                                        badgeSize = 12.dp,
+                                        leadingSpacing = 6.dp
                                     )
                                 }
                             }
                         }
 
-                        val thumbRes = resolveDrawableId(notif.postImageResName)
-                        if (thumbRes != null) {
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Image(
-                                painter = painterResource(id = thumbRes),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                        if (notif.type == ActivityNotificationType.FOLLOW_REQUEST) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = DeepPurplePrimary,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { onAcceptFollowRequest?.invoke(notif) }
+                                        .testTag("follow_request_accept_${notif.id}")
+                                ) {
+                                    Text(
+                                        text = "Accept",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { onDeclineFollowRequest?.invoke(notif) }
+                                        .testTag("follow_request_decline_${notif.id}")
+                                ) {
+                                    Text(
+                                        text = "Decline",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        } else if (notif.type == ActivityNotificationType.NEW_FOLLOWER && onFollowBack != null) {
+                            val targetActorId = notif.actorId.ifBlank { notif.postId }
+                            val cleanHandle = notif.actorHandle.removePrefix("@").trim()
+                            val isAlreadyFollowing = (targetActorId.isNotBlank() && followsPairs.any { (followerId, followingId) ->
+                                followerId in myResolvedIds && followingId == targetActorId
+                            }) ||
+                                peeps.any {
+                                    ((targetActorId.isNotBlank() && it.id == targetActorId) ||
+                                        (cleanHandle.isNotBlank() && it.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true))) &&
+                                        it.isAdded
+                                }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                color = if (isAlreadyFollowing) DeepPurplePrimary.copy(alpha = 0.14f) else DeepPurplePrimary,
+                                shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(enabled = !isAlreadyFollowing) {
+                                        onMarkNotificationRead(notif.id)
+                                        onFollowBack(notif)
+                                    }
+                                    .testTag("notification_follow_back_${notif.id}")
+                            ) {
+                                Text(
+                                    text = if (isAlreadyFollowing) "Following" else "Follow back",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAlreadyFollowing) DeepPurplePrimary else Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        } else if (notif.type == ActivityNotificationType.NEW_MESSAGE) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            MegaAvatar(
+                                avatarResName = notif.actorAvatarResName,
+                                name = notif.actorName,
+                                size = 46.dp,
+                                isOnline = false,
+                                useLogoFallback = true,
+                                modifier = Modifier.testTag("notification_message_right_avatar_${notif.id}")
+                            )
+                        } else if (notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE ||
+                            notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE_DONE ||
+                            notif.type == ActivityNotificationType.BROADCAST_ANNOUNCEMENT
+                        ) {
+                            if (!notif.isRead) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF4A0E8A))
+                                        .testTag("broadcast_unread_dot_${notif.id}")
+                                )
+                            }
+                        } else if (isWaveMentionRow) {
+                            val rawWaveThumb = notif.postImageResName.trim().takeIf { it.isNotBlank() }
+                                ?: matchedNotifWave?.imageResName?.trim()?.takeIf { it.isNotBlank() && !it.equals("MC", true) }
+                                ?: notif.waveAvatar.trim().takeIf { it.isNotBlank() && !it.equals("MC", true) }
+                                ?: ""
+                            if (rawWaveThumb.isNotBlank()) {
+                                val effectiveWaveThumb = if (rawWaveThumb.endsWith(".mp4", ignoreCase = true) || rawWaveThumb.contains("megachat_videos", ignoreCase = true)) {
+                                    rawWaveThumb.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+                                } else rawWaveThumb
+                                val waveThumbRes = resolveDrawableId(effectiveWaveThumb)
+                                if (waveThumbRes != null) {
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Image(
+                                        painter = painterResource(id = waveThumbRes),
+                                        contentDescription = "Wave thumbnail",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { openNotifTarget() }
+                                            .testTag("notification_wave_thumbnail_${notif.id}")
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    AsyncImage(
+                                        model = effectiveWaveThumb,
+                                        contentDescription = "Wave thumbnail",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable { openNotifTarget() }
+                                            .testTag("notification_wave_thumbnail_${notif.id}")
+                                    )
+                                }
+                            }
+                        } else if (notif.type != ActivityNotificationType.WAVE_NOTIFICATION &&
+                            notif.type != ActivityNotificationType.WAVE_MENTION &&
+                            notif.type != ActivityNotificationType.LIVE_NOTIFICATION &&
+                            notif.type != ActivityNotificationType.NEW_FOLLOWER &&
+                            notif.type != ActivityNotificationType.FOLLOW_REQUEST &&
+                            notif.type != ActivityNotificationType.VERIFIED
+                        ) {
+                            val rawThumb = notif.postImageResName.trim()
+                            val thumbRes = resolveDrawableId(rawThumb)
+                            if (thumbRes != null) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Image(
+                                    painter = painterResource(id = thumbRes),
+                                    contentDescription = "Post thumbnail",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { openNotifTarget() }
+                                        .testTag("notification_post_thumbnail_${notif.id}")
+                                )
+                            } else if (rawThumb.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                val effectiveThumbUrl = if (rawThumb.endsWith(".mp4", ignoreCase = true) || rawThumb.contains("megachat_videos", ignoreCase = true)) {
+                                    rawThumb.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+                                } else rawThumb
+                                AsyncImage(
+                                    model = effectiveThumbUrl,
+                                    contentDescription = "Post thumbnail",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { openNotifTarget() }
+                                        .testTag("notification_post_thumbnail_${notif.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPeepsSheet && activePeepsSheetPostId.isNotBlank()) {
+            PostActivityPeepsSheet(
+                postId = activePeepsSheetPostId,
+                isLike = activePeepsSheetIsLike,
+                notifications = notifications,
+                postComments = postComments,
+                peeps = peeps,
+                onDismiss = { showPeepsSheet = false },
+                onOpenAuthorProfile = { peep ->
+                    showPeepsSheet = false
+                    onOpenAuthorProfile(peep)
+                }
+            )
+        }
+    }
+}
+
+data class PostActivityPeepItem(
+    val id: String,
+    val fullName: String,
+    val handle: String,
+    val avatarResName: String,
+    val isVerified: Boolean,
+    val timestampMillis: Long,
+    val formattedTime: String = "",
+    val peepEntity: PeepEntity
+)
+
+fun formatPostActivityPeepTimestamp(
+    timestampMillis: Long,
+    fallbackString: String = "",
+    nowMs: Long = System.currentTimeMillis()
+): String {
+    val cleanFallback = fallbackString.trim()
+    if (cleanFallback.equals("Just now", ignoreCase = true) ||
+        cleanFallback.startsWith("Today ", ignoreCase = true) ||
+        cleanFallback.startsWith("Yesterday ", ignoreCase = true) ||
+        Regex("""^\d{1,2}\s+[A-Za-z]+\s+\d{4}$""").matches(cleanFallback)
+    ) {
+        return cleanFallback
+    }
+
+    if (timestampMillis <= 0L) return "Just now"
+
+    val diffMs = (nowMs - timestampMillis).coerceAtLeast(0L)
+    if (diffMs < 60_000L) {
+        return "Just now"
+    }
+
+    val zone = java.time.ZoneId.systemDefault()
+    val nowZoned = java.time.Instant.ofEpochMilli(nowMs).atZone(zone)
+    val itemZoned = java.time.Instant.ofEpochMilli(timestampMillis).atZone(zone)
+    val nowDate = nowZoned.toLocalDate()
+    val itemDate = itemZoned.toLocalDate()
+
+    return when {
+        nowDate.isEqual(itemDate) -> {
+            val timePart = itemZoned.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.US))
+            "Today $timePart"
+        }
+        nowDate.minusDays(1).isEqual(itemDate) -> {
+            val timePart = itemZoned.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.US))
+            "Yesterday $timePart"
+        }
+        else -> {
+            itemZoned.format(java.time.format.DateTimeFormatter.ofPattern("d MMMM yyyy", java.util.Locale.US))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PostActivityPeepsSheet(
+    postId: String,
+    isLike: Boolean,
+    notifications: List<ActivityNotificationItem>,
+    postComments: Map<String, List<PostCommentItem>>,
+    peeps: List<PeepEntity>,
+    onDismiss: () -> Unit,
+    onOpenAuthorProfile: (PeepEntity) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var remotePeepItems by remember { mutableStateOf<List<PostActivityPeepItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(false) }
+
+    val cleanTargetPostId = remember(postId) {
+        postId.removePrefix("/p/").removePrefix("/s/").substringBefore("/").substringBefore("?").trim()
+    }
+
+    // Build initial list from notifications and postComments
+    val localPeepItems = remember(cleanTargetPostId, isLike, notifications, postComments, peeps) {
+        val result = mutableListOf<PostActivityPeepItem>()
+        val seenKeys = mutableSetOf<String>()
+
+        fun addCandidate(
+            rawId: String,
+            rawName: String,
+            rawHandle: String,
+            rawAvatar: String,
+            rawVerified: Boolean,
+            timestampEpoch: Long,
+            timeAgoText: String
+        ) {
+            val cleanHandle = rawHandle.removePrefix("@").trim()
+            val matched = peeps.firstOrNull { p ->
+                (rawId.isNotBlank() && p.id.equals(rawId, ignoreCase = true)) ||
+                (cleanHandle.isNotBlank() && p.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true)) ||
+                (rawName.isNotBlank() && p.name.equals(rawName, ignoreCase = true))
+            }
+
+            val finalId = matched?.id ?: rawId.ifBlank { cleanHandle.ifBlank { java.util.UUID.randomUUID().toString() } }
+            val key = finalId.lowercase()
+            if (seenKeys.contains(key)) return
+            seenKeys.add(key)
+
+            val fullName = matched?.name?.takeIf { it.isNotBlank() } ?: rawName.takeIf { it.isNotBlank() } ?: cleanHandle.ifBlank { "User" }
+            val finalAvatar = matched?.avatarResName?.takeIf { it.isNotBlank() && !it.equals("MC", true) } ?: rawAvatar.takeIf { it.isNotBlank() && !it.equals("MC", true) }.orEmpty()
+            val finalVerified = matched?.isVerified ?: rawVerified
+            val finalHandle = matched?.handle ?: (if (cleanHandle.isNotBlank()) "@$cleanHandle" else "@user")
+
+            val finalPeepEntity = matched ?: PeepEntity(
+                id = finalId,
+                name = fullName,
+                handle = finalHandle,
+                city = "",
+                avatarResName = finalAvatar,
+                isVerified = finalVerified
+            )
+
+            val formattedTime = formatPostActivityPeepTimestamp(
+                timestampMillis = timestampEpoch,
+                fallbackString = timeAgoText
+            )
+
+            result.add(
+                PostActivityPeepItem(
+                    id = finalId,
+                    fullName = fullName,
+                    handle = finalHandle,
+                    avatarResName = finalAvatar,
+                    isVerified = finalVerified,
+                    timestampMillis = timestampEpoch,
+                    formattedTime = formattedTime,
+                    peepEntity = finalPeepEntity
+                )
+            )
+        }
+
+        if (isLike) {
+            val matchingLikesNotifs = notifications.filter { n ->
+                val notifPostId = n.postId.removePrefix("/p/").removePrefix("/s/").substringBefore("/").substringBefore("?").trim()
+                    .ifBlank { n.id.removePrefix("grouped_likes_").removePrefix("grouped_comments_") }
+                notifPostId == cleanTargetPostId && (
+                    n.type.name.contains("LIKE", ignoreCase = true) ||
+                    n.titleText.contains("like", ignoreCase = true) ||
+                    n.previewText.contains("liked", ignoreCase = true)
+                )
+            }
+            matchingLikesNotifs.forEach { notif ->
+                if (notif.actorAvatars.isNotEmpty()) {
+                    notif.actorAvatars.forEachIndexed { idx, av ->
+                        val name = notif.actorNames.getOrNull(idx).orEmpty().ifBlank { notif.actorName }
+                        addCandidate(
+                            rawId = if (idx == 0) notif.actorId else "",
+                            rawName = name,
+                            rawHandle = if (idx == 0) notif.actorHandle else "",
+                            rawAvatar = av,
+                            rawVerified = notif.isVerified,
+                            timestampEpoch = notif.createdAtEpoch,
+                            timeAgoText = notif.timeAgo
+                        )
+                    }
+                } else {
+                    addCandidate(
+                        rawId = notif.actorId,
+                        rawName = notif.actorName,
+                        rawHandle = notif.actorHandle,
+                        rawAvatar = notif.actorAvatarResName,
+                        rawVerified = notif.isVerified,
+                        timestampEpoch = notif.createdAtEpoch,
+                        timeAgoText = notif.timeAgo
+                    )
+                }
+            }
+        } else {
+            val comments = postComments[cleanTargetPostId].orEmpty()
+            comments.forEach { comment ->
+                addCandidate(
+                    rawId = comment.userId,
+                    rawName = comment.authorName,
+                    rawHandle = comment.authorHandle,
+                    rawAvatar = comment.authorAvatarResName,
+                    rawVerified = comment.isVerified,
+                    timestampEpoch = comment.createdAt,
+                    timeAgoText = comment.timeAgo
+                )
+            }
+            val matchingCommentNotifs = notifications.filter { n ->
+                val notifPostId = n.postId.removePrefix("/p/").removePrefix("/s/").substringBefore("/").substringBefore("?").trim()
+                    .ifBlank { n.id.removePrefix("grouped_likes_").removePrefix("grouped_comments_") }
+                notifPostId == cleanTargetPostId && (
+                    n.type == ActivityNotificationType.POST_COMMENT ||
+                    n.titleText.contains("comment", ignoreCase = true) ||
+                    n.previewText.contains("comment", ignoreCase = true)
+                )
+            }
+            matchingCommentNotifs.forEach { notif ->
+                addCandidate(
+                    rawId = notif.actorId,
+                    rawName = notif.actorName,
+                    rawHandle = notif.actorHandle,
+                    rawAvatar = notif.actorAvatarResName,
+                    rawVerified = notif.isVerified,
+                    timestampEpoch = notif.createdAtEpoch,
+                    timeAgoText = notif.timeAgo
+                )
+            }
+        }
+
+        result
+    }
+
+    LaunchedEffect(cleanTargetPostId, isLike) {
+        if (cleanTargetPostId.isBlank()) return@LaunchedEffect
+        isLoading = true
+        try {
+            val fetched = mutableListOf<PostActivityPeepItem>()
+            val seenKeys = mutableSetOf<String>()
+
+            if (isLike) {
+                val rows = com.example.network.SupabaseClient.from("post_likes").select {
+                    filter { eq("post_id", cleanTargetPostId) }
+                    order("created_at", ascending = false)
+                }.decodeList<kotlinx.serialization.json.JsonObject>()
+
+                for (row in rows) {
+                    val uid = row["user_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (uid.isBlank()) continue
+                    val createdAtStr = row["created_at"]?.jsonPrimitive?.contentOrNull
+                    val epoch = com.example.network.SupabaseClient.parseTimestamptzToMillis(createdAtStr)
+                    val matched = peeps.firstOrNull { it.id.equals(uid, ignoreCase = true) }
+                    val prof = if (matched == null) com.example.network.SupabaseClient.fetchProfileById(uid) else null
+                    val fullName = matched?.name?.takeIf { it.isNotBlank() } ?: prof?.full_name?.takeIf { it.isNotBlank() } ?: prof?.username ?: "User"
+                    val handle = matched?.handle ?: prof?.username?.let { if (it.startsWith("@")) it else "@$it" } ?: "@user"
+                    val avatar = matched?.avatarResName?.takeIf { it.isNotBlank() && !it.equals("MC", true) } ?: prof?.avatar_url.orEmpty().takeIf { it.isNotBlank() && !it.equals("MC", true) }.orEmpty()
+                    val isVerified = matched?.isVerified ?: prof?.is_verified ?: false
+                    val peepEntity = matched ?: PeepEntity(id = uid, name = fullName, handle = handle, city = "", avatarResName = avatar, isVerified = isVerified)
+                    val key = uid.lowercase()
+                    if (seenKeys.add(key)) {
+                        fetched.add(
+                            PostActivityPeepItem(
+                                id = uid,
+                                fullName = fullName,
+                                handle = handle,
+                                avatarResName = avatar,
+                                isVerified = isVerified,
+                                timestampMillis = epoch,
+                                formattedTime = formatPostActivityPeepTimestamp(epoch, com.example.network.SupabaseClient.formatSupabasePostTime(createdAtStr)),
+                                peepEntity = peepEntity
+                            )
+                        )
+                    }
+                }
+            } else {
+                val comments = com.example.network.SupabaseClient.fetchComments(cleanTargetPostId)
+                for (row in comments) {
+                    val uid = row["user_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val cid = row["id"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { java.util.UUID.randomUUID().toString() }
+                    val createdAtStr = row["created_at"]?.jsonPrimitive?.contentOrNull
+                    val epoch = com.example.network.SupabaseClient.parseTimestamptzToMillis(createdAtStr)
+                    val matched = peeps.firstOrNull { it.id.equals(uid, ignoreCase = true) }
+                    val prof = if (matched == null && uid.isNotBlank()) com.example.network.SupabaseClient.fetchProfileById(uid) else null
+                    val rowName = row["full_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val rowUsername = row["username"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val fullName = matched?.name?.takeIf { it.isNotBlank() } ?: prof?.full_name?.takeIf { it.isNotBlank() } ?: rowName.ifBlank { prof?.username ?: rowUsername.ifBlank { "User" } }
+                    val handle = matched?.handle ?: prof?.username?.let { if (it.startsWith("@")) it else "@$it" } ?: rowUsername.let { if (it.isNotBlank()) if (it.startsWith("@")) it else "@$it" else "@user" }
+                    val avatar = matched?.avatarResName?.takeIf { it.isNotBlank() && !it.equals("MC", true) } ?: prof?.avatar_url.orEmpty().ifBlank { row["avatar_url"]?.jsonPrimitive?.contentOrNull.orEmpty() }.takeIf { it.isNotBlank() && !it.equals("MC", true) }.orEmpty()
+                    val isVerified = matched?.isVerified ?: prof?.is_verified ?: false
+                    val peepEntity = matched ?: PeepEntity(id = uid.ifBlank { cid }, name = fullName, handle = handle, city = "", avatarResName = avatar, isVerified = isVerified)
+                    val key = (uid.takeIf { it.isNotBlank() } ?: cid).lowercase()
+                    if (seenKeys.add(key)) {
+                        fetched.add(
+                            PostActivityPeepItem(
+                                id = uid.ifBlank { cid },
+                                fullName = fullName,
+                                handle = handle,
+                                avatarResName = avatar,
+                                isVerified = isVerified,
+                                timestampMillis = epoch,
+                                formattedTime = formatPostActivityPeepTimestamp(epoch, com.example.network.SupabaseClient.formatSupabasePostTime(createdAtStr)),
+                                peepEntity = peepEntity
+                            )
+                        )
+                    }
+                }
+            }
+            if (fetched.isNotEmpty()) {
+                remotePeepItems = fetched
+            }
+        } catch (_: Exception) {
+            // Keep local fallback
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val allItems = remember(localPeepItems, remotePeepItems) {
+        val combined = (remotePeepItems + localPeepItems).distinctBy { it.id.lowercase() }
+        combined.sortedByDescending { it.timestampMillis }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("post_activity_peeps_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 32.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (isLike) "Likes" else "Comments",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.testTag("peeps_sheet_title")
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp).testTag("peeps_sheet_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.fillMaxWidth(),
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            )
+
+            if (allItems.isEmpty() && isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                        color = Color(0xFF5B21B6)
+                    )
+                }
+            } else if (allItems.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isLike) "No likes yet" else "No comments yet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.Gray
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .testTag("peeps_activity_list")
+                ) {
+                    items(allItems, key = { it.id }) { peepItem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onDismiss()
+                                    onOpenAuthorProfile(peepItem.peepEntity)
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .testTag("peep_activity_item_${peepItem.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MegaAvatar(
+                                avatarResName = peepItem.avatarResName,
+                                name = peepItem.fullName,
+                                size = 44.dp,
+                                isOnline = false,
+                                useLogoFallback = true,
+                                modifier = Modifier.testTag("peep_avatar_${peepItem.id}")
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            com.example.ui.components.OwnerNameBadge(
+                                name = peepItem.fullName,
+                                isVerified = peepItem.isVerified,
+                                handle = peepItem.handle,
+                                userId = peepItem.id,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                badgeSize = 16.dp,
+                                badgeLeadingSpacing = 6.dp,
+                                textTestTag = "peep_name_${peepItem.id}",
+                                verifiedTestTag = "peep_verified_badge_${peepItem.id}",
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = peepItem.formattedTime,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal
+                                ),
+                                color = Color.Gray,
+                                modifier = Modifier.testTag("peep_timestamp_${peepItem.id}")
                             )
                         }
                     }
@@ -4275,4 +6817,390 @@ fun MegaNotificationsScreen(
         }
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun PhotoViewerScreen(
+    postId: String,
+    mediaIndex: Int,
+    navController: NavHostController,
+    megaViewModel: MegaViewModel = viewModel()
+) {
+    val context = LocalContext.current
+    val updatePosts by megaViewModel.updatePosts.collectAsStateWithLifecycle()
+    val post = updatePosts.firstOrNull { it.id == postId || it.shareLinkId == postId }
+
+    val imageList = remember(post?.imageResName) {
+        val resName = post?.imageResName ?: ""
+        parsePostImageList(resName).filter {
+            resolveDrawableId(it) != null || isCustomImageUri(it)
+        }.ifEmpty {
+            if (resName.isNotBlank()) listOf(resName.trim()) else emptyList()
+        }
+    }
+
+    val safeIndex = mediaIndex.coerceIn(0, (imageList.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(
+        initialPage = safeIndex,
+        pageCount = { imageList.size.coerceAtLeast(1) }
+    )
+    val coroutineScope = rememberCoroutineScope()
+    var isSaving by remember { mutableStateOf(false) }
+
+    val navigateBackToPost: () -> Unit = {
+        navController.previousBackStackEntry?.savedStateHandle?.set("last_viewed_post_id", postId)
+        navController.previousBackStackEntry?.savedStateHandle?.set("restore_post_id", postId)
+        megaViewModel.setLastViewedPostId(postId)
+        megaViewModel.requestRestoreViewedPost(postId)
+        if (!navController.popBackStack()) navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
+    }
+
+    DisposableEffect(postId) {
+        onDispose {
+            navController.currentBackStackEntry?.savedStateHandle?.set("last_viewed_post_id", postId)
+            navController.currentBackStackEntry?.savedStateHandle?.set("restore_post_id", postId)
+            megaViewModel.setLastViewedPostId(postId)
+            megaViewModel.requestRestoreViewedPost(postId)
+        }
+    }
+
+    BackHandler(onBack = navigateBackToPost)
+
+    Surface(
+        color = Color.Black,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        var viewerZoomScale by remember { mutableFloatStateOf(1f) }
+        LaunchedEffect(pagerState.currentPage) {
+            viewerZoomScale = 1f
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = viewerZoomScale <= 1.02f,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val currentSource = imageList.getOrElse(page) { post?.imageResName ?: "" }
+                val pageDrawable = resolveDrawableId(currentSource)
+                val pageIsCustomUri = isCustomImageUri(currentSource)
+
+                ZoomableMediaBox(
+                    modifier = Modifier.fillMaxSize(),
+                    onScaleChanged = { newScale ->
+                        if (page == pagerState.currentPage) {
+                            viewerZoomScale = newScale
+                        }
+                    }
+                ) { zoomModifier ->
+                    if (pageIsCustomUri) {
+                        AsyncImage(
+                            model = Uri.parse(currentSource),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(zoomModifier)
+                        )
+                    } else if (pageDrawable != null) {
+                        Image(
+                            painter = painterResource(id = pageDrawable),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(zoomModifier)
+                        )
+                    } else {
+                        AsyncImage(
+                            model = currentSource,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(zoomModifier)
+                        )
+                    }
+                }
+            }
+
+            // Top Bar: X Close + Author info + More
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(
+                    onClick = navigateBackToPost,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Close",
+                        tint = Color.White
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = post?.authorName ?: "Post Photo",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val relativeFullScreenTime = post?.let { p ->
+                        com.example.network.SupabaseClient.formatSupabasePostTime(p.createdAt)
+                            .ifBlank { com.example.network.SupabaseClient.formatSupabasePostTime(p.timeAgo) }
+                            .ifBlank { p.timeAgo }
+                    } ?: ""
+                    Text(
+                        text = relativeFullScreenTime,
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp
+                    )
+                }
+
+                if (imageList.size > 1) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${imageList.size}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Spacer(modifier = Modifier.size(40.dp))
+                }
+            }
+
+            // Bottom Bar: [Save to Gallery]
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Button(
+                    onClick = {
+                        coroutineScope.launch {
+                            isSaving = true
+                            val currentIdx = pagerState.currentPage
+                            val currentImg = imageList.getOrElse(currentIdx) { post?.imageResName ?: "" }
+                            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                try {
+                                    savePostPhotoToGallery(context, currentImg, postId, currentIdx)
+                                } catch (e: Exception) {
+                                    false
+                                }
+                            }
+                            isSaving = false
+                            val msg = if (ok) "Saved to Gallery ✅" else "Failed to save. Try again."
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    if (isSaving) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else {
+                        Icon(imageVector = Icons.Filled.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Save to Gallery", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PostDetailScreen(
+    postId: String,
+    navController: NavHostController,
+    megaViewModel: MegaViewModel = viewModel()
+) {
+    val updatePosts by megaViewModel.updatePosts.collectAsStateWithLifecycle()
+    val selectedPost by megaViewModel.selectedPost.collectAsStateWithLifecycle()
+    val selectedProfile by megaViewModel.selectedProfile.collectAsStateWithLifecycle()
+    val postComments by megaViewModel.postComments.collectAsStateWithLifecycle()
+    val likedPostIds by megaViewModel.likedPostIds.collectAsStateWithLifecycle()
+    val postLikesCounts by megaViewModel.postLikesCounts.collectAsStateWithLifecycle()
+    val peeps by megaViewModel.peeps.collectAsStateWithLifecycle()
+    val userProfile by megaViewModel.userProfile.collectAsStateWithLifecycle()
+    val deletedAccountIds by megaViewModel.deletedAccountIds.collectAsStateWithLifecycle()
+    val postDetailContext = LocalContext.current
+
+    val isResolvingDeepLinkPost by megaViewModel.isResolvingDeepLinkPost.collectAsStateWithLifecycle()
+    val followsPairs by megaViewModel.followsPairs.collectAsStateWithLifecycle()
+    val detailCoroutineScope = rememberCoroutineScope()
+
+    val matchedFromFeed = updatePosts.firstOrNull {
+        it.id == postId || it.effectiveOriginalId() == postId || it.shareLinkId == postId
+    }
+    val cachedPreviewPost = remember(postId, updatePosts.size, deletedAccountIds) {
+        if (matchedFromFeed != null) null
+        else com.example.ui.components.SharedPostPreviewCache.getImmediate(
+            context = postDetailContext,
+            codeOrId = postId,
+            viewerId = userProfile.id,
+            followedIds = followsPairs.filter { it.first == userProfile.id }.map { it.second }.toSet(),
+            peeps = peeps,
+            localPosts = updatePosts,
+            deletedAccountIds = deletedAccountIds
+        )?.post
+    }
+    val post = matchedFromFeed ?: selectedPost?.takeIf {
+        it.id == postId || it.share_link_id == postId
+    }?.let { raw ->
+        val ownerId = raw.user_id ?: raw.author_id ?: ""
+        val selProf = selectedProfile
+        val matchingPeep = peeps.firstOrNull {
+            it.id == ownerId ||
+                (selProf != null && selProf.username != null && it.handle.removePrefix("@").equals(selProf.username!!.removePrefix("@"), ignoreCase = true))
+        }
+        val realAuthorName = when {
+            selProf != null && !selProf.full_name.isNullOrBlank() -> selProf.full_name!!
+            selProf != null && !selProf.username.isNullOrBlank() -> selProf.username!!
+            matchingPeep != null && matchingPeep.name.isNotBlank() -> matchingPeep.name
+            ownerId == userProfile.id -> userProfile.fullName.ifBlank { userProfile.name }
+            else -> "User"
+        }
+        val realAuthorHandle = when {
+            selProf != null && !selProf.username.isNullOrBlank() -> {
+                val h = selProf.username!!
+                if (h.startsWith("@")) h else "@$h"
+            }
+            matchingPeep != null && matchingPeep.handle.isNotBlank() -> matchingPeep.handle
+            ownerId == userProfile.id -> userProfile.handle
+            else -> "@user"
+        }
+        val realAvatarUrl = selProf?.avatar_url
+            ?: matchingPeep?.avatarResName
+            ?: (if (ownerId == userProfile.id) userProfile.avatarResName else "")
+        val isVerified = selProf?.is_verified ?: matchingPeep?.isVerified ?: false
+        val postMediaUrls = raw.allMedia()
+        UpdatePostEntity(
+            id = raw.id,
+            authorName = realAuthorName,
+            authorHandle = realAuthorHandle,
+            authorAvatarResName = realAvatarUrl,
+            location = "",
+            timeAgo = "Just now",
+            contentText = raw.content ?: "",
+            imageResName = postMediaUrls.joinToString(",") { it.url },
+            mediaUrl = postMediaUrls.firstOrNull()?.url,
+            mediaType = raw.media_type ?: "NONE",
+            duration = raw.duration ?: 0,
+            likesCount = postLikesCounts[raw.id] ?: raw.likes_count,
+            commentsCount = raw.comments_count,
+            isLiked = raw.id in likedPostIds,
+            isVerified = isVerified,
+            adminId = ownerId,
+            shareLinkId = raw.share_link_id
+        )
+    } ?: cachedPreviewPost
+
+    LaunchedEffect(deletedAccountIds, post?.adminId, selectedPost?.user_id, selectedPost?.author_id) {
+        val cleanAdmin = (post?.adminId ?: selectedPost?.user_id ?: selectedPost?.author_id.orEmpty())
+            .removePrefix("peep_")
+            .trim()
+        if (cleanAdmin.isNotBlank() && (cleanAdmin in deletedAccountIds || "peep_$cleanAdmin" in deletedAccountIds)) {
+            Toast.makeText(postDetailContext, "This account is no longer available", Toast.LENGTH_SHORT).show()
+            if (!navController.popBackStack()) {
+                navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
+            }
+        }
+    }
+
+    LaunchedEffect(postId) {
+        megaViewModel.fetchLikesForPost(postId)
+        if (matchedFromFeed == null && cachedPreviewPost == null) {
+            megaViewModel.handleDeepLink("/s/$postId", navigateWhenDone = false)
+        }
+    }
+
+    if (post == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (isResolvingDeepLinkPost) {
+                CircularProgressIndicator(color = DeepPurplePrimary)
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Post not found", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = { if (!navController.popBackStack()) navController.navigate(MegaNavRoutes.ROUTE_UPDATES) }) {
+                        Text("Go Back", color = DeepPurplePrimary)
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val currentComments = postComments[post.id] ?: emptyList()
+
+    LaunchedEffect(post.id) {
+        megaViewModel.fetchLikesForPost(post.id)
+        megaViewModel.fetchCommentsForPost(post.id)
+    }
+
+    MegaPostDetailScreen(
+        post = post,
+        peeps = peeps,
+        userProfile = userProfile,
+        comments = currentComments,
+        megaViewModel = megaViewModel,
+        onToggleLike = { megaViewModel.toggleLikePost(post) },
+        onAddComment = { text -> megaViewModel.addCommentToPost(post, text) },
+        onEditComment = { commentId, newText -> megaViewModel.editCommentOnPost(post.id, commentId, newText) },
+        onDeleteComment = { commentId -> megaViewModel.deleteCommentOnPost(post, commentId) },
+        onToggleLikeComment = { commentId -> megaViewModel.toggleLikeCommentOnPost(post.id, commentId) },
+        onSharePost = {
+            detailCoroutineScope.launch {
+                val shareUrl = megaViewModel.ensurePostShareUrl(post)
+                megaViewModel.sendMessage(
+                    chatId = "chat_gaborone_devs",
+                    text = "Check out this post: $shareUrl"
+                )
+                megaViewModel.showToast("Shared post to Gaborone Devs Hub 🇧🇼")
+            }
+        },
+        onDeletePost = {
+            megaViewModel.deleteUpdatePost(post.id)
+            navController.popBackStack()
+        },
+        onOpenAuthorProfile = { authorPeep ->
+            if (authorPeep.handle.equals(userProfile.handle, ignoreCase = true)) {
+                navController.navigate(MegaNavRoutes.ROUTE_PROFILE) { launchSingleTop = true }
+            } else {
+                navController.navigate(MegaNavRoutes.peepProfileRoute(authorPeep.id)) { launchSingleTop = true }
+            }
+        },
+        onBack = {
+            if (!navController.popBackStack()) {
+                navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
+            }
+        }
+    )
 }

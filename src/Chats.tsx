@@ -150,6 +150,31 @@ export default function Chats() {
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [totalUnread, setTotalUnread] = useState(0);
 
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('theme');
+      if (stored) return stored === 'dark';
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+  });
+  const [showQrModal, setShowQrModal] = useState(false);
+
+  // Dynamic theme-color meta tag: white for light mode (#ffffff) and black for dark mode (#000000)
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const color = isDarkMode ? '#000000' : '#ffffff';
+    let meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.setAttribute('name', 'theme-color');
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute('content', color);
+    document.documentElement.setAttribute('data-theme', isDarkMode ? 'dark' : 'light');
+    localStorage.setItem('theme', isDarkMode ? 'dark' : 'light');
+  }, [isDarkMode]);
+
   // Service Worker Registration & App Re-open logic
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -634,8 +659,23 @@ export default function Chats() {
     return profile.last_seen_text || 'Offline';
   }
 
+  const activeUsername = currentUser?.username || selectedUser.username || 'user';
+  const qrUrlValue = `https://megachatgo.vercel.app/@${activeUsername.replace('@', '')}`;
+
   return (
-    <div style={{ maxWidth: 640, margin: '20px auto', fontFamily: 'system-ui, -apple-system, sans-serif', padding: 20, border: '1px solid #ddd', borderRadius: 16, background: '#fff', boxShadow: '0 4px 20px rgba(0,0,0,0.08)' }}>
+    <div style={{
+      maxWidth: 640,
+      margin: '0 auto',
+      fontFamily: 'system-ui, -apple-system, sans-serif',
+      padding: 'calc(env(safe-area-inset-top, 0px) + 14px) 16px 20px 16px',
+      border: isDarkMode ? '1px solid #231c42' : '1px solid #e5ddf5',
+      borderRadius: 20,
+      background: isDarkMode ? '#0b081e' : '#ffffff',
+      color: isDarkMode ? '#ffffff' : '#1e1435',
+      boxShadow: '0 4px 20px rgba(0,0,0,0.08)',
+      minHeight: '100vh',
+      boxSizing: 'border-box'
+    }}>
       {/* Hidden Photo File Input */}
       <input
         id="photo-input"
@@ -645,23 +685,124 @@ export default function Chats() {
         onChange={handlePhotoUpload}
       />
 
-      {/* Header */}
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #eee', paddingBottom: 12 }}>
+      {/* Header with adaptive background and transparent status bar support */}
+      <header style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        borderBottom: isDarkMode ? '1px solid #231c42' : '1px solid #eee',
+        paddingBottom: 12,
+        background: isDarkMode ? '#0f0b1e' : '#ffffff'
+      }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-            <h2 style={{ margin: 0, fontSize: 20, color: '#1E1435' }}>MegaChat Go 💬</h2>
+            <h2 style={{ margin: 0, fontSize: 20, color: isDarkMode ? '#ffffff' : '#1E1435' }}>MegaChat Go 💬</h2>
             {selectedUser.is_verified && <VerifiedBadge size={18} />}
           </div>
           <div style={{ fontSize: 12, marginTop: 2 }}>
-            <span style={{ color: selectedUser.is_online ? '#22C55E' : '#888', fontWeight: selectedUser.is_online ? 'bold' : 'normal' }}>
+            <span style={{ color: selectedUser.is_online ? '#22C55E' : (isDarkMode ? '#aaa' : '#888'), fontWeight: selectedUser.is_online ? 'bold' : 'normal' }}>
               {getStatusText(selectedUser)}
             </span>
           </div>
         </div>
-        <div style={{ fontSize: 12, color: '#666' }}>
-          {currentUser ? `User: ${currentUser.email || currentUser.id.slice(0, 8)}` : 'Not signed in'}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <button
+            onClick={() => setShowQrModal(!showQrModal)}
+            style={{
+              padding: '6px 10px',
+              borderRadius: 16,
+              border: isDarkMode ? '1px solid #3d3266' : '1px solid #ddd',
+              background: isDarkMode ? '#1a1338' : '#f0ebff',
+              color: isDarkMode ? '#d8b4fe' : '#5E22D2',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer'
+            }}
+          >
+            📷 QR
+          </button>
+          <button
+            onClick={() => setIsDarkMode(!isDarkMode)}
+            style={{
+              padding: '6px 10px',
+              borderRadius: 16,
+              border: isDarkMode ? '1px solid #3d3266' : '1px solid #ddd',
+              background: isDarkMode ? '#1a1338' : '#f8f7fc',
+              color: isDarkMode ? '#fff' : '#333',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer'
+            }}
+          >
+            {isDarkMode ? '☀️ Light' : '🌙 Dark'}
+          </button>
         </div>
       </header>
+
+      {/* Personal QR Code Card Modal with Level H Error Correction */}
+      {showQrModal && (
+        <div style={{
+          marginTop: 14,
+          padding: 16,
+          borderRadius: 18,
+          background: isDarkMode ? '#15102a' : '#f8f7fc',
+          border: isDarkMode ? '1px solid #2d2456' : '1px solid #e5ddf5',
+          textAlign: 'center'
+        }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <span style={{ fontWeight: 700, fontSize: 14 }}>Your Profile QR Code</span>
+            <button
+              onClick={() => setShowQrModal(false)}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 16, color: isDarkMode ? '#fff' : '#333' }}
+            >
+              ✕
+            </button>
+          </div>
+          <div style={{
+            display: 'inline-block',
+            padding: 12,
+            borderRadius: 20,
+            background: 'linear-gradient(135deg, #833ab4, #fd1d1d, #fcb045)',
+            boxShadow: '0 4px 16px rgba(131,58,180,0.3)'
+          }}>
+            <div style={{ background: '#fff', padding: 12, borderRadius: 14, position: 'relative' }}>
+              <img
+                src={`https://api.qrserver.com/v1/create-qr-code/?size=160x160&ecc=H&data=${encodeURIComponent(qrUrlValue)}`}
+                alt="QR Code"
+                width={160}
+                height={160}
+                style={{ display: 'block', borderRadius: 8 }}
+              />
+              <div style={{
+                position: 'absolute',
+                top: '50%',
+                left: '50%',
+                transform: 'translate(-50%, -50%)',
+                width: 36,
+                height: 36,
+                borderRadius: '50%',
+                background: '#ffffff',
+                border: '2px solid #833ab4',
+                color: '#833ab4',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 800,
+                fontSize: 14,
+                boxShadow: '0 2px 6px rgba(0,0,0,0.2)'
+              }}>
+                {activeUsername.slice(0, 2).toUpperCase()}
+              </div>
+            </div>
+          </div>
+          <div style={{ marginTop: 8, fontSize: 12, fontWeight: 600, color: isDarkMode ? '#d8b4fe' : '#5E22D2' }}>
+            {qrUrlValue}
+          </div>
+          <div style={{ fontSize: 11, color: isDarkMode ? '#999' : '#666', marginTop: 4 }}>
+            Error correction level H: Avatar in center will not break scan.
+          </div>
+        </div>
+      )}
 
       {/* Recipient Selector */}
       <div style={{ marginTop: 16, background: '#f8f7fc', padding: 12, borderRadius: 12 }}>

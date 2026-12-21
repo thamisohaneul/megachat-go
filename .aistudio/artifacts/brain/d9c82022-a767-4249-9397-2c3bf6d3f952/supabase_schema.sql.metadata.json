@@ -1,6 +1,0 @@
-{
-  "summary": "Complete Supabase schema for MegaChat Go, including the refactored Wave system with 'profiles_waves' for metadata and 'waves' for individual broadcasts. Includes denormalized profiles, social posts, comments, and story interactions with appropriate indexes and RLS policies for seamless offline-first operation.",
-  "updatedAt": "2026-11-02T18:46:42.376755066Z",
-  "requestFeedback": true,
-  "userFacing": true
-}

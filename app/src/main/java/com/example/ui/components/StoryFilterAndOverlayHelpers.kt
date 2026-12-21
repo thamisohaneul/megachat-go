@@ -292,8 +292,12 @@ fun StoryPhotoFilterRow(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = Color.Black.copy(alpha = 0.55f),
+        color = androidx.compose.material3.MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
         shape = RoundedCornerShape(20.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            androidx.compose.material3.MaterialTheme.colorScheme.outline
+        ),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
@@ -302,7 +306,7 @@ fun StoryPhotoFilterRow(
         Column(modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp)) {
             Text(
                 text = "PHOTO FILTERS",
-                color = Color.White.copy(alpha = 0.85f),
+                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 1.sp,
@@ -327,11 +331,12 @@ fun StoryPhotoFilterRow(
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (isSelected) DeepPurplePrimary else Color.White.copy(alpha = 0.15f)
+                                    if (isSelected) Color(0xFF7C3AED)
+                                    else androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant
                                 )
                                 .border(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) LightPurpleAccent else Color.White.copy(alpha = 0.3f),
+                                    color = if (isSelected) LightPurpleAccent else androidx.compose.material3.MaterialTheme.colorScheme.outline,
                                     shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
@@ -344,7 +349,249 @@ fun StoryPhotoFilterRow(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = filter.name,
-                            color = if (isSelected) LightPurpleAccent else Color.White.copy(alpha = 0.85f),
+                            color = if (isSelected) Color(0xFF7C3AED)
+                            else androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+data class StoryWallpaperItem(
+    val id: String,
+    val name: String,
+    val colors: List<Color>,
+    val primaryColorHex: String,
+    val isSpectrum: Boolean = false
+)
+
+object StoryTextWallpapers {
+    val SPECTRUM = StoryWallpaperItem(
+        id = "spectrum",
+        name = "Spectrum",
+        colors = listOf(Color(0xFF6D28D9), Color(0xFFEC4899), Color(0xFFF97316), Color(0xFF06B6D4)),
+        primaryColorHex = "#6D28D9",
+        isSpectrum = true
+    )
+    val ROYAL_PURPLE = StoryWallpaperItem(
+        id = "wallpaper_purple",
+        name = "Royal",
+        colors = listOf(Color(0xFF4C1D95), Color(0xFF7C3AED), Color(0xFFA855F7)),
+        primaryColorHex = "#7C3AED"
+    )
+    val SUNSET = StoryWallpaperItem(
+        id = "wallpaper_sunset",
+        name = "Sunset",
+        colors = listOf(Color(0xFFEA580C), Color(0xFFEC4899), Color(0xFF8B5CF6)),
+        primaryColorHex = "#EA580C"
+    )
+    val OCEAN = StoryWallpaperItem(
+        id = "wallpaper_ocean",
+        name = "Ocean",
+        colors = listOf(Color(0xFF0F172A), Color(0xFF0284C7), Color(0xFF06B6D4)),
+        primaryColorHex = "#0284C7"
+    )
+    val GREEN = StoryWallpaperItem(
+        id = "wallpaper_green",
+        name = "Green",
+        colors = listOf(Color(0xFF22C55E), Color(0xFF22C55E)),
+        primaryColorHex = "#22C55E"
+    )
+    val EMERALD = StoryWallpaperItem(
+        id = "wallpaper_emerald",
+        name = "Emerald",
+        colors = listOf(Color(0xFF064E3B), Color(0xFF059669), Color(0xFF34D399)),
+        primaryColorHex = "#059669"
+    )
+    val AMBER = StoryWallpaperItem(
+        id = "wallpaper_amber",
+        name = "Amber",
+        colors = listOf(Color(0xFF92400E), Color(0xFFD97706), Color(0xFFFBBF24)),
+        primaryColorHex = "#D97706"
+    )
+    val BERRY = StoryWallpaperItem(
+        id = "wallpaper_berry",
+        name = "Berry",
+        colors = listOf(Color(0xFF831843), Color(0xFFDB2777), Color(0xFFF472B6)),
+        primaryColorHex = "#DB2777"
+    )
+    val MIDNIGHT = StoryWallpaperItem(
+        id = "wallpaper_midnight",
+        name = "Midnight",
+        colors = listOf(Color(0xFF0F172A), Color(0xFF312E81), Color(0xFF4338CA)),
+        primaryColorHex = "#312E81"
+    )
+    val TEAL = StoryWallpaperItem(
+        id = "wallpaper_teal",
+        name = "Teal",
+        colors = listOf(Color(0xFF134E4A), Color(0xFF0D9488), Color(0xFF2DD4BF)),
+        primaryColorHex = "#0D9488"
+    )
+    val CRIMSON = StoryWallpaperItem(
+        id = "wallpaper_crimson",
+        name = "Crimson",
+        colors = listOf(Color(0xFF7F1D1D), Color(0xFFDC2626), Color(0xFFF97316)),
+        primaryColorHex = "#DC2626"
+    )
+    val PASTEL = StoryWallpaperItem(
+        id = "wallpaper_pastel",
+        name = "Pastel",
+        colors = listOf(Color(0xFF7C3AED), Color(0xFFC084FC), Color(0xFFFBCFE8)),
+        primaryColorHex = "#C084FC"
+    )
+
+    val ALL_WALLPAPERS = listOf(
+        SPECTRUM,
+        ROYAL_PURPLE,
+        SUNSET,
+        OCEAN,
+        GREEN,
+        EMERALD,
+        AMBER,
+        BERRY,
+        MIDNIGHT,
+        TEAL,
+        CRIMSON,
+        PASTEL
+    )
+
+    fun findById(id: String?): StoryWallpaperItem {
+        if (id.isNullOrBlank() || id.equals("Normal", ignoreCase = true)) return SPECTRUM
+        return ALL_WALLPAPERS.firstOrNull {
+            it.id.equals(id, ignoreCase = true) ||
+                it.primaryColorHex.equals(id, ignoreCase = true) ||
+                it.name.equals(id, ignoreCase = true)
+        } ?: SPECTRUM
+    }
+
+    fun resolveColorHex(wallpaperIdOrHex: String?): String {
+        val raw = wallpaperIdOrHex?.trim().orEmpty()
+        if (raw.startsWith("#") && (raw.length == 7 || raw.length == 9)) {
+            return raw.uppercase()
+        }
+        return findById(raw).primaryColorHex
+    }
+
+    fun parseHexColorOrNull(hex: String?): Color? {
+        val clean = hex?.trim().orEmpty()
+        if (!clean.startsWith("#")) return null
+        return runCatching { Color(android.graphics.Color.parseColor(clean)) }.getOrNull()
+    }
+}
+
+@Composable
+fun StoryWallpaperBackground(
+    wallpaperId: String?,
+    wallpaperColorHex: String = "",
+    modifier: Modifier = Modifier
+) {
+    val parsedHexColor = remember(wallpaperColorHex, wallpaperId) {
+        StoryTextWallpapers.parseHexColorOrNull(wallpaperColorHex)
+            ?: StoryTextWallpapers.parseHexColorOrNull(wallpaperId)
+    }
+    val matchedPreset = remember(wallpaperId, wallpaperColorHex) {
+        val idNorm = wallpaperId?.trim().orEmpty()
+        val hexNorm = wallpaperColorHex.trim()
+        val hexMatch = if (hexNorm.isNotBlank()) {
+            StoryTextWallpapers.ALL_WALLPAPERS.firstOrNull { it.primaryColorHex.equals(hexNorm, true) }
+        } else null
+        hexMatch ?: if (parsedHexColor != null && !hexNorm.equals(StoryTextWallpapers.SPECTRUM.primaryColorHex, true)) {
+            null
+        } else {
+            StoryTextWallpapers.ALL_WALLPAPERS.firstOrNull {
+                idNorm.isNotBlank() && (it.id.equals(idNorm, true) || it.primaryColorHex.equals(idNorm, true))
+            }
+        }
+    }
+    when {
+        parsedHexColor != null && matchedPreset == null -> {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(parsedHexColor)
+                    .testTag("story_wallpaper_background_hex")
+            )
+        }
+        matchedPreset != null && matchedPreset.isSpectrum -> {
+            GlowingLiveSpectrumCanvas(modifier = modifier)
+        }
+        matchedPreset != null -> {
+            Box(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(brush = Brush.linearGradient(colors = matchedPreset.colors))
+                    .testTag("story_wallpaper_background_${matchedPreset.id}")
+            )
+        }
+        else -> {
+            GlowingLiveSpectrumCanvas(modifier = modifier)
+        }
+    }
+}
+
+@Composable
+fun StoryTextWallpaperRow(
+    selectedWallpaperId: String,
+    onWallpaperSelected: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeId = StoryTextWallpapers.findById(selectedWallpaperId).id
+    Surface(
+        color = androidx.compose.material3.MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(20.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            androidx.compose.material3.MaterialTheme.colorScheme.outline
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .testTag("story_wallpaper_selector_row")
+    ) {
+        Column(modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp)) {
+            Text(
+                text = "WALLPAPER COLORS",
+                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(StoryTextWallpapers.ALL_WALLPAPERS, key = { it.id }) { wallpaper ->
+                    val isSelected = wallpaper.id.equals(activeId, ignoreCase = true)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onWallpaperSelected(wallpaper.id) }
+                            .padding(4.dp)
+                            .testTag("wallpaper_chip_${wallpaper.id}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(wallpaper.colors))
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) androidx.compose.material3.MaterialTheme.colorScheme.onSurface else androidx.compose.material3.MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape
+                                )
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = wallpaper.name,
+                            color = if (isSelected) DeepPurplePrimary
+                            else androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
                             fontSize = 10.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                         )
@@ -512,6 +759,31 @@ fun StoryDrawingOverlay(
     }
 }
 
+object StoryTextPositionCodec {
+    private const val PREFIX = "__TEXTPOS__:"
+
+    fun encode(stickersData: String, textX: Float, textY: Float): String {
+        val cleaned = strip(stickersData)
+        val tag = "${PREFIX}${String.format(java.util.Locale.US, "%.4f:%.4f", textX.coerceIn(0.05f, 0.95f), textY.coerceIn(0.10f, 0.88f))}"
+        return if (cleaned.isBlank()) tag else "$cleaned;$tag"
+    }
+
+    fun strip(stickersData: String): String {
+        if (stickersData.isBlank()) return ""
+        return stickersData.split(";")
+            .filterNot { it.trim().startsWith(PREFIX) }
+            .joinToString(";")
+    }
+
+    fun decode(stickersData: String): Pair<Float, Float>? {
+        val token = stickersData.split(";").firstOrNull { it.trim().startsWith(PREFIX) }?.trim() ?: return null
+        val parts = token.removePrefix(PREFIX).split(":")
+        val x = parts.getOrNull(0)?.toFloatOrNull() ?: return null
+        val y = parts.getOrNull(1)?.toFloatOrNull() ?: return null
+        return x.coerceIn(0.05f, 0.95f) to y.coerceIn(0.10f, 0.88f)
+    }
+}
+
 data class StoryDraftData(
     val imageSource: String,
     val filter: String,
@@ -520,7 +792,9 @@ data class StoryDraftData(
     val drawingData: String,
     val stickersData: String,
     val mentionsData: String,
-    val audience: String
+    val audience: String,
+    val textX: Float = 0.5f,
+    val textY: Float = 0.5f
 )
 
 object StoryDraftManager {
@@ -535,7 +809,9 @@ object StoryDraftManager {
         drawingData: String,
         stickersData: String,
         mentionsData: String,
-        audience: String
+        audience: String,
+        textX: Float = 0.5f,
+        textY: Float = 0.5f
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
         prefs.edit()
@@ -547,6 +823,8 @@ object StoryDraftManager {
             .putString("draft_stickers", stickersData)
             .putString("draft_mentions", mentionsData)
             .putString("draft_audience", audience)
+            .putFloat("draft_text_x", textX)
+            .putFloat("draft_text_y", textY)
             .putBoolean("has_draft", true)
             .apply()
     }
@@ -566,7 +844,9 @@ object StoryDraftManager {
             drawingData = prefs.getString("draft_drawing", "").orEmpty(),
             stickersData = prefs.getString("draft_stickers", "").orEmpty(),
             mentionsData = prefs.getString("draft_mentions", "").orEmpty(),
-            audience = prefs.getString("draft_audience", "PUBLIC").orEmpty()
+            audience = prefs.getString("draft_audience", "PUBLIC").orEmpty(),
+            textX = prefs.getFloat("draft_text_x", 0.5f),
+            textY = prefs.getFloat("draft_text_y", 0.5f)
         )
     }
 
@@ -574,4 +854,40 @@ object StoryDraftManager {
         context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE).edit().clear().apply()
     }
 }
+
+data class StoryPublishExtrasData(
+    val excludedPeepIds: List<String> = emptyList(),
+    val wallpaperColorHex: String = "",
+    val textXNorm: Float = 0.5f,
+    val textYNorm: Float = 0.5f,
+    val musicSelection: StoryMusicSelection? = null
+)
+
+object StoryPublishExtras {
+    @Volatile
+    private var pending: StoryPublishExtrasData? = null
+
+    fun set(
+        excludedPeepIds: List<String> = emptyList(),
+        wallpaperColorHex: String = "",
+        textXNorm: Float = 0.5f,
+        textYNorm: Float = 0.5f,
+        musicSelection: StoryMusicSelection? = null
+    ) {
+        pending = StoryPublishExtrasData(
+            excludedPeepIds = excludedPeepIds,
+            wallpaperColorHex = wallpaperColorHex,
+            textXNorm = textXNorm,
+            textYNorm = textYNorm,
+            musicSelection = musicSelection
+        )
+    }
+
+    fun consume(): StoryPublishExtrasData? {
+        val current = pending
+        pending = null
+        return current
+    }
+}
+
 

@@ -80,8 +80,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -535,11 +539,12 @@ fun LoggedInAccountsScreen(
     onRemoveAccount: (String) -> Unit,
     onAddAnotherAccount: () -> Unit,
     onCreateNewAccount: ((String, String, String, String, String, String) -> Unit)? = null,
-    onWireSignupFinalStep: ((Context, String, String, String, String, String, String, String, String?, (String) -> Unit) -> Unit)? = null,
+    onWireSignupFinalStep: ((Context, String, String, String, String, String, String, String, String?, (String) -> Unit, (String) -> Unit) -> Unit)? = null,
     onUploadAvatar: (suspend (Context, Uri) -> String?)? = null,
     onSelectCountry: ((String, String, String, Boolean) -> Unit)? = null,
     onWireLogin: ((Context, String, String, (Profile) -> Unit, (String) -> Unit) -> Unit)? = null,
     onStartChatting: (() -> Unit)? = null,
+    bannedAccountStates: Map<String, com.example.security.BannedAccountState> = emptyMap(),
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -567,27 +572,41 @@ fun LoggedInAccountsScreen(
     var showLoginAnotherAccountScreen by remember { mutableStateOf(false) }
 
     val displayedAccounts = remember(savedAccounts, currentProfile) {
-        val currHandle = currentProfile.handle.removePrefix("@").lowercase(Locale.US)
-        val activeAccount = SavedAccount(
-            id = currentProfile.id.ifBlank { "curr_active_account" },
-            name = currentProfile.fullName.ifBlank { currentProfile.name.ifBlank { "Active User" } },
-            handle = if (currentProfile.handle.startsWith("@")) currentProfile.handle else "@${currentProfile.handle.ifBlank { "user" }}",
-            email = currentProfile.email,
-            phone = "",
-            city = currentProfile.city,
-            bio = currentProfile.bio,
-            avatarResName = currentProfile.avatarResName,
-            customAvatarUri = currentProfile.customAvatarUri,
-            isVerified = currentProfile.hasPurchasedVerifiedBadge,
-            lastActiveLabel = "Active now"
-        )
-        val otherAccounts = savedAccounts.filter { acc ->
-            val h = acc.handle.removePrefix("@").lowercase(Locale.US)
-            (currHandle.isBlank() || h != currHandle) &&
-            (currentProfile.id.isBlank() || acc.id != currentProfile.id) &&
-            (currentProfile.email.isBlank() || !acc.email.equals(currentProfile.email, ignoreCase = true))
+        val hasActiveProfile = currentProfile.isAuthenticated &&
+            (currentProfile.id.isNotBlank() || currentProfile.handle.isNotBlank())
+        if (!hasActiveProfile) {
+            savedAccounts.distinctBy { acc ->
+                acc.handle.removePrefix("@").trim().lowercase(Locale.US)
+                    .ifBlank { acc.email.trim().lowercase(Locale.US) }
+                    .ifBlank { acc.id }
+            }
+        } else {
+            val currHandle = currentProfile.handle.removePrefix("@").lowercase(Locale.US)
+            val activeAccount = SavedAccount(
+                id = currentProfile.id.ifBlank { "curr_active_account" },
+                name = currentProfile.fullName.ifBlank { currentProfile.name.ifBlank { "Active User" } },
+                handle = if (currentProfile.handle.startsWith("@")) currentProfile.handle else "@${currentProfile.handle.ifBlank { "user" }}",
+                email = currentProfile.email,
+                phone = "",
+                city = currentProfile.city,
+                bio = currentProfile.bio,
+                avatarResName = currentProfile.avatarResName,
+                customAvatarUri = currentProfile.customAvatarUri,
+                isVerified = currentProfile.hasPurchasedVerifiedBadge,
+                lastActiveLabel = "Active now"
+            )
+            val otherAccounts = savedAccounts.filter { acc ->
+                val h = acc.handle.removePrefix("@").lowercase(Locale.US)
+                (currHandle.isBlank() || h != currHandle) &&
+                (currentProfile.id.isBlank() || acc.id != currentProfile.id) &&
+                (currentProfile.email.isBlank() || !acc.email.equals(currentProfile.email, ignoreCase = true))
+            }.distinctBy { acc ->
+                acc.handle.removePrefix("@").trim().lowercase(Locale.US)
+                    .ifBlank { acc.email.trim().lowercase(Locale.US) }
+                    .ifBlank { acc.id }
+            }
+            listOf(activeAccount) + otherAccounts
         }
-        listOf(activeAccount) + otherAccounts
     }
 
     // Automatically access location when installed / opened to select the country for the user
@@ -718,7 +737,7 @@ fun LoggedInAccountsScreen(
                 if (!isOnline) {
                     android.widget.Toast.makeText(
                         loginContext,
-                        "Check your internet connection & try again",
+                        "Check your Internet connection and try again",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                     return@AuthScreen
@@ -974,25 +993,44 @@ fun LoggedInAccountsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = account.name,
+                                    com.example.ui.components.OwnerNameBadge(
+                                        name = account.name,
+                                        isVerified = account.isOwner || account.isVerified,
+                                        isOwner = account.isOwner,
+                                        handle = account.handle,
                                         fontFamily = InterFontFamily,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        badgeSize = 16.dp,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (account.isVerified) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Verified,
-                                            contentDescription = "Verified Account",
-                                            tint = DeepPurplePrimary,
-                                            modifier = Modifier.size(15.dp)
+                                    val accountBanState = bannedAccountStates[account.id.trim().lowercase()]
+                                        ?: bannedAccountStates["@${account.handle.trim().removePrefix("@").lowercase()}"]
+                                    val isActivelyBannedSaved = !account.isOwner && accountBanState != null &&
+                                        com.example.security.ModerationConstants.isUserActivelyBanned(
+                                            isBanned = true,
+                                            bannedUntil = accountBanState.bannedUntil
                                         )
-                                    }
-                                    if (isCurrentAccount) {
+                                    if (isActivelyBannedSaved) {
+                                        val isPermBan = com.example.security.ModerationConstants.isPermanentBan(
+                                            isBanned = true,
+                                            bannedUntil = accountBanState?.bannedUntil
+                                        )
+                                        Surface(
+                                            color = Color(0xFFEF4444).copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.testTag("saved_account_banned_badge_${account.id}")
+                                        ) {
+                                            Text(
+                                                text = if (isPermBan) "Banned" else "Suspended",
+                                                color = Color(0xFFEF4444),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else if (isCurrentAccount) {
                                         Icon(
                                             imageVector = Icons.Filled.CheckCircle,
                                             contentDescription = "Recent account",
@@ -1018,13 +1056,6 @@ fun LoggedInAccountsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(top = 2.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(OnlineGreen)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "Active now • ${account.handle}",
                                         fontFamily = InterFontFamily,
@@ -1501,7 +1532,7 @@ private fun SelectCountryFullScreen(
 fun CreateNewAccountFullScreen(
     isDarkMode: Boolean,
     selectedCountry: WorldCountry,
-    onWireSignupFinalStep: ((Context, String, String, String, String, String, String, String, String?, (String) -> Unit) -> Unit)? = null,
+    onWireSignupFinalStep: ((Context, String, String, String, String, String, String, String, String?, (String) -> Unit, (String) -> Unit) -> Unit)? = null,
     onUploadAvatar: (suspend (Context, Uri) -> String?)? = null,
     onPersistCreatedAccount: ((String, String, String, String, String, String) -> Unit)? = null,
     onCountrySelectedDuringOnboarding: ((WorldCountry) -> Unit)? = null,
@@ -1562,7 +1593,7 @@ fun EmailThreeStepOnboardingScreen(
     initialEmail: String = "",
     initialName: String = "",
     initialLocation: String = "Botswana 🇧🇼",
-    onWireSignupFinalStep: ((Context, String, String, String, String, String, String, String, String?, (String) -> Unit) -> Unit)? = null,
+    onWireSignupFinalStep: ((Context, String, String, String, String, String, String, String, String?, (String) -> Unit, (String) -> Unit) -> Unit)? = null,
     onUploadAvatar: (suspend (Context, Uri) -> String?)? = null,
     onAccountCreatedPersist: ((name: String, handle: String, email: String, location: String, bio: String, avatarResName: String) -> Unit)? = null,
     onCountrySelected: ((WorldCountry) -> Unit)? = null,
@@ -1593,6 +1624,9 @@ fun EmailThreeStepOnboardingScreen(
     var selectedPhotoUriString by rememberSaveable { mutableStateOf<String?>(null) }
     val avatarUrlState = remember { mutableStateOf<String?>(null) }
     var isSubmittingSignup by remember { mutableStateOf(false) }
+    var signupProtectionError by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastReportedAttemptKey by remember { mutableStateOf("") }
+    val signupCoroutineScope = rememberCoroutineScope()
     val currentContext = LocalContext.current
 
     LaunchedEffect(selectedPhotoUriString) {
@@ -1676,11 +1710,49 @@ fun EmailThreeStepOnboardingScreen(
     val isPasswordAtLeast8 = password.length >= 8
     val isPasswordMatching = password.isNotEmpty() && password == confirmPassword
     val isStep2Valid = isPasswordAtLeast8 && isPasswordMatching
-    val isStep3Valid = fullName.trim().isNotBlank() &&
+    val isReservedUsername = remember(autoGeneratedUsername) {
+        com.example.security.OwnerAccountProtection.isReservedUsername(autoGeneratedUsername)
+    }
+    val isFakeOwnerClaim = remember(fullName, surname) {
+        com.example.security.OwnerAccountProtection.isFakeOwnerClaim(
+            fullName = "${fullName.trim()} ${surname.trim()}",
+            bio = "",
+            isOwner = false
+        )
+    }
+    val isStep3FieldsReady = fullName.trim().isNotBlank() &&
         surname.trim().isNotBlank() &&
         isBirthdateValid13Plus &&
         agreedToTermsAndPrivacy
+    val isStep3Valid = isStep3FieldsReady &&
+        !isReservedUsername &&
+        !isFakeOwnerClaim
     val isStep4Valid = selectedWorldCountry != null && agreedToTermsAndPrivacy
+
+    LaunchedEffect(fullName, surname, isReservedUsername, isFakeOwnerClaim) {
+        if (!isReservedUsername && !isFakeOwnerClaim) {
+            signupProtectionError = null
+        }
+    }
+
+    fun reportBlockedSignupAttempt(attemptedFullName: String, attemptedHandle: String, errorMsg: String) {
+        signupProtectionError = errorMsg
+        val dedupKey = "${attemptedFullName.trim().lowercase()}|${attemptedHandle.trim().lowercase()}"
+        if (dedupKey.isNotBlank() && lastReportedAttemptKey != dedupKey) {
+            lastReportedAttemptKey = dedupKey
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching {
+                    com.example.network.SupabaseClient.submitImpersonationReport(
+                        reporterId = "system",
+                        reportedId = "",
+                        attemptedName = attemptedFullName,
+                        attemptedUsername = attemptedHandle,
+                        reason = "Tried name: $attemptedFullName / username: $attemptedHandle"
+                    )
+                }
+            }
+        }
+    }
 
     // Resolved created account details for Step 4 -> Step 5 ("Account created!")
     val resolvedFinalEmail = remember(email) {
@@ -1742,6 +1814,11 @@ fun EmailThreeStepOnboardingScreen(
         }
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("email_three_step_onboarding_screen")
+    ) {
     if (activeBirthdatePickerType != null) {
         val pickerType = activeBirthdatePickerType!!
         AlertDialog(
@@ -2733,6 +2810,29 @@ fun EmailThreeStepOnboardingScreen(
                         color = Color(0xFF555560),
                         modifier = Modifier.testTag("auto_generated_locked_label")
                     )
+
+                    if (isReservedUsername) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Username reserved!",
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD32F2F),
+                            modifier = Modifier.testTag("auto_generated_username_reserved_error")
+                        )
+                    }
+                    if (isFakeOwnerClaim) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "This name + bio combination is reserved for the owner of MegaChat Go!",
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD32F2F),
+                            modifier = Modifier.testTag("fake_owner_claim_error")
+                        )
+                    }
                 }
 
                 // Section 4: Birthdate (Lists of Days, Months, and Years ending with currentYear + 13+ Age Check)
@@ -3005,14 +3105,46 @@ fun EmailThreeStepOnboardingScreen(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
+                val displayedStep3Error = when {
+                    isReservedUsername -> "Username reserved!"
+                    isFakeOwnerClaim -> "This name + bio combination is reserved for the owner of MegaChat Go!"
+                    else -> signupProtectionError
+                }
+                if (!displayedStep3Error.isNullOrBlank()) {
+                    Text(
+                        text = displayedStep3Error,
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFD32F2F),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .testTag("signup_step3_protection_error")
+                    )
+                }
+
                 Surface(
                     onClick = {
+                        val combinedAttemptName = "${fullName.trim()} ${surname.trim()}".trim()
+                        if (isReservedUsername) {
+                            reportBlockedSignupAttempt(combinedAttemptName, autoGeneratedUsername, "Username reserved!")
+                            android.widget.Toast.makeText(currentContext, "Username reserved!", android.widget.Toast.LENGTH_SHORT).show()
+                            return@Surface
+                        }
+                        if (isFakeOwnerClaim) {
+                            val msg = "This name + bio combination is reserved for the owner of MegaChat Go!"
+                            reportBlockedSignupAttempt(combinedAttemptName, autoGeneratedUsername, msg)
+                            android.widget.Toast.makeText(currentContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                            return@Surface
+                        }
                         if (isStep3Valid) {
                             showTermsRequiredError = false
+                            signupProtectionError = null
                             step = 4
                         }
                     },
-                    enabled = isStep3Valid,
+                    enabled = isStep3FieldsReady,
                     color = if (isStep3Valid) {
                         Color(0xFF430687)
                     } else {
@@ -3524,7 +3656,7 @@ fun EmailThreeStepOnboardingScreen(
         val isBottomContinueEnabled = when (step) {
             1 -> isStep1Valid
             2 -> isStep2Valid
-            3 -> isStep3Valid
+            3 -> isStep3FieldsReady
             else -> isStep4Valid
         }
 
@@ -3545,9 +3677,24 @@ fun EmailThreeStepOnboardingScreen(
             runCatching { Uri.parse(it) }.getOrNull()
         }
 
+        if (!signupProtectionError.isNullOrBlank()) {
+            Text(
+                text = signupProtectionError.orEmpty(),
+                fontFamily = InterFontFamily,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFD32F2F),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .testTag("signup_bottom_protection_error")
+            )
+        }
+
         // Bottom "⚡ Continue" Button (untouchable until current step's required fields are filled)
         Surface(
             onClick = {
+                val combinedAttemptName = "${fullName.trim()} ${surname.trim()}".trim()
                 when (step) {
                     1 -> {
                         if (isStep1Valid) step = 2
@@ -3556,11 +3703,52 @@ fun EmailThreeStepOnboardingScreen(
                         if (isStep2Valid) step = 3
                     }
                     3 -> {
-                        if (isStep3Valid) step = 4
+                        if (isReservedUsername) {
+                            reportBlockedSignupAttempt(combinedAttemptName, autoGeneratedUsername, "Username reserved!")
+                            android.widget.Toast.makeText(currentContext, "Username reserved!", android.widget.Toast.LENGTH_SHORT).show()
+                            return@Surface
+                        }
+                        if (isFakeOwnerClaim) {
+                            val msg = "This name + bio combination is reserved for the owner of MegaChat Go!"
+                            reportBlockedSignupAttempt(combinedAttemptName, autoGeneratedUsername, msg)
+                            android.widget.Toast.makeText(currentContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                            return@Surface
+                        }
+                        if (isStep3Valid) {
+                            signupProtectionError = null
+                            step = 4
+                        }
                     }
                     else -> {
+                        if (isReservedUsername || com.example.security.OwnerAccountProtection.isReservedUsername(resolvedFinalHandle)) {
+                            reportBlockedSignupAttempt(combinedAttemptName, resolvedFinalHandle, "Username reserved!")
+                            android.widget.Toast.makeText(currentContext, "Username reserved!", android.widget.Toast.LENGTH_SHORT).show()
+                            return@Surface
+                        }
+                        if (isFakeOwnerClaim) {
+                            val msg = "This name + bio combination is reserved for the owner of MegaChat Go!"
+                            reportBlockedSignupAttempt(combinedAttemptName, resolvedFinalHandle, msg)
+                            android.widget.Toast.makeText(currentContext, msg, android.widget.Toast.LENGTH_LONG).show()
+                            return@Surface
+                        }
                         if (!isStep4Valid || isSubmittingSignup) return@Surface
                         val chosenCountry = selectedWorldCountry ?: return@Surface
+                        val isOnlineNow = try {
+                            val cm = currentContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                            val net = cm?.activeNetwork
+                            val caps = if (net != null) cm.getNetworkCapabilities(net) else null
+                            caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                        } catch (_: Exception) {
+                            true
+                        }
+                        if (!isOnlineNow) {
+                            android.widget.Toast.makeText(
+                                currentContext,
+                                "Check your Internet connection and try again",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                            return@Surface
+                        }
                         onCountrySelected?.invoke(chosenCountry)
                         isSubmittingSignup = true
                         onWireSignupFinalStep?.invoke(
@@ -3572,14 +3760,26 @@ fun EmailThreeStepOnboardingScreen(
                             dobState, // 15-08-2000
                             countryState, // Botswana
                             selectedGender, // Gender
-                            avatarUrlState.value // immediately uploaded avatar URL
-                        ) { generatedUsername ->
-                            isSubmittingSignup = false
-                            // Navigate to Home -> will be @tebogo_seroke
-                            println(generatedUsername)
-                            generatedUsernameState = generatedUsername
-                            step = 5
-                        }
+                            avatarUrlState.value, // immediately uploaded avatar URL
+                            { generatedUsername ->
+                                isSubmittingSignup = false
+                                println(generatedUsername)
+                                generatedUsernameState = generatedUsername
+                                step = 5
+                            },
+                            { friendlyErr ->
+                                isSubmittingSignup = false
+                                val safeMsg = com.example.network.SupabaseClient.sanitizeAuthErrorMessageForUi(
+                                    friendlyErr,
+                                    "Check your Internet connection and try again"
+                                )
+                                android.widget.Toast.makeText(
+                                    currentContext,
+                                    safeMsg,
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
                     }
                 }
             },
@@ -3657,6 +3857,7 @@ fun EmailThreeStepOnboardingScreen(
                 color = Color(0xFF8A8A93)
             )
         }
+    }
     }
 }
 
@@ -4558,6 +4759,11 @@ fun WelcomeToMegaChatScreen(
             .background(Color(0xFF390873))
             .testTag("create_new_account_screen")
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("welcome_to_megachat_screen")
+        ) {
         // 1. Top Half: Purple Wave + Bokeh Hero Section with 3D Chat Bubble & Golden Lightning Bolt
         Box(
             modifier = Modifier
@@ -4851,6 +5057,7 @@ fun WelcomeToMegaChatScreen(
             }
         }
     }
+}
 }
 
 private enum class WelcomeFeatureIconType {

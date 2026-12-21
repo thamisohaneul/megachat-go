@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MegaChat Push Notification Colors (Dark Mode) -->
+    <color name="notif_card_bg">#FF1A1A1A</color>
+    <color name="notif_sender_name">#FFFFFFFF</color>
+    <color name="notif_time_text">#FF9CA3AF</color>
+    <color name="notif_body_text">#FFD1D5DB</color>
+    <color name="notif_divider">#FF2E2E2E</color>
+    <color name="notif_action_text">#FFE5E7EB</color>
+    <color name="notif_reply_bar_bg">#FF5B21B6</color>
+    <color name="notif_clear_pill_bg">#FF2D2D2D</color>
+    <color name="notif_clear_pill_text">#FFFFFFFF</color>
+    <color name="notif_settings_tint">#FF9CA3AF</color>
+</resources>

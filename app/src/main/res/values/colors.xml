@@ -7,4 +7,17 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <!-- MegaChat Push Notification Colors (Light Mode) -->
+    <color name="notif_card_bg">#FFFFFFFF</color>
+    <color name="notif_sender_name">#FF000000</color>
+    <color name="notif_time_text">#FF6B7280</color>
+    <color name="notif_body_text">#FF374151</color>
+    <color name="notif_divider">#FFE5E7EB</color>
+    <color name="notif_action_text">#FF1F2937</color>
+    <color name="notif_reply_bar_bg">#FF5B21B6</color>
+    <color name="notif_clear_pill_bg">#FFF3F4F6</color>
+    <color name="notif_clear_pill_text">#FF1F2937</color>
+    <color name="notif_settings_tint">#FF4B5563</color>
+    <color name="splash_deep_purple">#FF3B0582</color>
 </resources>

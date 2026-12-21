@@ -29,6 +29,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
@@ -127,25 +130,33 @@ fun SettingsScreen(
     onSelectLanguage: (String) -> Unit = {},
     onOpenHelpScreen: (() -> Unit)? = null,
     onOpenInviteFriendScreen: (() -> Unit)? = null,
+    onOpenVerificationInsightScreen: (() -> Unit)? = null,
+    onOpenGetVerifiedScreen: () -> Unit = {},
+    onOpenProfile: ((String) -> Unit)? = null,
+    onOpenOwnerReportsScreen: (() -> Unit)? = null,
+    onOpenOwnerInsightsScreen: (() -> Unit)? = null,
+    isOwnerToolsVisible: Boolean = profile.isOwner,
+    onUserUnbanned: ((String) -> Unit)? = null,
     onOpenAuthScreen: () -> Unit,
     onLogout: (() -> Unit)? = null,
+    onOpenAppearanceScreen: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val dataStoreLangCode by LanguagePreferencesDataStore
         .observeLanguageCode(context)
         .collectAsStateWithLifecycle(initialValue = profile.appLanguageCode)
-    var localLanguageCode by remember(profile.appLanguageCode) {
-        mutableStateOf(profile.appLanguageCode.ifBlank { "en" })
+    val activeAmbientLang = com.example.data.LocalAppLanguage.current
+    var localLanguageCode by remember(activeAmbientLang.code, profile.appLanguageCode) {
+        mutableStateOf(activeAmbientLang.code.ifBlank { profile.appLanguageCode.ifBlank { "en" } })
     }
     LaunchedEffect(dataStoreLangCode) {
-        if (dataStoreLangCode.isNotBlank()) {
+        if (dataStoreLangCode.isNotBlank() && localLanguageCode.isBlank()) {
             localLanguageCode = dataStoreLangCode
         }
     }
-    val currentLanguage = remember(localLanguageCode) {
-        AppLanguage.fromCodeOrName(localLanguageCode)
-    }
+    val currentLanguage = activeAmbientLang
+    val s = currentLanguage.localizedStrings
 
     var activeSheet by remember { mutableStateOf<ActiveSettingsSheet?>(null) }
     var showInlineAccountSettings by remember { mutableStateOf(false) }
@@ -157,7 +168,31 @@ fun SettingsScreen(
     var showInlineHelpSettings by remember { mutableStateOf(false) }
     var showInlineInviteFriendSettings by remember { mutableStateOf(false) }
     var showInlineLoggedInAccounts by remember { mutableStateOf(false) }
+    var showInlineVerificationInsight by remember { mutableStateOf(false) }
+    var showInlineImpersonationReports by remember { mutableStateOf(false) }
+    var showInlineMaintenanceUpdates by remember { mutableStateOf(false) }
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
+
+    val showOwnerAdmin = profile.isOwner || isOwnerToolsVisible
+
+    if (profile.isOwner && showInlineMaintenanceUpdates) {
+        MaintenanceUpdatesScreen(
+            isDarkMode = profile.isDarkMode,
+            cardBackground = MaterialTheme.colorScheme.surface,
+            dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            onBack = { showInlineMaintenanceUpdates = false }
+        )
+        return
+    }
+
+    if (showOwnerAdmin && showInlineImpersonationReports) {
+        OwnerImpersonationReportsScreen(
+            onBack = { showInlineImpersonationReports = false },
+            onOpenProfile = onOpenProfile,
+            onUserUnbanned = onUserUnbanned
+        )
+        return
+    }
 
     if (showInlineLoggedInAccounts) {
         LoggedInAccountsScreen(
@@ -246,6 +281,18 @@ fun SettingsScreen(
         return
     }
 
+    if (showInlineVerificationInsight) {
+        VerificationInsightScreen(
+            profile = profile,
+            onOpenGetVerified = {
+                showInlineVerificationInsight = false
+                onOpenGetVerifiedScreen()
+            },
+            onBack = { showInlineVerificationInsight = false }
+        )
+        return
+    }
+
     BackHandler {
         if (showLogoutConfirmDialog) {
             showLogoutConfirmDialog = false
@@ -314,7 +361,7 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = "Settings",
+                        text = s.settingsTitle,
                         fontFamily = InterFontFamily,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
@@ -388,29 +435,20 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.width(16.dp))
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    com.example.ui.components.OwnerNameBadge(
+                        name = profile.name,
+                        isVerified = profile.isOwner || (profile.isVerified && !com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil)),
+                        isOwner = profile.isOwner,
+                        handle = profile.handle,
+                        userId = profile.id,
+                        fontFamily = InterFontFamily,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        badgeSize = 18.dp,
+                        badgeLeadingSpacing = 6.dp,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = profile.name,
-                            fontFamily = InterFontFamily,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (profile.hasPurchasedVerifiedBadge) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Filled.Verified,
-                                contentDescription = "Verified Profile",
-                                tint = DeepPurplePrimary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
+                    )
 
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -419,6 +457,115 @@ fun SettingsScreen(
                         modifier = Modifier.size(24.dp)
                     )
                 }
+            }
+
+            if (showOwnerAdmin) {
+                Text(
+                    text = "OWNER ADMINISTRATION",
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF4A0E8A),
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
+                )
+                Surface(
+                    color = cardBackground,
+                    shape = RoundedCornerShape(20.dp),
+                    shadowElevation = if (profile.isDarkMode) 0.dp else 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        WhatsAppStyleSettingsRow(
+                            title = "Impersonation reports",
+                            subtitle = "Review flagged accounts & impersonation queue",
+                            badgeColor = Color(0xFF4A0E8A),
+                            iconContent = {
+                                Icon(
+                                    imageVector = Icons.Filled.Security,
+                                    contentDescription = "Impersonation reports",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            },
+                            onClick = {
+                                if (onOpenOwnerReportsScreen != null) {
+                                    onOpenOwnerReportsScreen()
+                                } else {
+                                    showInlineImpersonationReports = true
+                                }
+                            },
+                            testTag = "settings_row_owner_impersonation_reports"
+                        )
+                        if (profile.isOwner) {
+                            SettingsRowDivider(dividerColor)
+                            WhatsAppStyleSettingsRow(
+                                title = "Maintenance updates",
+                                subtitle = "Maintenance mode & broadcast push",
+                                badgeColor = Color(0xFF4A0E8A),
+                                iconContent = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Build,
+                                        contentDescription = "Maintenance updates",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                },
+                                onClick = { showInlineMaintenanceUpdates = true },
+                                testTag = "settings_row_owner_maintenance_updates"
+                            )
+                            SettingsRowDivider(dividerColor)
+                            val ownerAvatarUrl = profile.avatarResName.trim()
+                            var ownerAvatarFailed by remember(ownerAvatarUrl) { mutableStateOf(false) }
+                            val hasOwnerAvatar = ownerAvatarUrl.startsWith("http", ignoreCase = true) && !ownerAvatarFailed
+                            WhatsAppStyleSettingsRow(
+                                title = "MegaChat Insights",
+                                subtitle = "Users, revenue, countries and growth",
+                                badgeColor = Color(0xFF4A0E8A),
+                                iconContent = {
+                                    if (hasOwnerAvatar) {
+                                        Box(modifier = Modifier.size(40.dp)) {
+                                            coil.compose.AsyncImage(
+                                                model = ownerAvatarUrl,
+                                                contentDescription = "Owner Insights",
+                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                                onError = { ownerAvatarFailed = true },
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                            )
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .align(Alignment.BottomEnd)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF4A0E8A))
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.BarChart,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(10.dp)
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.BarChart,
+                                            contentDescription = "MegaChat Insights",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                },
+                                onClick = { onOpenOwnerInsightsScreen?.invoke() },
+                                testTag = "settings_row_owner_megachat_insights"
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             // 2. Group 1 Card: Account, Privacy, Chats, Wallpaper
@@ -430,8 +577,8 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     WhatsAppStyleSettingsRow(
-                        title = "Account",
-                        subtitle = "Security notifications, change number",
+                        title = s.accountTitle,
+                        subtitle = s.accountSubtitle,
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
@@ -452,9 +599,52 @@ fun SettingsScreen(
                     )
                     SettingsRowDivider(dividerColor)
 
+                    val isInsightActive = profile.isOwner || (profile.isVerified && !com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil))
                     WhatsAppStyleSettingsRow(
-                        title = "Privacy",
-                        subtitle = "Read receipts, chat lock, profile picture, story, groups",
+                        title = "Verification insight",
+                        subtitle = if (profile.isOwner) "MegaChat Premium • Owner • Forever" else if (isInsightActive) "MegaChat Premium • Active" else "MegaChat Premium • P39 / month",
+                        badgeColor = DeepPurpleVerifiedColor,
+                        iconContent = {
+                            Icon(
+                                imageVector = Icons.Filled.Verified,
+                                contentDescription = "Verification insight",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        },
+                        onClick = {
+                            if (onOpenVerificationInsightScreen != null) {
+                                onOpenVerificationInsightScreen()
+                            } else {
+                                showInlineVerificationInsight = true
+                            }
+                        },
+                        testTag = "settings_row_verification_insight"
+                    )
+                    SettingsRowDivider(dividerColor)
+
+                    if (onOpenAppearanceScreen != null) {
+                        WhatsAppStyleSettingsRow(
+                            title = "Appearance",
+                            subtitle = "Chat theme & bubbles",
+                            badgeColor = BadgeVibrantPurple,
+                            iconContent = {
+                                Icon(
+                                    imageVector = Icons.Filled.Palette,
+                                    contentDescription = "Appearance",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            },
+                            onClick = onOpenAppearanceScreen,
+                            testTag = "settings_row_appearance"
+                        )
+                        SettingsRowDivider(dividerColor)
+                    }
+
+                    WhatsAppStyleSettingsRow(
+                        title = s.privacyTitle,
+                        subtitle = s.privacySubtitle,
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
@@ -476,8 +666,8 @@ fun SettingsScreen(
                     SettingsRowDivider(dividerColor)
 
                     WhatsAppStyleSettingsRow(
-                        title = "Chats",
-                        subtitle = "Theme mode, chat theme, media visibility, font size",
+                        title = s.chatsTitle,
+                        subtitle = s.chatsSubtitle,
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
@@ -508,8 +698,8 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     WhatsAppStyleSettingsRow(
-                        title = "Notifications",
-                        subtitle = "Messages, groups & story tones",
+                        title = s.notificationsTitle,
+                        subtitle = s.notificationsSubtitle,
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
@@ -531,8 +721,8 @@ fun SettingsScreen(
                     SettingsRowDivider(dividerColor)
 
                     WhatsAppStyleSettingsRow(
-                        title = "Storage and data",
-                        subtitle = "Data saver, network usage, media upload & auto-download quality",
+                        title = s.storageTitle,
+                        subtitle = s.storageSubtitle,
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             StorageCylinderBadgeIcon()
@@ -549,17 +739,17 @@ fun SettingsScreen(
                     SettingsRowDivider(dividerColor)
 
                     WhatsAppStyleSettingsRow(
-                        title = if (currentLanguage.code == "en") {
-                            "App language"
+                        title = s.appLanguageTitle,
+                        subtitle = if (currentLanguage.nativeName.equals(currentLanguage.englishName, ignoreCase = true)) {
+                            currentLanguage.englishName
                         } else {
-                            "App language • ${currentLanguage.localizedStrings.appLanguageTitle}"
+                            "${currentLanguage.nativeName} • ${currentLanguage.englishName}"
                         },
-                        subtitle = "${currentLanguage.englishName} (${currentLanguage.nativeName}) ${currentLanguage.flagEmoji}",
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
                                 imageVector = Icons.Filled.Language,
-                                contentDescription = "App language",
+                                contentDescription = s.appLanguageTitle,
                                 tint = Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -585,8 +775,8 @@ fun SettingsScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     WhatsAppStyleSettingsRow(
-                        title = "Help and feedback",
-                        subtitle = "Help Centre, Send Feedback, Terms of Service, Privacy Policy",
+                        title = s.helpTitle,
+                        subtitle = s.helpSubtitle,
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
@@ -608,8 +798,8 @@ fun SettingsScreen(
                     SettingsRowDivider(dividerColor)
 
                     WhatsAppStyleSettingsRow(
-                        title = "Invite a friend",
-                        subtitle = "Share link (${buildLoggedAccountShareLink(profile)}) & search device contacts",
+                        title = s.inviteFriendTitle,
+                        subtitle = "${s.inviteSubtitle} (${buildLoggedAccountShareLink(profile)})",
                         badgeColor = BadgeDeepIndigo,
                         iconContent = {
                             Icon(
@@ -639,14 +829,14 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 WhatsAppStyleSettingsRow(
-                    title = "Log out",
-                    subtitle = "Switch or manage logged-in accounts",
+                    title = s.logoutTitle,
+                    subtitle = s.logoutSubtitle,
                     badgeColor = MissedCallRed,
                     titleColor = MissedCallRed,
                     iconContent = {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Log out",
+                            contentDescription = s.logoutTitle,
                             tint = Color.White,
                             modifier = Modifier.size(21.dp)
                         )
@@ -711,7 +901,7 @@ fun SettingsScreen(
             onDismissRequest = { showLogoutConfirmDialog = false },
             title = {
                 Text(
-                    text = "Log out",
+                    text = s.logoutTitle,
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
@@ -719,7 +909,7 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "Are you sure you want to log out from MegaChat",
+                    text = s.logoutConfirmMessage,
                     fontFamily = InterFontFamily,
                     fontSize = 14.5.sp,
                     modifier = Modifier.testTag("logout_confirmation_message")
@@ -739,7 +929,7 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("logout_confirm_button")
                 ) {
                     Text(
-                        text = "Log out",
+                        text = s.logoutTitle,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
@@ -751,7 +941,7 @@ fun SettingsScreen(
                     modifier = Modifier.testTag("logout_cancel_button")
                 ) {
                     Text(
-                        text = "Cancel",
+                        text = s.cancelLabel,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.SemiBold
                     )

@@ -27,7 +27,7 @@ android {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
+     storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
@@ -73,20 +73,35 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+configurations.all {
+  resolutionStrategy.eachDependency {
+    if (requested.group == "com.google.firebase" && requested.name == "firebase-messaging-ktx") {
+      useTarget("com.google.firebase:firebase-messaging:24.1.0")
+      because("Firebase -ktx libraries were merged into the main artifacts in recent Firebase BoM releases")
+    }
+  }
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
+  implementation(platform(libs.firebase.bom))
+  implementation("com.google.firebase:firebase-messaging")
+  implementation("com.google.firebase:firebase-messaging-ktx")
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.camera.camera2)
   implementation(libs.androidx.camera.core)
   implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.video)
   implementation(libs.androidx.camera.view)
   implementation(libs.zxing.core)
+  implementation(libs.livekit.android)
+  implementation(libs.livekit.compose.components)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.androidx.compose.material)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)
@@ -100,11 +115,15 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation("androidx.media3:media3-exoplayer:1.2.0")
+  implementation("androidx.media3:media3-ui:1.2.0")
+  implementation("androidx.media3:media3-transformer:1.2.0")
+  implementation("androidx.media3:media3-effect:1.2.0")
   // implementation(libs.converter.moshi)
   implementation(libs.converter.kotlinx.serialization)
   implementation(libs.kotlinx.serialization.json)
-  // implementation(libs.firebase.ai)
-  implementation(libs.google.generativeai)
+  implementation(libs.firebase.ai)
+  // implementation(libs.google.generativeai)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 
@@ -114,8 +133,8 @@ dependencies {
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
-  // implementation(libs.firebase.appcheck.recaptcha)
-  // implementation(libs.firebase.appcheck.debug)
+  implementation(libs.firebase.appcheck.recaptcha)
+  implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)

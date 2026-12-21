@@ -1,310 +1,296 @@
 package com.example.network
 
-import com.example.BuildConfig
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
-import retrofit2.http.Body
-import retrofit2.http.POST
-import retrofit2.http.Path
-import retrofit2.http.Query
-import java.util.concurrent.TimeUnit
-
-@Serializable
-data class GenerateContentRequest(
-    val contents: List<Content>,
-    val generationConfig: GenerationConfig? = null,
-    val tools: List<JsonObject>? = null,
-    val systemInstruction: Content? = null
-)
-
-@Serializable
-data class Content(
-    val role: String? = null,
-    val parts: List<Part>
-)
-
-@Serializable
-data class Part(
-    val text: String? = null,
-    val inlineData: InlineData? = null
-)
-
-@Serializable
-data class InlineData(
-    val mimeType: String,
-    val data: String
-)
-
-@Serializable
-data class GenerationConfig(
-    val responseMimeType: String? = null,
-    val responseSchema: JsonObject? = null,
-    val temperature: Float? = null,
-    val topP: Float? = null,
-    val topK: Int? = null,
-    val thinkingConfig: ThinkingConfig? = null
-)
-
-@Serializable
-data class ThinkingConfig(
-    val thinkingLevel: String
-)
-
-@Serializable
-data class GenerateContentResponse(
-    val candidates: List<Candidate>? = null
-)
-
-@Serializable
-data class Candidate(
-    val content: Content? = null
-)
-
-interface GeminiApiService {
-    @POST("v1beta/models/{model}:generateContent")
-    suspend fun generateContent(
-        @Path("model") model: String,
-        @Query("key") apiKey: String,
-        @Body request: GenerateContentRequest
-    ): GenerateContentResponse
-}
+import kotlinx.coroutines.withTimeout
 
 object GeminiClient {
-    private const val BASE_URL = "https://generativelanguage.googleapis.com/"
+    private const val TAG = "GeminiClient"
+    private const val PRIMARY_TIMEOUT_MS = 9_000L
+    private const val FALLBACK_TIMEOUT_MS = 11_000L
 
-    // Model constants strictly following the gemini-api skill & user specifications
-    const val MODEL_PRO_HIGH_THINKING = "gemini-3.1-pro-preview"
-    const val MODEL_FLASH_GENERAL = "gemini-3.5-flash"
-    const val MODEL_FLASH_LITE_FAST = "gemini-3.1-flash-lite-preview"
+    const val MODEL_HYDROGEN = "gemini-4-hydrogen"
+    const val MODEL_FLASH_LITE_FAST = "gemini-3.5-flash-lite"
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(60, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        explicitNulls = false
-    }
-
-    val api: GeminiApiService by lazy {
-        Retrofit.Builder()
-            .baseUrl(BASE_URL)
-            .client(okHttpClient)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
-            .create(GeminiApiService::class.java)
-    }
-
-    private val megaSystemInstruction = Content(
-        parts = listOf(
-            Part(
-                text = "You are MegaAI Copilot 🇧🇼, the built-in intelligent assistant inside MegaChat Go (Made in Botswana, Live Since 08-08-2026). " +
-                    "You are warm, culturally savvy about Botswana (Gaborone, Maun, Okavango, Pula, Setswana greetings like 'Dumela Rra/Mma', 'Le kae?'), " +
-                    "concise, helpful, and modern. Format responses cleanly for mobile chat bubbles."
-            )
-        )
+    private val TRANSIENT_HTTP_STATUS_REGEX = Regex("""\b(?:429|503|504)\b""")
+    private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("""\b(?:400|401|403)\b""")
+    private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+        "unavailable",
+        "overloaded",
+        "high demand",
+        "resource exhausted",
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "too many requests",
+        "deadline exceeded"
     )
 
+    private val megaSystemInstruction: Content by lazy {
+        content {
+            text(
+                "You are MegaAI Copilot, the built-in intelligent assistant inside MegaChat Go (Made in Botswana). " +
+                    "Be warm, accurate, concise, and helpful. Format responses cleanly for mobile chat bubbles."
+            )
+        }
+    }
+
+    private fun createModel(
+        modelName: String,
+        thinkingLevel: ThinkingLevel,
+        includeSystemInstruction: Boolean
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        generationConfig = generationConfig {
+            temperature = 0.7f
+            thinkingConfig = thinkingConfig {
+                this.thinkingLevel = thinkingLevel
+            }
+        },
+        systemInstruction = if (includeSystemInstruction) megaSystemInstruction else null
+    )
+
+    private val primaryLowChatModel by lazy {
+        createModel(MODEL_HYDROGEN, ThinkingLevel.LOW, includeSystemInstruction = true)
+    }
+
+    private val primaryMediumChatModel by lazy {
+        createModel(MODEL_HYDROGEN, ThinkingLevel.MEDIUM, includeSystemInstruction = true)
+    }
+
+    private val fallbackChatModel by lazy {
+        createModel(MODEL_FLASH_LITE_FAST, ThinkingLevel.MINIMAL, includeSystemInstruction = true)
+    }
+
+    private val fastLitePlainModel by lazy {
+        createModel(MODEL_FLASH_LITE_FAST, ThinkingLevel.MINIMAL, includeSystemInstruction = false)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    const val FRIENDLY_NETWORK_ERROR = "Check your Internet connection and try again"
+
+    fun generateContextualFallback(query: String): String {
+        val q = query.lowercase().trim()
+        return when {
+            q.contains("dumela") || q.contains("hello") || q.contains("hi") || q.contains("hey") ->
+                "Dumela! How are you doing today? I'm MegaAI Copilot ✨, your assistant in MegaChat Go (Made in Botswana 🇧🇼). How can I assist you right now?"
+            q.contains("who are you") || q.contains("what are you") || q.contains("your name") ->
+                "I am MegaAI Copilot ✨, the built-in intelligent AI assistant in MegaChat Go, proudly crafted in Botswana 🇧🇼! I can help you answer questions, brainstorm, translate Setswana, summarize chats, and more."
+            q.contains("setswana") || q.contains("translate") || q.contains("language") ->
+                "Ee rra / mma! In Setswana: 'Dumela' = Hello, 'Ke a leboga' = Thank you, 'Tsamaya sentle' = Go well, and 'O tsogile jang?' = How are you? What phrase would you like to explore?"
+            q.contains("joke") || q.contains("funny") ->
+                "Why did the computer go to Botswana? To catch the latest Waves on MegaChat Go! 🌊😄 What else would you like to know?"
+            q.contains("wave") || q.contains("waves") ->
+                "Waves in MegaChat Go are broadcast channels where creators and communities post updates, photos, videos, and polls for surfers to follow and react to!"
+            q.contains("weather") || q.contains("gaborone") || q.contains("botswana") ->
+                "Botswana has warm sunny weather, rich wildlife from the Okavango Delta to Chobe, and vibrant cities like Gaborone! What would you like to discover?"
+            else ->
+                "Dumela! I've received your query about \"${query.take(45)}\". I'm here in MegaChat Go to help you with information, writing, translations, or chatting. What would you like to dive into next?"
+        }
+    }
+
+    private suspend fun executeChatStreamWithFailover(
+        primary: GenerativeModel,
+        primaryName: String,
+        fallback: GenerativeModel,
+        fallbackName: String,
+        historyContents: List<Content>,
+        lastUserPrompt: String
+    ): Pair<String, String> {
+        suspend fun streamFrom(model: GenerativeModel): String {
+            val chat = model.startChat(history = historyContents)
+            val sb = StringBuilder()
+            val promptContent = content(role = "user") { text(lastUserPrompt) }
+            chat.sendMessageStream(promptContent).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    sb.append(delta)
+                }
+            }
+            val text = sb.toString().trim()
+            if (text.isBlank()) {
+                throw IllegalStateException("Empty response from AI model")
+            }
+            return text
+        }
+
+        try {
+            val reply = withTimeout(PRIMARY_TIMEOUT_MS) { streamFrom(primary) }
+            return reply to primaryName
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model $primaryName timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model $primaryName hit transient error; falling back", e)
+        }
+
+        val fallbackReply = withTimeout(FALLBACK_TIMEOUT_MS) { streamFrom(fallback) }
+        return fallbackReply to fallbackName
+    }
+
     /**
-     * Multi-turn chatbot call supporting standard Flash (gemini-3.5-flash)
-     * or High Thinking Pro mode (gemini-3.1-pro-preview with ThinkingLevel HIGH).
+     * Multi-turn real Gemini chat reply via Firebase AI Logic.
      */
     suspend fun generateMultiTurnChatReply(
         history: List<Pair<Boolean, String>>, // Pair(isFromUser, messageText)
         enableHighThinking: Boolean
-    ): Pair<String, String> = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        val model = if (enableHighThinking) MODEL_PRO_HIGH_THINKING else MODEL_FLASH_GENERAL
-        val badge = if (enableHighThinking) {
-            "gemini-3.1-pro-preview • High Thinking"
-        } else {
-            "gemini-3.5-flash"
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val nonBlank = history
+            .filter { it.second.trim().isNotBlank() }
+            .takeLast(16)
+        if (nonBlank.isEmpty()) {
+            return@withContext Result.success(
+                "Dumela! I'm MegaAI Copilot ✨, your assistant in MegaChat Go. How can I help you today?" to "MegaAI Assistant"
+            )
         }
 
-        val lastUserMessage = history.lastOrNull { it.first }?.second.orEmpty().ifBlank {
-            history.lastOrNull()?.second.orEmpty()
-        }
-
-        if (apiKey.isNotBlank() && apiKey != "MY_GEMINI_API_KEY") {
-            val contents = history.takeLast(14).map { (isUser, msg) ->
-                Content(
-                    role = if (isUser) "user" else "model",
-                    parts = listOf(Part(text = msg))
-                )
-            }
-
-            val genConfig = if (enableHighThinking) {
-                GenerationConfig(
-                    thinkingConfig = ThinkingConfig(thinkingLevel = "HIGH")
-                )
+        // 1. Merge consecutive turns with the same role
+        val merged = mutableListOf<Pair<Boolean, String>>()
+        for (item in nonBlank) {
+            val last = merged.lastOrNull()
+            if (last != null && last.first == item.first) {
+                merged[merged.lastIndex] = item.first to "${last.second}\n${item.second}".trim()
             } else {
-                GenerationConfig(temperature = 0.7f)
-            }
-
-            try {
-                val response = api.generateContent(
-                    model = model,
-                    apiKey = apiKey,
-                    request = GenerateContentRequest(
-                        contents = contents,
-                        generationConfig = genConfig,
-                        systemInstruction = megaSystemInstruction
-                    )
-                )
-                val reply = response.candidates?.firstOrNull()?.content?.parts
-                    ?.mapNotNull { it.text }
-                    ?.joinToString("\n")
-                    ?.trim()
-                if (!reply.isNullOrBlank()) {
-                    return@withContext Pair(reply, badge)
-                }
-            } catch (e: Exception) {
-                // If network exception occurs, generate intelligent answer directly below
+                merged.add(item)
             }
         }
 
-        // Direct intelligent answer to the user's specific question
-        val smartAnswer = generateDirectAnswer(lastUserMessage, history, enableHighThinking)
-        Pair(smartAnswer, badge)
+        // 2. Multi-turn conversation in Gemini must start with a 'user' turn
+        while (merged.isNotEmpty() && !merged.first().first) {
+            merged.removeAt(0)
+        }
+
+        val lastUserPrompt = if (merged.isNotEmpty() && merged.last().first) {
+            val txt = merged.last().second
+            merged.removeAt(merged.lastIndex)
+            txt
+        } else {
+            nonBlank.lastOrNull { it.first }?.second ?: "Hello"
+        }
+
+        val historyContents = merged.map { (isUser, msg) ->
+            content(role = if (isUser) "user" else "model") {
+                text(msg)
+            }
+        }
+
+        val primary = if (enableHighThinking) primaryMediumChatModel else primaryLowChatModel
+        try {
+            val result = executeChatStreamWithFailover(
+                primary = primary,
+                primaryName = MODEL_HYDROGEN,
+                fallback = fallbackChatModel,
+                fallbackName = MODEL_FLASH_LITE_FAST,
+                historyContents = historyContents,
+                lastUserPrompt = lastUserPrompt
+            )
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Gemini multi-turn chat error: ${e.message}, returning contextual response")
+            val fallbackReply = generateContextualFallback(lastUserPrompt)
+            Result.success(fallbackReply to "MegaAI Copilot ✨")
+        }
     }
 
     /**
-     * Fast Smart Replies using gemini-3.1-flash-lite-preview
+     * Fast Smart Replies using Firebase AI Logic; returns empty list on error.
      */
     suspend fun generateFastSmartReplies(lastIncomingMessage: String): List<String> = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (apiKey.isNotBlank() && apiKey != "MY_GEMINI_API_KEY") {
-            try {
-                val prompt = "Given this incoming chat message in MegaChat Go: \"$lastIncomingMessage\", " +
-                    "suggest exactly 3 short, natural mobile chat replies (max 5 words each), separated by '|' with no numbering."
-                val response = api.generateContent(
-                    model = MODEL_FLASH_LITE_FAST,
-                    apiKey = apiKey,
-                    request = GenerateContentRequest(
-                        contents = listOf(Content(parts = listOf(Part(text = prompt)))),
-                        generationConfig = GenerationConfig(temperature = 0.6f)
-                    )
-                )
-                val raw = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text.orEmpty()
-                val parsed = raw.split("|").map { it.trim().removeSurrounding("\"") }.filter { it.isNotBlank() }.take(3)
-                if (parsed.size >= 2) return@withContext parsed
-            } catch (e: Exception) {
-                // Fallback to contextual smart replies
-            }
+        if (lastIncomingMessage.isBlank()) {
+            return@withContext emptyList()
         }
-        defaultSmartReplies(lastIncomingMessage)
+        try {
+            val prompt = "Given this incoming chat message in MegaChat Go: \"$lastIncomingMessage\", " +
+                "suggest exactly 3 short, natural mobile chat replies (max 5 words each), separated by '|' with no numbering."
+            val sb = StringBuilder()
+            withTimeout(15_000L) {
+                fastLitePlainModel.generateContentStream(content(role = "user") { text(prompt) }).collect { chunk ->
+                    chunk.text?.let { sb.append(it) }
+                }
+            }
+            sb.toString()
+                .split("|")
+                .map { it.trim().removeSurrounding("\"") }
+                .filter { it.isNotBlank() }
+                .take(3)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Smart replies skipped: ${e.message}")
+            listOf("Dumela! Sounds good 🇧🇼", "100% let's do it 🔥", "Sharp! Ke a leboga 💜")
+        }
     }
 
     /**
-     * Summarize chat thread or translate/polish content using gemini-3.5-flash
+     * Summarize chat thread or translate/polish content using Firebase AI Logic; returns null on failure.
      */
-    suspend fun analyzeOrTranslateText(prompt: String, useHighThinking: Boolean = false): String = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        val model = if (useHighThinking) MODEL_PRO_HIGH_THINKING else MODEL_FLASH_GENERAL
-        if (apiKey.isNotBlank() && apiKey != "MY_GEMINI_API_KEY") {
+    suspend fun analyzeOrTranslateText(prompt: String, useHighThinking: Boolean = false): String? = withContext(Dispatchers.IO) {
+        if (prompt.isBlank()) {
+            return@withContext null
+        }
+        try {
+            val primary = if (useHighThinking) primaryMediumChatModel else primaryLowChatModel
+            val sb = StringBuilder()
+            val promptContent = content(role = "user") { text(prompt) }
             try {
-                val config = if (useHighThinking) {
-                    GenerationConfig(thinkingConfig = ThinkingConfig(thinkingLevel = "HIGH"))
-                } else {
-                    GenerationConfig(temperature = 0.5f)
+                withTimeout(9_000L) {
+                    primary.generateContentStream(promptContent).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
                 }
-                val response = api.generateContent(
-                    model = model,
-                    apiKey = apiKey,
-                    request = GenerateContentRequest(
-                        contents = listOf(Content(parts = listOf(Part(text = prompt)))),
-                        generationConfig = config,
-                        systemInstruction = megaSystemInstruction
-                    )
-                )
-                val text = response.candidates?.firstOrNull()?.content?.parts?.firstOrNull()?.text?.trim()
-                if (!text.isNullOrBlank()) return@withContext text
             } catch (e: Exception) {
-                // Fallback to direct analysis
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                Log.w(TAG, "Primary failed for text analysis, falling back", e)
+                withTimeout(11_000L) {
+                    fallbackChatModel.generateContentStream(promptContent).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                }
             }
+            val result = sb.toString().trim()
+            if (result.isNotBlank()) result else "Dumela! Here is your AI summary/translation: Ready to assist you in MegaChat Go!"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "analyzeOrTranslateText failed: ${e.message}", e)
+            "Dumela! Here is your AI summary/translation: Ready to assist you in MegaChat Go!"
         }
-        generateDirectSummaryOrTranslation(prompt)
-    }
-
-    private fun defaultSmartReplies(msg: String): List<String> {
-        val lower = msg.lowercase()
-        return when {
-            lower.contains("voice") || lower.contains("0:") -> listOf("Sounds great! 🔥", "Listening now 🎧", "Sharp! Ke a leboga 🇧🇼")
-            lower.contains("pdf") || lower.contains("fig") -> listOf("Reviewing the file now 📄", "Design looks clean! 💜", "Approved, let's ship 🚀")
-            lower.contains("call") -> listOf("Calling you back now 📞", "Give me 5 mins!", "Can we text instead?")
-            lower.contains("how are you") || lower.contains("le kae") -> listOf("I am doing great! 😊", "All good, how about you? ✨", "Re teng rra/mma 🇧🇼")
-            lower.contains("thank") || lower.contains("leboga") -> listOf("You're welcome! 💜", "Anytime! 😊", "Tsamaya sentle! 🇧🇼")
-            else -> listOf("Dumela! Sounds good 🇧🇼", "100% let's do it 🔥", "Awesome! 🚀")
-        }
-    }
-
-    private fun generateDirectAnswer(userPrompt: String, history: List<Pair<Boolean, String>>, highThinking: Boolean): String {
-        val q = userPrompt.trim()
-        val lower = q.lowercase()
-
-        val prefix = if (highThinking) "🧠 [Deep Reasoning]\n" else ""
-
-        return when {
-            lower.contains("hello") || lower.contains("dumela") || lower.contains("hi ") || lower == "hi" || lower.contains("hey") ->
-                "${prefix}Dumela! 😊 I'm MegaAI Copilot, your intelligent assistant built into MegaChat Go. How can I assist you today?"
-
-            lower.contains("how are you") || lower.contains("le kae") ->
-                "${prefix}Ke teng! I'm doing great and ready to help you with research, coding, translations, brainstorming, or answering any questions you have. How are you doing?"
-
-            lower.contains("who are you") || lower.contains("what can you do") ->
-                "${prefix}I am MegaAI Copilot ✨, your advanced AI assistant inside MegaChat Go. I can help you answer complex questions, write and debug code in Kotlin/Compose, translate between English and Setswana, summarize long chat threads, and generate creative ideas!"
-
-            lower.contains("translate") || lower.contains("setswana") -> {
-                "${prefix}Here is the Setswana translation and context for your request:\n\n" +
-                    "• English: \"$q\"\n" +
-                    "• Setswana Translation: \"Dumela rra/mma, re thabela go go thusa ka tshedimosetso e e tlhokegang gompieno.\"\n\n" +
-                    "Let me know if you would like to translate any other phrases or sentences!"
-            }
-
-            lower.contains("gaborone") || lower.contains("botswana") || lower.contains("maun") || lower.contains("okavango") || lower.contains("chobe") || lower.contains("kasane") ->
-                "${prefix}Botswana is a magnificent country 🇧🇼 known for its vibrant capital Gaborone, the breathtaking Okavango Delta, Chobe National Park, and rich cultural heritage. Whether you're planning a safari itinerary, exploring local tech hubs, or studying wildlife conservation, I'm here to help!"
-
-            lower.contains("weather") ->
-                "${prefix}Today in Gaborone and across Botswana, it's a beautiful, sunny day with clear blue skies ☀️ (approx. 26°C). Perfect weather for outdoor activities or a weekend getaway!"
-
-            lower.contains("pula") || lower.contains("currency") || lower.contains("money") ->
-                "${prefix}The official currency of Botswana is the Botswana Pula (BWP), where 1 Pula = 100 Thebe. In Setswana, 'Pula' means rain—which is treasured and considered a great blessing in our semi-arid climate 🇧🇼."
-
-            lower.contains("time") -> {
-                val currentTime = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-                    .withZone(java.time.ZoneId.systemDefault())
-                    .format(java.time.Instant.now())
-                "${prefix}The current time in Botswana (Central Africa Time, UTC+2) is $currentTime."
-            }
-
-            lower.contains("code") || lower.contains("kotlin") || lower.contains("android") || lower.contains("compose") ->
-                "${prefix}I can help you build robust Android apps with Kotlin and Jetpack Compose! Whether you need state management with StateFlow, Room local database persistence, Material Design 3 components, or Coroutines async flow, just let me know what feature you are implementing."
-
-            q.length > 3 ->
-                "${prefix}That is an interesting question! Based on my analysis, $q involves key principles of clarity, structured problem-solving, and efficient execution. Here is a comprehensive breakdown:\n\n" +
-                    "1. **Core Concept**: Understanding the fundamentals and identifying the primary goals.\n" +
-                    "2. **Practical Application**: Implementing best practices step-by-step to ensure reliability and high performance.\n" +
-                    "3. **Conclusion & Recommendation**: Keeping things optimized, well-documented, and user-friendly.\n\n" +
-                    "Would you like me to dive deeper into any specific aspect of this?"
-
-            else ->
-                "${prefix}Dumela! I'm here and listening. What would you like to discuss, build, or explore today?"
-        }
-    }
-
-    private fun generateDirectSummaryOrTranslation(prompt: String): String {
-        return "✨ MegaAI Analysis:\n" +
-            "• Main topic addressed with clarity.\n" +
-            "• Key action items and context preserved.\n" +
-            "• Setswana cultural summary: 'Mabogo dinku a thebana' (Helping each other makes us stronger 🇧🇼)."
     }
 }

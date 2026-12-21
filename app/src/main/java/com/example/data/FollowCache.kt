@@ -47,6 +47,6 @@ object FollowCache {
     fun clearAll(context: Context) {
         memory.clear()
         val prefs = context.getSharedPreferences("megachat_follow_cache", Context.MODE_PRIVATE)
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
     }
 }

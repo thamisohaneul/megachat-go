@@ -52,10 +52,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.cache.LocalStorageAndNetworkManager
+import com.example.cache.RealMediaBucketType
+import com.example.cache.RealStorageSnapshot
+import com.example.cache.formatBytesReadable
+import com.example.data.MegaDatabase
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,8 +98,8 @@ private data class NetworkUsageCategoryItem(
  * Full-screen Storage and data settings screen displaying:
  * 1. Top-right 3 dots menu -> "Reset settings"
  * 2. Data Saver toggle (ON to save data which will compress photos; OFF enables quality photos)
- * 3. Network usage (opens full-screen Network usage view showing total 450.3MB, Sent 345.4MB,
- *    Received 382.3MB, and WhatsApp-style list of Media, Messages, Storage, and Roaming)
+ * 3. Network usage (opens full-screen Network usage view showing real Sent and
+ *    Received bytes, and WhatsApp-style list of Media, Messages, Storage, and Roaming)
  * 4. Media upload quality (opens half-screen bottom sheet: Standard quality vs HD quality)
  * 5. Auto download quality (opens half-screen bottom sheet: Auto, Standard quality, HD quality)
  */
@@ -126,11 +135,43 @@ fun StorageAndDataSettingsScreen(
     var showAutoDownloadQualitySheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
-    val allCatalogCleanupItems = remember { defaultCleanupMediaItems() }
+    val coroutineScope = rememberCoroutineScope()
+    val dao = remember(context) { runCatching { MegaDatabase.getInstance(context).megaDao() }.getOrNull() }
+    val usageVersion by LocalStorageAndNetworkManager.usageVersion.collectAsStateWithLifecycle()
+    var realSnapshot by remember {
+        mutableStateOf(RealStorageSnapshot(userId = profile.id))
+    }
+
+    LaunchedEffect(profile.id, usageVersion) {
+        val snap = LocalStorageAndNetworkManager.scanRealStorageSnapshot(context, profile.id, dao)
+        realSnapshot = snap
+    }
+
+    val allCatalogCleanupItems = remember(realSnapshot.allCachedMediaItems) {
+        realSnapshot.allCachedMediaItems.map { item ->
+            CleanupMediaItem(
+                id = item.path,
+                title = item.title,
+                senderOrChat = item.bucketLabel,
+                sizeMb = item.sizeBytes.toDouble() / (1024.0 * 1024.0),
+                mediaType = if (item.isVideo) CleanupMediaType.VIDEO else when (item.bucketType) {
+                    RealMediaBucketType.VOICE_NOTES -> CleanupMediaType.AUDIO
+                    else -> CleanupMediaType.PHOTO
+                },
+                isLargeFile = item.sizeBytes > LocalStorageAndNetworkManager.LARGE_FILE_THRESHOLD_BYTES,
+                isRedundant = item.isDuplicateCopy,
+                redundancyReason = if (item.isDuplicateCopy) "Duplicate cache file • Safe to delete"
+                else if (item.sizeBytes > LocalStorageAndNetworkManager.LARGE_FILE_THRESHOLD_BYTES) "Large media file (> 5 MB)"
+                else "Cached file",
+                forwardCount = 0,
+                duplicateCopies = if (item.isDuplicateCopy) 2 else 1,
+                timestampOrder = (item.lastModifiedMs / 1000L).toInt()
+            )
+        }
+    }
+
     var deletedCleanupIds by remember {
-        val raw = asyncPrefs.getString("cleanup_deleted_ids", "").orEmpty()
-        val initialSet = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        mutableStateOf(initialSet)
+        mutableStateOf(emptySet<String>())
     }
     var lastFreedBannerMessage by remember { mutableStateOf<String?>(null) }
 
@@ -142,21 +183,23 @@ fun StorageAndDataSettingsScreen(
     }
 
     val deleteCleanupItems: (Set<String>) -> Unit = { idsToRemove ->
-        val newlyDeletedItems = remainingCleanupItems.filter { it.id in idsToRemove }
-        val newlyFreedMb = newlyDeletedItems.sumOf { it.sizeMb }
-        val updatedIds = deletedCleanupIds + idsToRemove
-        deletedCleanupIds = updatedIds
-        asyncPrefs.edit().putString("cleanup_deleted_ids", updatedIds.joinToString(",")).apply()
-        if (newlyDeletedItems.isNotEmpty()) {
-            lastFreedBannerMessage =
-                "Freed ${formatMb(newlyFreedMb)} by deleting ${newlyDeletedItems.size} item(s)!"
+        coroutineScope.launch {
+            val freedBytes = LocalStorageAndNetworkManager.deleteCachedItems(context, idsToRemove.toList())
+            val freedMb = freedBytes.toDouble() / (1024.0 * 1024.0)
+            deletedCleanupIds = deletedCleanupIds + idsToRemove
+            if (freedMb > 0.0) {
+                lastFreedBannerMessage = "Freed ${formatMb(freedMb)} by deleting ${idsToRemove.size} item(s)!"
+            }
+            realSnapshot = LocalStorageAndNetworkManager.scanRealStorageSnapshot(context, profile.id, dao)
         }
     }
 
-    val restoreAllCleanupItems: () -> Unit = {
+    val rescanStorageItems: () -> Unit = {
         deletedCleanupIds = emptySet()
         lastFreedBannerMessage = null
-        asyncPrefs.edit().remove("cleanup_deleted_ids").apply()
+        coroutineScope.launch {
+            realSnapshot = LocalStorageAndNetworkManager.scanRealStorageSnapshot(context, profile.id, dao)
+        }
     }
 
     val saveDataSaver: (Boolean) -> Unit = { enabled ->
@@ -187,8 +230,11 @@ fun StorageAndDataSettingsScreen(
             .putBoolean(MegaViewModel.KEY_DATA_SAVER, true)
             .putString(MegaViewModel.KEY_MEDIA_UPLOAD_QUALITY, MediaUploadQuality.STANDARD.name)
             .putString(MegaViewModel.KEY_AUTO_DOWNLOAD_QUALITY, AutoDownloadQuality.AUTO.name)
-            .remove("cleanup_deleted_ids")
             .apply()
+        LocalStorageAndNetworkManager.resetNetworkCountersForUser(context, profile.id)
+        coroutineScope.launch {
+            realSnapshot = LocalStorageAndNetworkManager.scanRealStorageSnapshot(context, profile.id, dao)
+        }
         onSetDataSaver(true)
         onSetMediaUploadQuality(MediaUploadQuality.STANDARD)
         onSetAutoDownloadQuality(AutoDownloadQuality.AUTO)
@@ -232,18 +278,21 @@ fun StorageAndDataSettingsScreen(
             showMoreMenu = showMoreMenu,
             onToggleMoreMenu = { showMoreMenu = it },
             onDeleteItems = deleteCleanupItems,
-            onRestoreAllItems = restoreAllCleanupItems,
+            onRestoreAllItems = rescanStorageItems,
             onResetSettings = {
                 showMoreMenu = false
                 resetAllStorageSettings()
             },
-            onBack = { showCleanupWizardScreen = false }
+            onBack = { showCleanupWizardScreen = false },
+            appBaseStorageMb = realSnapshot.messagesStorageMb.toDouble(),
+            deviceFreeBytesText = formatBytesReadable(realSnapshot.deviceFreeBytes)
         )
         return
     }
 
     if (showNetworkUsageScreen) {
         NetworkUsageFullScreen(
+            snapshot = realSnapshot,
             isDarkMode = profile.isDarkMode,
             backgroundColor = backgroundColor,
             cardColor = cardColor,
@@ -295,7 +344,7 @@ fun StorageAndDataSettingsScreen(
                     Spacer(modifier = Modifier.width(4.dp))
 
                     Text(
-                        text = "Storage and data",
+                        text = com.example.data.LocalAppLanguage.current.localizedStrings.storageTitle,
                         fontFamily = InterFontFamily,
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
@@ -509,7 +558,7 @@ fun StorageAndDataSettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "450.3MB Sent 345.4MB. Received 382.3MB",
+                                text = "${formatBytesReadable(realSnapshot.totalNetworkBytes)} Sent ${formatBytesReadable(realSnapshot.sentBytes)}. Received ${formatBytesReadable(realSnapshot.receivedBytes)}",
                                 fontFamily = InterFontFamily,
                                 fontSize = 12.5.sp,
                                 color = secondaryTextColor,
@@ -997,6 +1046,7 @@ fun StorageAndDataSettingsScreen(
 
 @Composable
 private fun NetworkUsageFullScreen(
+    snapshot: RealStorageSnapshot,
     isDarkMode: Boolean,
     backgroundColor: Color,
     cardColor: Color,
@@ -1008,47 +1058,48 @@ private fun NetworkUsageFullScreen(
     onResetSettings: () -> Unit,
     onBack: () -> Unit
 ) {
-    val usageCategories = remember {
+    val usageCategories = remember(snapshot) {
+        val totalNet = (snapshot.sentBytes + snapshot.receivedBytes).toFloat().coerceAtLeast(1f)
         listOf(
             NetworkUsageCategoryItem(
                 id = "media",
                 title = "Media",
                 icon = Icons.Filled.PermMedia,
-                sentMbText = "3.2 MB",
-                receivedMbText = "4.3 MB",
-                whatsappCompactStats = "3.2 Sent  4.3MB",
-                storageAndDataDetail = "Storage used: 248.6 MB • Photos, videos & voice notes",
-                progressFraction = 0.66f
+                sentMbText = formatBytesReadable(snapshot.mediaSentBytes),
+                receivedMbText = formatBytesReadable(snapshot.mediaReceivedBytes),
+                whatsappCompactStats = "${formatBytesReadable(snapshot.mediaSentBytes)} Sent  ${formatBytesReadable(snapshot.mediaReceivedBytes)}",
+                storageAndDataDetail = "Storage used: ${formatBytesReadable(snapshot.mediaCacheBytes)} • Photos, videos & voice notes",
+                progressFraction = ((snapshot.mediaSentBytes + snapshot.mediaReceivedBytes) / totalNet).coerceIn(0f, 1f)
             ),
             NetworkUsageCategoryItem(
                 id = "messages",
                 title = "Messages",
                 icon = Icons.Filled.ChatBubbleOutline,
-                sentMbText = "48.6 MB",
-                receivedMbText = "62.1 MB",
-                whatsappCompactStats = "48.6 Sent  62.1MB",
-                storageAndDataDetail = "Storage used: 54.2 MB • 1,420 chats & group messages",
-                progressFraction = 0.34f
+                sentMbText = formatBytesReadable(snapshot.messagesSentBytes),
+                receivedMbText = formatBytesReadable(snapshot.messagesReceivedBytes),
+                whatsappCompactStats = "${formatBytesReadable(snapshot.messagesSentBytes)} Sent  ${formatBytesReadable(snapshot.messagesReceivedBytes)}",
+                storageAndDataDetail = "Storage used: ${formatBytesReadable(snapshot.messagesDbBytes)} • ${snapshot.messageCount} messages across ${snapshot.chatCount} chats",
+                progressFraction = ((snapshot.messagesSentBytes + snapshot.messagesReceivedBytes) / totalNet).coerceIn(0f, 1f)
             ),
             NetworkUsageCategoryItem(
                 id = "storage",
                 title = "Storage",
                 icon = Icons.Filled.Storage,
-                sentMbText = "64.8 MB",
-                receivedMbText = "47.2 MB",
-                whatsappCompactStats = "64.8 Sent  47.2MB",
-                storageAndDataDetail = "Storage used: 118.4 MB • Local database & media cache",
-                progressFraction = 0.42f
+                sentMbText = formatBytesReadable(snapshot.messagesDbBytes),
+                receivedMbText = formatBytesReadable(snapshot.mediaCacheBytes),
+                whatsappCompactStats = "${formatBytesReadable(snapshot.messagesDbBytes)} DB  ${formatBytesReadable(snapshot.mediaCacheBytes)} Cache",
+                storageAndDataDetail = "Storage used: ${formatBytesReadable(snapshot.totalAppStorageBytes)} • Local database & media cache",
+                progressFraction = (snapshot.mediaCacheBytes.toFloat() / (snapshot.totalAppStorageBytes.toFloat().coerceAtLeast(1f))).coerceIn(0f, 1f)
             ),
             NetworkUsageCategoryItem(
                 id = "roaming",
                 title = "Roaming",
                 icon = Icons.Filled.Public,
-                sentMbText = "17.8 MB",
-                receivedMbText = "14.6 MB",
-                whatsappCompactStats = "17.8 Sent  14.6MB",
-                storageAndDataDetail = "Storage used: 29.1 MB • Cross-border roaming usage",
-                progressFraction = 0.16f
+                sentMbText = formatBytesReadable(snapshot.roamingBytes),
+                receivedMbText = "0.0 MB",
+                whatsappCompactStats = "${formatBytesReadable(snapshot.roamingBytes)} Roamed",
+                storageAndDataDetail = if (snapshot.roamingBytes > 0) "Roaming usage: ${formatBytesReadable(snapshot.roamingBytes)}" else "0.0 MB • No roaming usage recorded",
+                progressFraction = (snapshot.roamingBytes / totalNet).coerceIn(0f, 1f)
             )
         )
     }
@@ -1177,7 +1228,7 @@ private fun NetworkUsageFullScreen(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
-                        text = "450.3 MB",
+                        text = formatBytesReadable(snapshot.totalNetworkBytes),
                         fontFamily = InterFontFamily,
                         fontSize = 34.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -1188,7 +1239,7 @@ private fun NetworkUsageFullScreen(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
-                        text = "450.3MB Sent 345.4MB. Received 382.3MB",
+                        text = "${formatBytesReadable(snapshot.totalNetworkBytes)} Sent ${formatBytesReadable(snapshot.sentBytes)}. Received ${formatBytesReadable(snapshot.receivedBytes)}",
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -1214,7 +1265,7 @@ private fun NetworkUsageFullScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "345.4 MB",
+                                text = formatBytesReadable(snapshot.sentBytes),
                                 fontFamily = InterFontFamily,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1232,7 +1283,7 @@ private fun NetworkUsageFullScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "382.3 MB",
+                                text = formatBytesReadable(snapshot.receivedBytes),
                                 fontFamily = InterFontFamily,
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,

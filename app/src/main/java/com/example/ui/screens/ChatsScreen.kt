@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.data.MessageStatus
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -21,15 +22,18 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material.icons.filled.FamilyRestroom
 import androidx.compose.material.icons.filled.Groups
@@ -88,13 +93,17 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,6 +121,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -128,26 +138,47 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import android.content.Context
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.ChatMessageEntity
 import com.example.data.ChatThreadEntity
+import com.example.data.MessageMediaType
+import com.example.data.MessageReactionDetail
 import com.example.data.PeepEntity
 import com.example.data.PreviewType
 import com.example.data.StoryEntity
 import com.example.data.UserProfileState
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Videocam
+import com.example.data.CallDirectionKind
+import com.example.data.CallHistoryItemUi
+import com.example.network.CallUiStatus
+import com.example.ui.components.CallDirectionVectorIcon
 import com.example.ui.components.ChatsLoadingSkeletonList
 import com.example.ui.components.DashedAddStoryItem
 import com.example.ui.components.MegaAvatar
-import com.example.ui.components.MessageStatusIcon
+import com.example.ui.components.MegaBouncingDots
+import com.example.ui.components.MessageTicks
+import com.example.data.isReceiverProfileOnline
 import com.example.ui.components.SkeletonPullToRefreshBox
 import com.example.ui.components.StoryCircleItem
+import com.example.ui.components.formatCallDurationMmSs
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.TopStatusBarNotificationBoltBadge
 import com.example.ui.components.MegaNotificationHelper
@@ -156,6 +187,7 @@ import com.example.ui.theme.DeepPurpleSecondary
 import com.example.ui.theme.MissedCallRed
 import com.example.ui.theme.OnlineGreen
 import com.example.ui.theme.SoftPurpleTint
+import com.example.viewmodel.ActiveCallState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,116 +201,316 @@ fun ChatsScreen(
     isDarkMode: Boolean,
     lockedChatPins: Map<String, String> = emptyMap(),
     isRefreshing: Boolean = false,
+    isInitialSyncing: Boolean = false,
+    isLoadingMoreChats: Boolean = false,
+    hasMoreChats: Boolean = false,
+    onLoadMoreChats: () -> Unit = {},
+    chatsLoadError: Boolean = false,
     onRefresh: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onChatClick: (String) -> Unit,
     onStoryClick: (StoryEntity) -> Unit,
     onAddStory: (caption: String, location: String, imageUri: String, audience: com.example.data.AudiencePrivacyOption, mentions: List<String>) -> Unit,
     onAddStoryFull: ((caption: String, location: String, imageResOrUri: String, audience: com.example.data.AudiencePrivacyOption, mentionedPeepIds: List<String>, filterName: String, drawingData: String, stickersData: String, mentionsData: String) -> Unit)? = null,
+    onOpenCreateStoryScreen: (() -> Unit)? = null,
     onCreateChatOrGroup: (name: String, handle: String, isGroup: Boolean, avatarUri: String?, groupAbout: String) -> Unit,
-    onAddPeep: (String, String, String, String) -> Unit,
     onAcceptRequest: (String) -> Unit,
     onDeclineRequest: (String) -> Unit,
     onToggleDataSaver: () -> Unit,
-    onToggleDarkMode: () -> Unit,
     onMarkAllRead: () -> Unit,
-    onOpenAuthScreen: () -> Unit,
     onSubScreenFullScreenChanged: (Boolean) -> Unit = {},
     onSetChatLockPin: ((String, String, String, String) -> Unit)? = null,
     onBlockPeep: ((String) -> Unit)? = null,
-    onViewPeep: ((String) -> Unit)? = null,
     onDeleteChat: ((String) -> Unit)? = null,
     onNavigateToPeeps: () -> Unit = {},
     onTogglePinChat: (String) -> Unit = {},
     userProfile: UserProfileState,
     peeps: List<PeepEntity> = emptyList(),
+    followerIds: Set<String> = emptySet(),
+    followsPairs: List<Pair<String, String>> = emptyList(),
     chatDrafts: Map<String, String> = emptyMap(),
-    onOpenNotificationsScreen: (() -> Unit)? = null
+    latestMessagesByChat: Map<String, ChatMessageEntity> = emptyMap(),
+    latestMyMessagesByChat: Map<String, ChatMessageEntity> = emptyMap(),
+    messageReactionsMap: Map<String, List<MessageReactionDetail>> = emptyMap(),
+    userReactedMessageIds: Set<String> = emptySet(),
+    activeCall: ActiveCallState? = null,
+    callHistoryRecords: List<CallHistoryItemUi> = emptyList(),
+    onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null,
+    customFolders: List<String>? = null,
+    chatFolderAssignments: Map<String, String>? = null,
+    onAddCustomFolder: ((String) -> Unit)? = null,
+    onAssignChatToFolder: ((String, String) -> Unit)? = null,
+    onAssignChatsToFolder: ((List<String>, String) -> Unit)? = null,
+    onRemoveChatFromFolders: ((String) -> Unit)? = null,
+    totalWarningsCount: Int = 0,
+    unreadWarningsCount: Int = 0,
+    onOpenWarnings: () -> Unit = {},
+    activelyBannedUserIds: Set<String> = emptySet(),
+    bannedUntilByUserId: Map<String, String?> = emptyMap(),
+    onDisposeCleanup: () -> Unit = {}
 ) {
-    val selectedChatIds = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    DisposableEffect(Unit) {
+        onDispose {
+            com.example.ui.components.releaseActiveExoPlayer()
+            onDisposeCleanup()
+        }
+    }
+
+    var showStoryMediaPicker by remember { mutableStateOf(false) }
+    var showCreateStoryScreen by remember { mutableStateOf(false) }
+    var storyPickerSelection by remember { mutableStateOf<List<Pair<Uri, Boolean>>>(emptyList()) }
+
+    LaunchedEffect(showStoryMediaPicker, showCreateStoryScreen) {
+        onSubScreenFullScreenChanged(showStoryMediaPicker || showCreateStoryScreen)
+    }
+
+    if (showStoryMediaPicker && onOpenCreateStoryScreen == null) {
+        StoryMediaPickerScreen(
+            initialSelection = storyPickerSelection,
+            onMediaConfirmed = { selected ->
+                storyPickerSelection = selected
+                showStoryMediaPicker = false
+                showCreateStoryScreen = true
+            },
+            onBack = {
+                storyPickerSelection = emptyList()
+                showStoryMediaPicker = false
+            }
+        )
+    } else if (showCreateStoryScreen && onOpenCreateStoryScreen == null) {
+        val chosenUris = storyPickerSelection.map { it.first.toString() }
+        val chosenType = when {
+            storyPickerSelection.isEmpty() -> "none"
+            storyPickerSelection.any { it.second } -> "video"
+            else -> "photo"
+        }
+        CreateStoryScreen(
+            userProfile = userProfile,
+            allPeeps = peeps,
+            initialMediaUris = chosenUris,
+            initialMediaType = chosenType,
+            onOpenMediaPicker = {
+                showCreateStoryScreen = false
+                showStoryMediaPicker = true
+            },
+            onPublishStory = { caption, location, imageResOrUri, audience, mentionedPeepIds ->
+                onAddStory(caption, location, imageResOrUri, audience, mentionedPeepIds)
+                storyPickerSelection = emptyList()
+                showCreateStoryScreen = false
+            },
+            onPublishStoryFull = { caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData ->
+                onAddStoryFull?.invoke(caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData)
+                    ?: onAddStory(caption, location, imageResOrUri, audience, mentions)
+                storyPickerSelection = emptyList()
+                showCreateStoryScreen = false
+            },
+            onDeleteStory = {
+                storyPickerSelection = emptyList()
+                showCreateStoryScreen = false
+            },
+            onBack = {
+                storyPickerSelection = emptyList()
+                showCreateStoryScreen = false
+            }
+        )
+    } else {
+        ChatsScreenContent(
+            chats = chats,
+            messageRequests = messageRequests,
+            stories = stories,
+            typingByChat = typingByChat,
+            searchQuery = searchQuery,
+            isDataSaverEnabled = isDataSaverEnabled,
+            isDarkMode = isDarkMode,
+            lockedChatPins = lockedChatPins,
+            isRefreshing = isRefreshing,
+            isInitialSyncing = isInitialSyncing,
+            isLoadingMoreChats = isLoadingMoreChats,
+            hasMoreChats = hasMoreChats,
+            onLoadMoreChats = onLoadMoreChats,
+            chatsLoadError = chatsLoadError,
+            onRefresh = onRefresh,
+            onSearchQueryChange = onSearchQueryChange,
+            onChatClick = onChatClick,
+            onStoryClick = onStoryClick,
+            onCreateChatOrGroup = onCreateChatOrGroup,
+            onAcceptRequest = onAcceptRequest,
+            onDeclineRequest = onDeclineRequest,
+            onToggleDataSaver = onToggleDataSaver,
+            onMarkAllRead = onMarkAllRead,
+            onSubScreenFullScreenChanged = onSubScreenFullScreenChanged,
+            onSetChatLockPin = onSetChatLockPin,
+            onBlockPeep = onBlockPeep,
+            onDeleteChat = onDeleteChat,
+            onNavigateToPeeps = onNavigateToPeeps,
+            onTogglePinChat = onTogglePinChat,
+            userProfile = userProfile,
+            peeps = peeps,
+            followerIds = followerIds,
+            followsPairs = followsPairs,
+            chatDrafts = chatDrafts,
+            latestMessagesByChat = latestMessagesByChat,
+            latestMyMessagesByChat = latestMyMessagesByChat,
+            messageReactionsMap = messageReactionsMap,
+            userReactedMessageIds = userReactedMessageIds,
+            activeCall = activeCall,
+            callHistoryRecords = callHistoryRecords,
+            onStartCallFromHistory = onStartCallFromHistory,
+            persistedFolders = customFolders,
+            persistedFolderAssignments = chatFolderAssignments,
+            onAddCustomFolder = onAddCustomFolder,
+            onAssignChatToFolder = onAssignChatToFolder,
+            onAssignChatsToFolder = onAssignChatsToFolder,
+            onRemoveChatFromFolders = onRemoveChatFromFolders,
+            totalWarningsCount = totalWarningsCount,
+            unreadWarningsCount = unreadWarningsCount,
+            onOpenWarnings = onOpenWarnings,
+            activelyBannedUserIds = activelyBannedUserIds,
+            bannedUntilByUserId = bannedUntilByUserId,
+            onOpenCreateStory = {
+                if (onOpenCreateStoryScreen != null) {
+                    onOpenCreateStoryScreen()
+                } else {
+                    storyPickerSelection = emptyList()
+                    showStoryMediaPicker = true
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChatsScreenContent(
+    chats: List<ChatThreadEntity>,
+    messageRequests: List<ChatThreadEntity>,
+    stories: List<StoryEntity>,
+    typingByChat: Map<String, String>,
+    searchQuery: String,
+    isDataSaverEnabled: Boolean,
+    isDarkMode: Boolean,
+    lockedChatPins: Map<String, String>,
+    isRefreshing: Boolean,
+    isInitialSyncing: Boolean = false,
+    isLoadingMoreChats: Boolean = false,
+    hasMoreChats: Boolean = false,
+    onLoadMoreChats: () -> Unit = {},
+    chatsLoadError: Boolean,
+    onRefresh: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onChatClick: (String) -> Unit,
+    onStoryClick: (StoryEntity) -> Unit,
+    onCreateChatOrGroup: (name: String, handle: String, isGroup: Boolean, avatarUri: String?, groupAbout: String) -> Unit,
+    onAcceptRequest: (String) -> Unit,
+    onDeclineRequest: (String) -> Unit,
+    onToggleDataSaver: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    onSubScreenFullScreenChanged: (Boolean) -> Unit,
+    onSetChatLockPin: ((String, String, String, String) -> Unit)?,
+    onBlockPeep: ((String) -> Unit)?,
+    onDeleteChat: ((String) -> Unit)?,
+    onNavigateToPeeps: () -> Unit,
+    onTogglePinChat: (String) -> Unit,
+    userProfile: UserProfileState,
+    peeps: List<PeepEntity>,
+    followerIds: Set<String>,
+    followsPairs: List<Pair<String, String>>,
+    chatDrafts: Map<String, String>,
+    latestMessagesByChat: Map<String, ChatMessageEntity>,
+    latestMyMessagesByChat: Map<String, ChatMessageEntity>,
+    messageReactionsMap: Map<String, List<MessageReactionDetail>> = emptyMap(),
+    userReactedMessageIds: Set<String> = emptySet(),
+    activeCall: ActiveCallState? = null,
+    callHistoryRecords: List<CallHistoryItemUi> = emptyList(),
+    onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null,
+    persistedFolders: List<String>? = null,
+    persistedFolderAssignments: Map<String, String>? = null,
+    onAddCustomFolder: ((String) -> Unit)? = null,
+    onAssignChatToFolder: ((String, String) -> Unit)? = null,
+    onAssignChatsToFolder: ((List<String>, String) -> Unit)? = null,
+    onRemoveChatFromFolders: ((String) -> Unit)? = null,
+    totalWarningsCount: Int = 0,
+    unreadWarningsCount: Int = 0,
+    onOpenWarnings: () -> Unit = {},
+    activelyBannedUserIds: Set<String> = emptySet(),
+    bannedUntilByUserId: Map<String, String?> = emptyMap(),
+    onOpenCreateStory: () -> Unit
+) {
+    val context = LocalContext.current
+    val selectedChatIds = remember { mutableStateListOf<String>() }
     var showLockChatFullScreenFor by remember { mutableStateOf<String?>(null) }
     var viewingDetailChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var pendingBlockChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var localBlockedChatIds by remember { mutableStateOf(setOf<String>()) }
 
-    var showFabMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRequestsSheet by remember { mutableStateOf(false) }
-    var showAddStoryDialog by remember { mutableStateOf(false) }
-    var showCreateStoryScreen by remember { mutableStateOf(false) }
-
-    LaunchedEffect(showCreateStoryScreen) {
-        onSubScreenFullScreenChanged?.invoke(showCreateStoryScreen)
-    }
-    var showNewChatDialog by remember { mutableStateOf(false) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var showCreateGroupFullScreen by remember { mutableStateOf(false) }
-    var showAddPeepDialog by remember { mutableStateOf(false) }
     var showContextMenuFor by remember { mutableStateOf<ChatThreadEntity?>(null) }
 
+    val asyncStoragePrefs = remember(context) {
+        context.getSharedPreferences("megachat_async_storage", Context.MODE_PRIVATE)
+    }
     var selectedFolder by remember { mutableStateOf("All") }
-    var customFolders by remember { mutableStateOf(listOf("All", "Unread", "Work", "Family", "Community")) }
-    var chatFolderAssignments by remember { mutableStateOf(mapOf<String, String>()) }
+    var fallbackFolders by remember(userProfile.id) {
+        mutableStateOf(
+            runCatching {
+                val defaults = listOf("All", "Unread", "Calls", "Work", "Family", "Community")
+                val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
+                val raw = asyncStoragePrefs.getString("chat_custom_folders_v1_$ownerKey", null)
+                    ?: asyncStoragePrefs.getString("chat_custom_folders_v1", null)
+                if (raw.isNullOrBlank()) defaults
+                else {
+                    val arr = org.json.JSONArray(raw)
+                    val loaded = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+                    (defaults + loaded).distinct()
+                }
+            }.getOrDefault(listOf("All", "Unread", "Calls", "Work", "Family", "Community"))
+        )
+    }
+    var fallbackFolderAssignments by remember(userProfile.id) {
+        mutableStateOf(
+            runCatching {
+                val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
+                val raw = asyncStoragePrefs.getString("chat_folder_assignments_v1_$ownerKey", null)
+                    ?: asyncStoragePrefs.getString("chat_folder_assignments_v1", null)
+                if (raw.isNullOrBlank()) emptyMap()
+                else {
+                    val obj = org.json.JSONObject(raw)
+                    buildMap {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = obj.optString(k).trim()
+                            if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                        }
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        )
+    }
+    val customFolders = persistedFolders ?: fallbackFolders
+    val chatFolderAssignments = persistedFolderAssignments ?: fallbackFolderAssignments
     var chatNeedingFolderAssignment by remember { mutableStateOf<ChatThreadEntity?>(null) }
+    var folderNeedingAccountSelection by remember { mutableStateOf<String?>(null) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var newFolderNameInput by remember { mutableStateOf("") }
-    var showFoldersBar by remember { mutableStateOf(false) }
 
-    val foldersNestedScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < -6f) {
-                    showFoldersBar = false
-                } else if (available.y > 6f) {
-                    showFoldersBar = true
-                }
-                return Offset.Zero
-            }
-        }
-    }
-
-    val categorizedChats = remember(chats, searchQuery, selectedFolder, chatFolderAssignments) {
-        val nonEmptiedChats = chats.filter {
-            it.lastMessagePreview.isNotBlank()
-        }
-        val sortedByLatest = nonEmptiedChats.sortedWith(
-            compareByDescending<ChatThreadEntity> { it.isPinned }.thenByDescending { it.sortOrder }
+    val filteredChats = remember(chats, searchQuery, selectedFolder, chatFolderAssignments, userProfile.handle, userProfile.id) {
+        filterAndSortChats(
+            chats = chats,
+            myHandle = userProfile.handle,
+            myUserId = userProfile.id,
+            searchQuery = searchQuery,
+            selectedFolder = selectedFolder,
+            chatFolderAssignments = chatFolderAssignments
         )
-        val searchFiltered = if (searchQuery.isBlank()) {
-            sortedByLatest
-        } else {
-            sortedByLatest.filter {
-                it.name.contains(searchQuery, ignoreCase = true) ||
-                    it.lastMessagePreview.contains(searchQuery, ignoreCase = true) ||
-                    it.handle.contains(searchQuery, ignoreCase = true)
-            }
-        }
-        when (selectedFolder.lowercase()) {
-            "all" -> searchFiltered
-            "unread" -> searchFiltered.filter { it.unreadCount > 0 }
-            "groups" -> searchFiltered.filter { it.isGroup }
-            else -> {
-                val assigned = searchFiltered.map { chat ->
-                    val folder = chatFolderAssignments[chat.id] ?: when {
-                        chat.isGroup && (chat.name.contains("work", true) || chat.name.contains("dev", true) || chat.name.contains("office", true) || chat.name.contains("team", true)) -> "Work"
-                        chat.isGroup && (chat.name.contains("family", true) || chat.name.contains("home", true) || chat.name.contains("relatives", true)) -> "Family"
-                        chat.isGroup && (chat.name.contains("community", true) || chat.name.contains("gaborone", true) || chat.name.contains("bw", true) || chat.name.contains("club", true)) -> "Community"
-                        else -> "All"
-                    }
-                    chat to folder
-                }
-                assigned.filter { it.second.equals(selectedFolder, ignoreCase = true) }.map { it.first }
-            }
-        }
     }
-    val filteredChats = categorizedChats
 
     val chatsListState = rememberLazyListState()
-    val topChatKey = filteredChats.firstOrNull()?.let { "${it.id}_${it.sortOrder}" }
-    androidx.compose.runtime.LaunchedEffect(topChatKey) {
-        if (filteredChats.isNotEmpty()) {
-            chatsListState.scrollToItem(0)
-        }
+
+    LaunchedEffect(showCreateGroupFullScreen || showCreateGroupDialog || showLockChatFullScreenFor != null || viewingDetailChat != null) {
+        onSubScreenFullScreenChanged(showCreateGroupFullScreen || showCreateGroupDialog || showLockChatFullScreenFor != null || viewingDetailChat != null)
     }
 
     Box(
@@ -289,873 +521,247 @@ fun ChatsScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             if (selectedChatIds.isNotEmpty()) {
-                // Contextual Selection Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(DeepPurplePrimary.copy(alpha = 0.12f))
-                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selectedChatIds.clear() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear Selection", tint = DeepPurplePrimary)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${selectedChatIds.size} selected",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = DeepPurplePrimary
-                        )
+                ChatsSelectionHeaderBar(
+                    selectedCount = selectedChatIds.size,
+                    onClearSelection = { selectedChatIds.clear() },
+                    onSelectAll = {
+                        selectedChatIds.clear()
+                        selectedChatIds.addAll(filteredChats.map { it.id })
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        // "Select All" Action
-                        TextButton(onClick = {
-                            selectedChatIds.clear()
-                            selectedChatIds.addAll(filteredChats.map { it.id })
-                        }) {
-                            Text("Select All", color = DeepPurplePrimary, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
+                )
             } else {
-                // 1. Compact Header ("Chats" 20sp semibold top-left, New Chat + / Message Requests ! / 3-dot menu top-right) pulled up snug to status bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 0.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Chats",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.testTag("chats_header_title")
-                        )
-                        if (isDataSaverEnabled) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = SoftPurpleTint,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.clickable { onToggleDataSaver() }
-                            ) {
-                                Text(
-                                    text = "⚡ Go Saver",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = DeepPurplePrimary,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-
-
-                        // Message Requests (!) Icon with Compact Badge
-                        IconButton(
-                            onClick = { showRequestsSheet = true },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("header_message_requests_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(SoftPurpleTint),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "!",
-                                        color = DeepPurplePrimary,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                                if (messageRequests.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(width = if (messageRequests.size > 9) 15.dp else 12.dp, height = 12.dp)
-                                            .clip(CircleShape)
-                                            .background(DeepPurplePrimary)
-                                            .testTag("chats_requests_badge"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = messageRequests.size.toString(),
-                                            color = Color.White,
-                                            fontSize = 7.sp,
-                                            lineHeight = 7.5.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3-dot Menu
-                        Box {
-                            IconButton(
-                                onClick = { showOverflowMenu = true },
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("header_overflow_menu_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "More options",
-                                    tint = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflowMenu,
-                                onDismissRequest = { showOverflowMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Start a new chat") },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.AddComment, contentDescription = null, tint = DeepPurplePrimary)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onNavigateToPeeps()
-                                    },
-                                    modifier = Modifier.testTag("chats_menu_start_new_chat")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Mark all as read") },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.DoneAll, contentDescription = null, tint = Color(0xFF22C55E))
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onMarkAllRead()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(if (isDataSaverEnabled) "Data Saver: ON (78% saved)" else "Data Saver: OFF") },
-                                    leadingIcon = {
-                                        Icon(Icons.Filled.DataSaverOn, contentDescription = null, tint = OnlineGreen)
-                                    },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onToggleDataSaver()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+                ChatsMainHeaderBar(
+                    isDataSaverEnabled = isDataSaverEnabled,
+                    showOverflowMenu = showOverflowMenu,
+                    onToggleDataSaver = onToggleDataSaver,
+                    onShowOverflowChange = { showOverflowMenu = it },
+                    onNavigateToPeeps = onNavigateToPeeps,
+                    onMarkAllRead = onMarkAllRead,
+                    totalWarningsCount = totalWarningsCount,
+                    unreadWarningsCount = unreadWarningsCount,
+                    onOpenWarnings = onOpenWarnings
+                )
             }
 
-            // 2. Search Bar: Rounded (24.dp), placeholder "Search chats...", light gray-purple #F5F3FF, purple search icon
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .height(38.dp)
-                    .testTag("chats_search_bar")
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 14.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "Search chats",
-                        tint = DeepPurplePrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search chats...",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Words,
-                                imeAction = ImeAction.Search
-                            ),
-                            textStyle = TextStyle(
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onBackground
-                            ),
-                            cursorBrush = SolidColor(DeepPurplePrimary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("chats_search_input")
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Clear search",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable { onSearchQueryChange("") }
-                        )
-                    }
-                }
-            }
+            com.example.ui.components.ConnectivityBanner()
 
-            // 3. Stories & Active Row: Horizontal scroll below search bar (grouped by author so multiple stories only show 1 profile header)
-            val selfStories = remember(stories, userProfile) {
-                stories.filter {
-                    it.userHandle.equals(userProfile.handle, ignoreCase = true) ||
-                        it.userName.startsWith("You", ignoreCase = true) ||
-                        (userProfile.name.isNotBlank() && it.userName.equals(userProfile.name, ignoreCase = true))
-                }
-            }
-            val peepStoryGroups = remember(stories, userProfile) {
-                val nonSelf = stories.filterNot {
-                    it.userHandle.equals(userProfile.handle, ignoreCase = true) ||
-                        it.userName.startsWith("You", ignoreCase = true) ||
-                        (userProfile.name.isNotBlank() && it.userName.equals(userProfile.name, ignoreCase = true))
-                }
-                nonSelf.groupBy { it.userHandle.ifBlank { it.userName } }.values.toList()
-            }
-            var localViewedChatStoryIds by remember { mutableStateOf(setOf<String>()) }
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("stories_active_row")
-            ) {
-                val hasUnviewedSelfStory = selfStories.any { !it.isViewed && it.id !in localViewedChatStoryIds }
-                item(key = "add_story") {
-                    DashedAddStoryItem(
-                        avatarResName = userProfile.effectiveUploadedAvatar(),
-                        userName = userProfile.name,
-                        hasStoryRing = hasUnviewedSelfStory,
-                        onClick = { showCreateStoryScreen = true }
-                    )
-                }
-                // User's own Story bubble right after Add Story (if user uploaded 1 or more stories: only 1 profile header)
-                if (selfStories.isNotEmpty()) {
-                    val userFirstStory = selfStories.first()
-                    val hasUnviewedSelfStory = selfStories.any { !it.isViewed && it.id !in localViewedChatStoryIds }
-                    item(key = "self_story_group") {
-                        StoryCircleItem(
-                            story = userFirstStory.copy(
-                                userName = userProfile.name.ifBlank { userFirstStory.userName },
-                                isViewed = !hasUnviewedSelfStory,
-                                isVerified = false
-                            ),
-                            avatarResNameOverride = userProfile.effectiveUploadedAvatar(),
-                            hasDeepPurpleRing = hasUnviewedSelfStory,
-                            labelOverride = "Your Story",
-                            onClick = {
-                                localViewedChatStoryIds = localViewedChatStoryIds + selfStories.map { it.id }
-                                onStoryClick(userFirstStory)
-                            }
-                        )
-                    }
-                }
-                // Peeps' stories grouped by author (1 circle per peep, even if 2 or more stories are added)
-                items(peepStoryGroups, key = { group -> group.first().id }) { authorStories ->
-                    val firstStory = authorStories.first()
-                    val hasUnviewedStory = authorStories.any { !it.isViewed && it.id !in localViewedChatStoryIds }
-                    val matchedPeep = peeps.find {
-                        it.handle.equals(firstStory.userHandle, ignoreCase = true) ||
-                            it.name.equals(firstStory.userName, ignoreCase = true)
-                    }
-                    val authorCleanName = (matchedPeep?.name ?: firstStory.userName)
-                        .replace("(You)", "")
-                        .replace("Your Story", "")
-                        .trim()
-                        .ifEmpty { "Peep" }
-                    val rawStoryAvatar = matchedPeep?.avatarResName?.ifBlank { firstStory.avatarResName } ?: firstStory.avatarResName
-                    StoryCircleItem(
-                        story = firstStory.copy(
-                            userName = authorCleanName,
-                            isViewed = !hasUnviewedStory,
-                            isVerified = false
-                        ),
-                        avatarResNameOverride = rawStoryAvatar,
-                        hasDeepPurpleRing = hasUnviewedStory,
-                        onClick = {
-                            localViewedChatStoryIds = localViewedChatStoryIds + authorStories.map { it.id }
-                            onStoryClick(firstStory)
-                        }
-                    )
-                }
-            }
+            ChatsSearchBar(
+                searchQuery = searchQuery,
+                onSearchQueryChange = onSearchQueryChange
+            )
+
+            ChatsStoriesHeaderRow(
+                stories = stories,
+                chats = chats,
+                peeps = peeps,
+                followerIds = followerIds,
+                followsPairs = followsPairs,
+                userProfile = userProfile,
+                onOpenCreateStory = onOpenCreateStory,
+                onStoryClick = onStoryClick,
+                onChatClick = onChatClick
+            )
 
             HorizontalDivider(
                 thickness = 0.6.dp,
                 color = MaterialTheme.colorScheme.outline
             )
 
-            // Custom Folders / Categories Bar for Group Chats & Conversations (Messenger-style: hidden until user scrolls down)
-            AnimatedVisibility(
-                visible = showFoldersBar || selectedFolder != "All",
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Column {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_folders_row")
-                    ) {
-                        items(customFolders, key = { it }) { folderName ->
-                            val isSelected = selectedFolder.equals(folderName, ignoreCase = true)
-                            Surface(
-                                onClick = { selectedFolder = folderName },
-                                color = if (isSelected) DeepPurplePrimary else MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.testTag("folder_chip_$folderName")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = when (folderName.lowercase()) {
-                                            "all" -> Icons.Filled.Folder
-                                            "unread" -> Icons.Filled.MarkChatUnread
-                                            "groups" -> Icons.Filled.Groups
-                                            "work" -> Icons.Filled.Work
-                                            "family" -> Icons.Filled.FamilyRestroom
-                                            "community" -> Icons.Filled.Groups
-                                            else -> Icons.Filled.FolderSpecial
-                                        },
-                                        contentDescription = null,
-                                        tint = if (isSelected) Color.White else DeepPurplePrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = folderName,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onBackground
-                                    )
-                                }
-                            }
-                        }
-                        item(key = "add_folder_btn") {
-                            Surface(
-                                onClick = { showAddFolderDialog = true },
-                                color = SoftPurpleTint,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.testTag("add_custom_folder_chip")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Add,
-                                        contentDescription = "Add Folder",
-                                        tint = DeepPurplePrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "+ Folder",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = DeepPurplePrimary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(
-                        thickness = 0.6.dp,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                }
-            }
-
-            // 4. Compact WhatsApp-Sized Chat List with Pull-to-Refresh Loading Skeletons
-            SkeletonPullToRefreshBox(
+            ChatsListArea(
+                filteredChats = filteredChats,
+                chatsListState = chatsListState,
+                customFolders = customFolders,
+                selectedFolder = selectedFolder,
+                onSelectFolder = { selectedFolder = it },
+                onAddFolderClick = { showAddFolderDialog = true },
+                stories = stories,
+                peeps = peeps,
+                userProfile = userProfile,
+                typingByChat = typingByChat,
+                isDarkMode = isDarkMode,
+                lockedChatPins = lockedChatPins,
+                chatDrafts = chatDrafts,
+                latestMessagesByChat = latestMessagesByChat,
+                latestMyMessagesByChat = latestMyMessagesByChat,
+                messageReactionsMap = messageReactionsMap,
+                userReactedMessageIds = userReactedMessageIds,
+                selectedChatIds = selectedChatIds,
+                showContextMenuFor = showContextMenuFor,
                 isRefreshing = isRefreshing,
+                isInitialSyncing = isInitialSyncing,
+                isLoadingMoreChats = isLoadingMoreChats,
+                hasMoreChats = hasMoreChats,
+                onLoadMoreChats = onLoadMoreChats,
+                chatsLoadError = chatsLoadError,
+                searchQuery = searchQuery,
                 onRefresh = onRefresh,
-                testTagPrefix = "chats",
-                skeletonContent = { ChatsLoadingSkeletonList() }
-            ) {
-                if (filteredChats.isEmpty()) {
-                    EmptyChatsStateView(
-                        searchQuery = searchQuery,
-                        selectedFolder = selectedFolder,
-                        onNavigateToPeeps = onNavigateToPeeps,
-                        onClearSearchOrFilter = {
-                            onSearchQueryChange("")
-                            selectedFolder = "All"
-                        }
-                    )
-                } else {
-                    LazyColumn(
-                        state = chatsListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(foldersNestedScrollConnection)
-                            .testTag("chats_list"),
-                        contentPadding = PaddingValues(bottom = 84.dp)
-                    ) {
-                        items(filteredChats, key = { it.id }) { chat ->
-                            val isLocked by remember(lockedChatPins, chat.id) {
-                                derivedStateOf { lockedChatPins.containsKey(chat.id) }
-                            }
-                            val matchingStory = stories.find { s ->
-                                s.userHandle.removePrefix("@").equals(chat.handle.removePrefix("@"), ignoreCase = true) ||
-                                    s.userName.equals(chat.name, ignoreCase = true) ||
-                                    (chat.id.startsWith("chat_") && s.userHandle.removePrefix("@").contains(chat.id.removePrefix("chat_"), ignoreCase = true))
-                            } ?: if (chat.hasStory) {
-                                StoryEntity(
-                                    id = "story_${chat.id}",
-                                    userName = chat.name,
-                                    userHandle = chat.handle,
-                                    avatarResName = chat.avatarResName,
-                                    storyImageResName = "img_botswana_sunset_1790436069455",
-                                    caption = "Story from ${chat.name} 🇧🇼✨",
-                                    locationTag = "Gaborone, Botswana 🇧🇼",
-                                    timeAgo = "1h ago",
-                                    isOnline = chat.isOnline,
-                                    isViewed = false
-                                )
-                            } else null
-
-                            Box {
-                                CompactChatRowItem(
-                                    chat = chat,
-                                    typingStatus = typingByChat[chat.id],
-                                    isLocked = isLocked,
-                                    onClick = {
-                                        if (selectedChatIds.isNotEmpty()) {
-                                            if (chat.id in selectedChatIds) {
-                                                selectedChatIds.remove(chat.id)
-                                            } else {
-                                                selectedChatIds.add(chat.id)
-                                            }
-                                        } else {
-                                            onChatClick(chat.id)
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (selectedChatIds.isNotEmpty()) {
-                                            if (chat.id in selectedChatIds) {
-                                                selectedChatIds.remove(chat.id)
-                                            } else {
-                                                selectedChatIds.add(chat.id)
-                                            }
-                                        } else {
-                                            showContextMenuFor = chat
-                                        }
-                                    },
-                                    selectionCountLabel = if (chat.id in selectedChatIds) {
-                                        (selectedChatIds.indexOf(chat.id) + 1).toString()
-                                    } else null,
-                                    onAvatarClick = if (matchingStory != null && selectedChatIds.isEmpty()) {
-                                        { onStoryClick(matchingStory) }
-                                    } else null,
-                                    onAssignFolder = {
-                                        chatNeedingFolderAssignment = chat
-                                    },
-                                    draftMessage = chatDrafts[chat.id]
-                                )
-
-                                DropdownMenu(
-                                    expanded = showContextMenuFor?.id == chat.id,
-                                    onDismissRequest = { showContextMenuFor = null },
-                                    modifier = Modifier.testTag("chat_context_menu_${chat.id}")
-                                ) {
-                                    val isMegaAi = chat.isAiBot || chat.id == "chat_mega_ai"
-                                    
-                                    DropdownMenuItem(
-                                        text = { Text(if (chat.isGroup) "View group" else "View peep") },
-                                        leadingIcon = {
-                                            Icon(if (chat.isGroup) Icons.Filled.Groups else Icons.Filled.Person, contentDescription = null, tint = DeepPurplePrimary)
-                                        },
-                                        onClick = {
-                                            val target = showContextMenuFor ?: chat
-                                            showContextMenuFor = null
-                                            viewingDetailChat = target
-                                        },
-                                        modifier = Modifier.testTag("chat_context_menu_view_group")
-                                    )
-
-                                    if (!isLocked) {
-                                        if (!isMegaAi && !chat.isGroup) {
-                                            DropdownMenuItem(
-                                                text = { Text("Block peep") },
-                                                leadingIcon = {
-                                                    Icon(Icons.Filled.Block, contentDescription = null, tint = MissedCallRed)
-                                                },
-                                                onClick = {
-                                                    val target = showContextMenuFor ?: chat
-                                                    showContextMenuFor = null
-                                                    pendingBlockChat = target
-                                                },
-                                                modifier = Modifier.testTag("chat_context_menu_block_peep")
-                                            )
-                                        }
-
-                                        DropdownMenuItem(
-                                            text = { Text(if (chat.isPinned) "Unpin chat" else "Pin to top") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.PushPin, contentDescription = null, tint = DeepPurplePrimary)
-                                            },
-                                            onClick = {
-                                                val target = showContextMenuFor ?: chat
-                                                showContextMenuFor = null
-                                                onTogglePinChat(target.id)
-                                            },
-                                            modifier = Modifier.testTag("chat_context_menu_pin_chat")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = { Text("Lock chat") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Lock, contentDescription = null, tint = DeepPurplePrimary)
-                                            },
-                                            onClick = {
-                                                val target = showContextMenuFor ?: chat
-                                                showContextMenuFor = null
-                                                showLockChatFullScreenFor = target.id
-                                            },
-                                            modifier = Modifier.testTag("chat_context_menu_lock_chat")
-                                        )
-
-                                        if (!isMegaAi) {
-                                            DropdownMenuItem(
-                                                text = { Text("Delete chat", color = MissedCallRed) },
-                                                leadingIcon = {
-                                                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MissedCallRed)
-                                                },
-                                                onClick = {
-                                                    val target = showContextMenuFor ?: chat
-                                                    showContextMenuFor = null
-                                                    onDeleteChat?.invoke(target.id)
-                                                },
-                                                modifier = Modifier.testTag("chat_context_menu_delete_chat")
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            HorizontalDivider(
-                                thickness = 0.6.dp,
-                                color = MaterialTheme.colorScheme.outline,
-                                modifier = Modifier.padding(start = 74.dp)
-                            )
-                        }
+                onSearchQueryChange = onSearchQueryChange,
+                onClearFilter = {
+                    onSearchQueryChange("")
+                    selectedFolder = "All"
+                },
+                onNavigateToPeeps = onNavigateToPeeps,
+                onChatClick = onChatClick,
+                onStoryClick = onStoryClick,
+                onShowContextMenuChange = { showContextMenuFor = it },
+                onAssignFolder = { chatNeedingFolderAssignment = it },
+                onViewDetail = { viewingDetailChat = it },
+                onPendingBlock = { pendingBlockChat = it },
+                onTogglePinChat = onTogglePinChat,
+                onLockChat = { showLockChatFullScreenFor = it },
+                onDeleteChat = onDeleteChat,
+                onRemoveFromFolder = { target ->
+                    if (onRemoveChatFromFolders != null) {
+                        onRemoveChatFromFolders(target.id)
+                    } else {
+                        val updated = fallbackFolderAssignments + (target.id to "All")
+                        fallbackFolderAssignments = updated
+                        val json = org.json.JSONObject(updated).toString()
+                        val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
+                        asyncStoragePrefs.edit()
+                            .putString("chat_folder_assignments_v1", json)
+                            .putString("chat_folder_assignments_v1_$ownerKey", json)
+                            .apply()
                     }
-                }
-            }
+                },
+                activeCall = activeCall,
+                callHistoryRecords = callHistoryRecords,
+                onStartCallFromHistory = onStartCallFromHistory,
+                activelyBannedUserIds = activelyBannedUserIds,
+                bannedUntilByUserId = bannedUntilByUserId
+            )
         }
 
-        // 5. MegaAI Copilot FAB at bottom right (sole FAB on the chat screen)
-        val megaAiChat = remember(chats) {
-            chats.find { it.id == "chat_mega_ai" || it.isAiBot }
-        }
-        Box(
+        ChatsMegaAiFab(
+            chats = chats,
+            isDarkMode = isDarkMode,
+            onChatClick = onChatClick,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
-        ) {
-            FloatingActionButton(
-                onClick = {
-                    onChatClick("chat_mega_ai")
-                },
-                containerColor = if (isDarkMode) Color(0xFF23183B) else Color(0xFFF5F3FF),
-                contentColor = Color.White,
-                shape = RoundedCornerShape(16.dp),
-                elevation = FloatingActionButtonDefaults.elevation(
-                    defaultElevation = 5.dp,
-                    pressedElevation = 8.dp
-                ),
-                modifier = Modifier
-                    .size(56.dp)
-                    .border(
-                        width = 1.2.dp,
-                        color = DeepPurplePrimary.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                    .testTag("chats_mega_ai_fab")
-            ) {
-                MegaAvatar(
-                    avatarResName = megaAiChat?.avatarResName ?: "AI",
-                    name = megaAiChat?.name ?: "MegaAI Copilot ✨",
-                    size = 40.dp,
-                    isOnline = false,
-                    hasStoryRing = false,
-                    isGroup = false,
-                    isAiBot = megaAiChat?.isAiBot ?: true
-                )
-            }
-        }
+        )
     }
 
-    // Message Requests Bottom Sheet
     if (showRequestsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showRequestsSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Message Requests (${messageRequests.size})",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.MarkChatUnread,
-                        contentDescription = null,
-                        tint = DeepPurplePrimary
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Peeps outside your contacts who want to connect on MegaChat Go.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(14.dp))
+        ChatsRequestsBottomSheet(
+            messageRequests = messageRequests,
+            onDismiss = { showRequestsSheet = false },
+            onDeclineRequest = onDeclineRequest,
+            onAcceptRequest = { reqId ->
+                onAcceptRequest(reqId)
+                showRequestsSheet = false
+                onChatClick(reqId)
+            }
+        )
+    }
 
-                if (messageRequests.isEmpty()) {
-                    Text(
-                        text = "No pending message requests right now 🎉",
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp)
-                    )
+    chatNeedingFolderAssignment?.let { targetChat ->
+        ChatsFolderAssignmentDialog(
+            targetChat = targetChat,
+            customFolders = customFolders,
+            onAssign = { folder ->
+                if (onAssignChatToFolder != null) {
+                    onAssignChatToFolder(targetChat.id, folder)
                 } else {
-                    messageRequests.forEach { req ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    MegaAvatar(
-                                        avatarResName = req.avatarResName,
-                                        name = req.name,
-                                        size = 44.dp,
-                                        isOnline = req.isOnline
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = req.name,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 15.sp
-                                        )
-                                        Text(
-                                            text = req.lastMessagePreview,
-                                            fontSize = 13.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { onDeclineRequest(req.id) },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Decline")
-                                    }
-                                    Button(
-                                        onClick = {
-                                            onAcceptRequest(req.id)
-                                            showRequestsSheet = false
-                                            onChatClick(req.id)
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = DeepPurplePrimary,
-                                            contentColor = Color.White
-                                        ),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text("Accept & Chat")
-                                    }
-                                }
-                            }
-                        }
+                    val updated = fallbackFolderAssignments + (targetChat.id to folder)
+                    fallbackFolderAssignments = updated
+                    val json = org.json.JSONObject(updated).toString()
+                    val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
+                    asyncStoragePrefs.edit()
+                        .putString("chat_folder_assignments_v1", json)
+                        .putString("chat_folder_assignments_v1_$ownerKey", json)
+                        .apply()
+                }
+                chatNeedingFolderAssignment = null
+            },
+            onDismiss = { chatNeedingFolderAssignment = null }
+        )
+    }
+
+    if (showAddFolderDialog) {
+        ChatsAddFolderDialog(
+            folderName = newFolderNameInput,
+            onFolderNameChange = { newFolderNameInput = it },
+            onConfirm = {
+                val trimmed = newFolderNameInput.trim()
+                if (trimmed.isNotBlank() && customFolders.none { it.equals(trimmed, ignoreCase = true) }) {
+                    if (onAddCustomFolder != null) {
+                        onAddCustomFolder(trimmed)
+                    } else {
+                        val updated = (fallbackFolders + trimmed).distinct()
+                        fallbackFolders = updated
+                        val json = org.json.JSONArray(updated).toString()
+                        val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
+                        asyncStoragePrefs.edit()
+                            .putString("chat_custom_folders_v1", json)
+                            .putString("chat_custom_folders_v1_$ownerKey", json)
+                            .apply()
                     }
+                    newFolderNameInput = ""
+                    showAddFolderDialog = false
+                    folderNeedingAccountSelection = trimmed
+                } else {
+                    newFolderNameInput = ""
+                    showAddFolderDialog = false
                 }
-                Spacer(modifier = Modifier.height(24.dp))
-            }
-        }
-    }
-
-    if (showCreateStoryScreen) {
-        CreateStoryScreen(
-            userProfile = userProfile,
-            allPeeps = peeps,
-            onPublishStory = { caption, location, imageResOrUri, audience, mentionedPeepIds ->
-                onAddStory(caption, location, imageResOrUri, audience, mentionedPeepIds)
-                showCreateStoryScreen = false
             },
-            onPublishStoryFull = { caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData ->
-                onAddStoryFull?.invoke(caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData)
-                    ?: onAddStory(caption, location, imageResOrUri, audience, mentions)
-                showCreateStoryScreen = false
-            },
-            onDeleteStory = {
-                showCreateStoryScreen = false
-            },
-            onBack = {
-                showCreateStoryScreen = false
-            }
+            onDismiss = { showAddFolderDialog = false }
         )
-        return
     }
 
-    // Add 24h Story Dialog
-    if (showAddStoryDialog) {
-        var caption by remember { mutableStateOf("") }
-        var location by remember { mutableStateOf("Gaborone, Botswana 🇧🇼") }
-        AlertDialog(
-            onDismissRequest = { showAddStoryDialog = false },
-            title = { Text("Add 24h Story 📸", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = caption,
-                        onValueChange = { caption = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Sentences
-                        ),
-                        label = { Text("Story caption") },
-                        placeholder = { Text("What's happening in Botswana today?") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = location,
-                        onValueChange = { location = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words
-                        ),
-                        label = { Text("Location tag") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+    folderNeedingAccountSelection?.let { folderName ->
+        ChatsFolderAccountSelectionDialog(
+            folderName = folderName,
+            allChats = chats,
+            onConfirm = { selectedIds ->
+                if (onAssignChatsToFolder != null) {
+                    onAssignChatsToFolder(selectedIds, folderName)
+                } else {
+                    val newAssignments = fallbackFolderAssignments.toMutableMap()
+                    selectedIds.forEach { chatId ->
+                        newAssignments[chatId] = folderName
+                    }
+                    fallbackFolderAssignments = newAssignments
+                    val json = org.json.JSONObject(newAssignments).toString()
+                    val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
+                    asyncStoragePrefs.edit()
+                        .putString("chat_folder_assignments_v1", json)
+                        .putString("chat_folder_assignments_v1_$ownerKey", json)
+                        .apply()
                 }
+                selectedFolder = folderName
+                folderNeedingAccountSelection = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onAddStory(caption.ifBlank { "Vibes in Gaborone 🇧🇼✨" }, location, "", com.example.data.AudiencePrivacyOption.PUBLIC, emptyList())
-                        showAddStoryDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
-                ) {
-                    Text("Share Story", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddStoryDialog = false }) {
-                    Text("Cancel")
-                }
+            onDismiss = {
+                selectedFolder = folderName
+                folderNeedingAccountSelection = null
             }
         )
     }
 
-    // New Chat Dialog
-    if (showNewChatDialog) {
-        var name by remember { mutableStateOf("") }
-        var phoneOrHandle by remember { mutableStateOf("+267 ") }
-        AlertDialog(
-            onDismissRequest = { showNewChatDialog = false },
-            title = { Text("Start New Chat 💬", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words
-                        ),
-                        label = { Text("Contact Name") },
-                        placeholder = { Text("e.g. Mpho Kgosidintsi") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = phoneOrHandle,
-                        onValueChange = { phoneOrHandle = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words
-                        ),
-                        label = { Text("Phone or @handle") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+    if (selectedChatIds.isNotEmpty()) {
+        ChatsSelectionBottomActionsBar(
+            selectedChatIds = selectedChatIds,
+            chats = chats,
+            filteredChats = filteredChats,
+            isDarkMode = isDarkMode,
+            onViewDetail = { target ->
+                viewingDetailChat = target
+                selectedChatIds.clear()
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (name.isNotBlank()) {
-                            onCreateChatOrGroup(name, phoneOrHandle, false, null, "")
-                            showNewChatDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
-                ) {
-                    Text("Open Chat", color = Color.White)
-                }
+            onSelectAll = {
+                selectedChatIds.clear()
+                selectedChatIds.addAll(filteredChats.map { it.id })
             },
-            dismissButton = {
-                TextButton(onClick = { showNewChatDialog = false }) {
-                    Text("Cancel")
-                }
+            onBlockChat = { target -> pendingBlockChat = target },
+            onLockChat = { targetId -> showLockChatFullScreenFor = targetId },
+            onDeleteSelected = {
+                selectedChatIds.forEach { id -> onDeleteChat?.invoke(id) }
+                selectedChatIds.clear()
             }
         )
     }
 
-    // Keep MainActivity bottom bar state in sync with full-screen group creation overlay & detail screen
-    androidx.compose.runtime.LaunchedEffect(showCreateGroupFullScreen || showCreateGroupDialog || showLockChatFullScreenFor != null || viewingDetailChat != null) {
-        onSubScreenFullScreenChanged(showCreateGroupFullScreen || showCreateGroupDialog || showLockChatFullScreenFor != null || viewingDetailChat != null)
-    }
-
-    // WhatsApp-Style Full Screen Group Creation
     if (showCreateGroupFullScreen || showCreateGroupDialog) {
         WhatsAppCreateGroupFullScreen(
             chats = chats,
@@ -1172,268 +778,1800 @@ fun ChatsScreen(
         )
     }
 
-    // Add New Peep Dialog
-    if (showAddPeepDialog) {
-        var peepName by remember { mutableStateOf("") }
-        var peepCity by remember { mutableStateOf("Gaborone 🇧🇼") }
-        var peepBio by remember { mutableStateOf("Creative & Tech Builder ✨") }
-        AlertDialog(
-            onDismissRequest = { showAddPeepDialog = false },
-            title = { Text("Add New Peep 🇧🇼", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = peepName,
-                        onValueChange = { peepName = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words
-                        ),
-                        label = { Text("Full Name") },
-                        placeholder = { Text("e.g.Oratile Motsumi") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = peepCity,
-                        onValueChange = { peepCity = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words
-                        ),
-                        label = { Text("City") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = peepBio,
-                        onValueChange = { peepBio = it },
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Sentences
-                        ),
-                        label = { Text("Short Bio") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+    showLockChatFullScreenFor?.let { targetChatId ->
+        val targetChat = chats.find { it.id == targetChatId }
+        ChatsLockPinFullScreenOverlay(
+            targetChatId = targetChatId,
+            targetChatName = targetChat?.name ?: "this chat",
+            isDarkMode = isDarkMode,
+            onDismiss = { showLockChatFullScreenFor = null },
+            onSavePin = { pin, question, answer ->
+                onSetChatLockPin?.invoke(targetChatId, pin, question, answer)
+                showLockChatFullScreenFor = null
+                selectedChatIds.clear()
+            }
+        )
+    }
+
+    viewingDetailChat?.let { targetDetailChat ->
+        FullScreenPeepProfileDetailScreen(
+            chat = targetDetailChat,
+            isDarkMode = isDarkMode,
+            allChats = chats,
+            userProfile = userProfile,
+            onClose = { viewingDetailChat = null },
+            onMessage = {
+                val id = targetDetailChat.id
+                viewingDetailChat = null
+                onChatClick(id)
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (peepName.isNotBlank()) {
-                            onAddPeep(peepName, "", peepCity, peepBio)
-                            showAddPeepDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
+            onReport = { viewingDetailChat = null },
+            onBlock = {
+                viewingDetailChat = null
+                pendingBlockChat = targetDetailChat
+            },
+            onRenamePeep = { _ -> },
+            onLeaveGroup = {
+                val id = targetDetailChat.id
+                viewingDetailChat = null
+                onDeleteChat?.invoke(id)
+            }
+        )
+    }
+
+    pendingBlockChat?.let { targetToBlock ->
+        BlockPeepHalfScreenSheet(
+            chatName = targetToBlock.name,
+            onDismiss = { pendingBlockChat = null },
+            onConfirmBlockWithReason = { _ ->
+                val idToBlock = targetToBlock.id
+                localBlockedChatIds = localBlockedChatIds + idToBlock
+                pendingBlockChat = null
+                selectedChatIds.clear()
+                onBlockPeep?.invoke(idToBlock)
+            }
+        )
+    }
+}
+
+internal fun isSelfChatThreadEntry(
+    chat: ChatThreadEntity,
+    myUserId: String,
+    myHandleNorm: String
+): Boolean {
+    val normId = chat.id.trim().lowercase()
+    val normMyId = myUserId.trim().lowercase()
+    val chatHandleNorm = chat.handle.removePrefix("@").trim().lowercase()
+    return normId == "chat_self" ||
+        normId == "chat_saved_messages" ||
+        normId == "self_user" ||
+        (normMyId.isNotBlank() && (
+            normId == "chat_${normMyId}_${normMyId}" ||
+                normId == "chat_$normMyId" ||
+                normId == normMyId
+            )) ||
+        (!chat.isGroup && myHandleNorm.isNotBlank() && chatHandleNorm == myHandleNorm)
+}
+
+internal fun filterAndSortChats(
+    chats: List<ChatThreadEntity>,
+    myHandle: String,
+    myUserId: String = "",
+    searchQuery: String,
+    selectedFolder: String,
+    chatFolderAssignments: Map<String, String>
+): List<ChatThreadEntity> {
+    val myHandleNorm = myHandle.removePrefix("@").trim().lowercase()
+    val nonEmptiedChats = chats.filter {
+        if (it.id == "chat_mega_ai" || it.id == "chat_self") return@filter true
+        it.lastMessagePreview.isNotBlank() || it.draft.isNotBlank() || it.lastMessage != null
+    }.sortedWith(
+        compareByDescending<ChatThreadEntity> { it.isPinned }
+            .thenByDescending { it.id == "chat_self" }
+            .thenByDescending { it.sortOrder }
+    ).distinctBy { chat ->
+        when {
+            chat.id == "chat_mega_ai" -> "chat_mega_ai"
+            isSelfChatThreadEntry(chat, myUserId, myHandleNorm) -> "dm_self"
+            chat.isGroup -> "group_${chat.id}"
+            else -> {
+                val h = chat.handle.removePrefix("@").trim().lowercase()
+                if (h.isNotBlank() && h != "user" && !h.startsWith("user_")) {
+                    "dm_$h"
+                } else {
+                    chat.id
+                }
+            }
+        }
+    }
+    val sortedByLatest = nonEmptiedChats.sortedWith(
+        compareByDescending<ChatThreadEntity> { it.isPinned }.thenByDescending { it.sortOrder }
+    )
+    val searchFiltered = if (searchQuery.isBlank()) {
+        sortedByLatest
+    } else {
+        sortedByLatest.filter {
+            it.name.contains(searchQuery, ignoreCase = true) ||
+                it.lastMessagePreview.contains(searchQuery, ignoreCase = true) ||
+                it.handle.contains(searchQuery, ignoreCase = true)
+        }
+    }
+    return when (selectedFolder.lowercase()) {
+        "all" -> searchFiltered
+        "unread" -> searchFiltered.filter { it.unreadCount > 0 }
+        "groups" -> searchFiltered.filter { it.isGroup }
+        else -> {
+            val assigned = searchFiltered.map { chat ->
+                val folder = chatFolderAssignments[chat.id] ?: when {
+                    chat.isGroup && (chat.name.contains("work", true) || chat.name.contains("dev", true) || chat.name.contains("office", true) || chat.name.contains("team", true)) -> "Work"
+                    chat.isGroup && (chat.name.contains("family", true) || chat.name.contains("home", true) || chat.name.contains("relatives", true)) -> "Family"
+                    chat.isGroup && (chat.name.contains("community", true) || chat.name.contains("gaborone", true) || chat.name.contains("bw", true) || chat.name.contains("club", true)) -> "Community"
+                    else -> "All"
+                }
+                chat to folder
+            }
+            assigned.filter { it.second.equals(selectedFolder, ignoreCase = true) }.map { it.first }
+        }
+    }
+}
+
+@Composable
+private fun ChatsSelectionHeaderBar(
+    selectedCount: Int,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(DeepPurplePrimary.copy(alpha = 0.12f))
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClearSelection) {
+                Icon(Icons.Filled.Close, contentDescription = "Clear Selection", tint = DeepPurplePrimary)
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "$selectedCount selected",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = DeepPurplePrimary
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onSelectAll) {
+                Text("Select All", color = DeepPurplePrimary, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsMainHeaderBar(
+    isDataSaverEnabled: Boolean,
+    showOverflowMenu: Boolean,
+    onToggleDataSaver: () -> Unit,
+    onShowOverflowChange: (Boolean) -> Unit,
+    onNavigateToPeeps: () -> Unit,
+    onMarkAllRead: () -> Unit,
+    totalWarningsCount: Int = 0,
+    unreadWarningsCount: Int = 0,
+    onOpenWarnings: () -> Unit = {}
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 0.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = com.example.data.LocalAppLanguage.current.localizedStrings.chatsTitle,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.testTag("chats_header_title")
+            )
+            if (isDataSaverEnabled) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = SoftPurpleTint,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.clickable { onToggleDataSaver() }
                 ) {
-                    Text("Add Peep", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddPeepDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Folder Assignment Dialog
-    if (chatNeedingFolderAssignment != null) {
-        val targetChat = chatNeedingFolderAssignment!!
-        AlertDialog(
-            onDismissRequest = { chatNeedingFolderAssignment = null },
-            title = { Text("Organize into Folder") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Select folder category for \"${targetChat.name}\":")
-                    customFolders.filter { it != "All" }.forEach { folder ->
-                        OutlinedButton(
-                            onClick = {
-                                chatFolderAssignments = chatFolderAssignments + (targetChat.id to folder)
-                                chatNeedingFolderAssignment = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(folder)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            chatFolderAssignments = chatFolderAssignments + (targetChat.id to "All")
-                            chatNeedingFolderAssignment = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Remove from folders (All)")
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { chatNeedingFolderAssignment = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Add Custom Folder Dialog
-    if (showAddFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddFolderDialog = false },
-            title = { Text("Create Custom Folder") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter category name (e.g. Startup, School, Hobbies):")
-                    OutlinedTextField(
-                        value = newFolderNameInput,
-                        onValueChange = { newFolderNameInput = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val trimmed = newFolderNameInput.trim()
-                        if (trimmed.isNotBlank() && !customFolders.contains(trimmed)) {
-                            customFolders = customFolders + trimmed
-                            selectedFolder = trimmed
-                        }
-                        newFolderNameInput = ""
-                        showAddFolderDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
-                ) {
-                    Text("Add Folder")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddFolderDialog = false }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // 4. Selection Mode Bottom Action Bar
-    if (selectedChatIds.isNotEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = 16.dp),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Surface(
-                color = if (isDarkMode) Color(0xFF1F1A30) else Color(0xFFF6F5FB),
-                tonalElevation = 8.dp,
-                shadowElevation = 8.dp,
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .testTag("chat_selection_actions_bar")
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Actions for ${selectedChatIds.size} selected",
-                        fontSize = 13.sp,
+                        text = "⚡ Go Saver",
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = DeepPurplePrimary,
-                        modifier = Modifier.padding(bottom = 12.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceAround
-                    ) {
-                        val firstSelectedId = selectedChatIds.firstOrNull()
-                        val firstChat = chats.find { it.id == firstSelectedId }
-                        val isSingleChat = firstChat != null && !firstChat.isGroup
+                }
+            }
+        }
 
-                        // 1. View Peep / View Group / View AI
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (totalWarningsCount > 0) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.testTag("chats_header_warnings_button_container")
+                ) {
+                    IconButton(
+                        onClick = onOpenWarnings,
+                        modifier = Modifier.testTag("chats_header_warnings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = "Warnings from MegaChat Go",
+                            tint = if (unreadWarningsCount > 0) Color(0xFFDC2626) else Color(0xFFD97706),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    if (unreadWarningsCount > 0) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 6.dp, end = 4.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFDC2626))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = if (unreadWarningsCount > 99) "99+" else "$unreadWarningsCount",
+                                color = Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { onShowOverflowChange(true) },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("header_overflow_menu_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { onShowOverflowChange(false) }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(com.example.data.LocalAppLanguage.current.localizedStrings.startNewChatLabel) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.AddComment, contentDescription = null, tint = DeepPurplePrimary)
+                        },
+                        onClick = {
+                            onShowOverflowChange(false)
+                            onNavigateToPeeps()
+                        },
+                        modifier = Modifier.testTag("chats_menu_start_new_chat")
+                    )
+                    DropdownMenuItem(
+                        text = { Text(com.example.data.LocalAppLanguage.current.localizedStrings.markAllReadLabel) },
+                        leadingIcon = {
+                            Icon(Icons.Filled.DoneAll, contentDescription = null, tint = Color(0xFF22C55E))
+                        },
+                        onClick = {
+                            onShowOverflowChange(false)
+                            onMarkAllRead()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isDataSaverEnabled) "Data Saver: ON (78% saved)" else "Data Saver: OFF") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.DataSaverOn, contentDescription = null, tint = OnlineGreen)
+                        },
+                        onClick = {
+                            onShowOverflowChange(false)
+                            onToggleDataSaver()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsSearchBar(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(24.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .height(38.dp)
+            .testTag("chats_search_bar")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = "Search chats",
+                tint = DeepPurplePrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (searchQuery.isEmpty()) {
+                    Text(
+                        text = com.example.data.LocalAppLanguage.current.localizedStrings.searchChatsPlaceholder,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Search
+                    ),
+                    textStyle = TextStyle(
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onBackground
+                    ),
+                    cursorBrush = SolidColor(DeepPurplePrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chats_search_input")
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Clear search",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable { onSearchQueryChange("") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsStoriesHeaderRow(
+    stories: List<StoryEntity>,
+    chats: List<ChatThreadEntity>,
+    peeps: List<PeepEntity>,
+    followerIds: Set<String>,
+    followsPairs: List<Pair<String, String>>,
+    userProfile: UserProfileState,
+    onOpenCreateStory: () -> Unit,
+    onStoryClick: (StoryEntity) -> Unit,
+    onChatClick: (String) -> Unit
+) {
+    val activeStories = remember(stories) {
+        val nowMs = System.currentTimeMillis()
+        stories.filter { it.isActive && !com.example.data.isStoryExpired(it.expiresAt, nowMs) }
+    }
+    val selfStories = remember(activeStories, userProfile) {
+        val self = activeStories.filter {
+            com.example.data.isSelfStoryEntity(it, userProfile.id, userProfile.handle, userProfile.name)
+        }
+        com.example.data.sortStoriesAscending(self)
+    }
+    val peepStoryGroups = remember(activeStories, userProfile) {
+        com.example.data.groupAndOrderPeepStories(
+            stories = activeStories,
+            myUserId = userProfile.id,
+            myHandle = userProfile.handle,
+            myName = userProfile.name
+        )
+    }
+    val topProfileHeaders = remember(peeps, followsPairs, followerIds, userProfile) {
+        com.example.ui.components.buildTopRowProfileHeaders(peeps, followsPairs, followerIds, userProfile)
+    }
+    var localViewedChatStoryIds by remember { mutableStateOf(setOf<String>()) }
+
+    data class TopRowHeaderEntry(
+        val key: String,
+        val peep: PeepEntity?,
+        val authorStories: List<StoryEntity>,
+        val hasUnviewedStory: Boolean,
+        val isOnline: Boolean,
+        val fullName: String,
+        val firstName: String,
+        val avatarResName: String,
+        val targetChatId: String
+    )
+
+    val orderedHeaderEntries = remember(
+        topProfileHeaders,
+        peepStoryGroups,
+        chats,
+        followsPairs,
+        followerIds,
+        userProfile.id,
+        localViewedChatStoryIds
+    ) {
+        val myId = userProfile.id.trim()
+        val relatedIds = buildSet {
+            if (myId.isNotBlank()) {
+                followsPairs.forEach { (followerId, followingId) ->
+                    if (followerId == myId) add(followingId)
+                    if (followingId == myId) add(followerId)
+                }
+            }
+            addAll(followerIds)
+        }
+        val matchedGroupIndices = mutableSetOf<Int>()
+        val entries = mutableListOf<TopRowHeaderEntry>()
+
+        topProfileHeaders.forEach { peep ->
+            val cleanPeepId = peep.id.removePrefix("peep_")
+            val peepHandleNorm = peep.handle.removePrefix("@").trim().lowercase()
+            val peepNameNorm = peep.name.trim().lowercase()
+
+            val groupIdx = peepStoryGroups.indexOfFirst { group ->
+                group.any { s ->
+                    val sUserId = s.userId.removePrefix("peep_").trim()
+                    val sHandle = s.userHandle.removePrefix("@").trim().lowercase()
+                    val sName = s.userName.trim().lowercase()
+                    (cleanPeepId.isNotBlank() && sUserId == cleanPeepId) ||
+                        (peepHandleNorm.isNotBlank() && sHandle == peepHandleNorm) ||
+                        (peepNameNorm.isNotBlank() && sName == peepNameNorm)
+                }
+            }
+            val authorStories = if (groupIdx >= 0) {
+                matchedGroupIndices.add(groupIdx)
+                peepStoryGroups[groupIdx]
+            } else {
+                emptyList()
+            }
+            val matchedChat = chats.find { c ->
+                !c.isGroup && (
+                    c.id == peep.linkedChatId ||
+                        (cleanPeepId.isNotBlank() && (c.id.removePrefix("chat_") == cleanPeepId || c.id.contains(cleanPeepId))) ||
+                        (peepHandleNorm.isNotBlank() && c.handle.removePrefix("@").trim().equals(peepHandleNorm, ignoreCase = true))
+                    )
+            }
+            val isOnline = peep.isOnline || (matchedChat?.isOnline == true)
+            val fullName = (peep.name.ifBlank { authorStories.firstOrNull()?.userName } ?: "Peep")
+                .replace("(You)", "")
+                .replace("Your Story", "")
+                .trim()
+                .ifEmpty { peepHandleNorm.ifBlank { "Peep" } }
+            val firstName = fullName.substringBefore(" ").ifEmpty { fullName }
+            val hasUnviewedStory = authorStories.any { !it.isViewed && it.id !in localViewedChatStoryIds }
+            val targetChatId = matchedChat?.id ?: if (myId.isNotBlank() && cleanPeepId.isNotBlank()) {
+                val sortedIds = listOf(myId, cleanPeepId).sorted()
+                "chat_${sortedIds.firstOrNull().orEmpty()}_${sortedIds.getOrNull(1).orEmpty()}"
+            } else {
+                peep.linkedChatId
+            }
+            entries.add(
+                TopRowHeaderEntry(
+                    key = if (authorStories.isNotEmpty()) "top_header_story_${peep.id}" else "top_header_plain_${peep.id}",
+                    peep = peep,
+                    authorStories = authorStories,
+                    hasUnviewedStory = hasUnviewedStory,
+                    isOnline = isOnline,
+                    fullName = fullName,
+                    firstName = firstName,
+                    avatarResName = peep.avatarResName.ifBlank { authorStories.firstOrNull()?.avatarResName.orEmpty() },
+                    targetChatId = targetChatId
+                )
+            )
+        }
+
+        // Also include any active story groups whose author is in Following/Followers even if not in peeps
+        val myHandleNorm = userProfile.handle.removePrefix("@").trim().lowercase()
+        peepStoryGroups.forEachIndexed { idx, authorStories ->
+            if (idx !in matchedGroupIndices) {
+                val firstStory = authorStories.first()
+                val cleanStoryUserId = firstStory.userId.removePrefix("peep_").trim()
+                val sHandleNormCheck = firstStory.userHandle.removePrefix("@").trim().lowercase()
+                val isSelfStoryEntry = (myId.isNotBlank() && cleanStoryUserId == myId) ||
+                    firstStory.userId == "self_user" ||
+                    (myHandleNorm.isNotBlank() && sHandleNormCheck == myHandleNorm)
+                val isRelated = !isSelfStoryEntry && (firstStory.userId in relatedIds ||
+                    cleanStoryUserId in relatedIds ||
+                    "peep_$cleanStoryUserId" in relatedIds)
+                if (isRelated) {
+                    val sHandleNorm = firstStory.userHandle.removePrefix("@").trim().lowercase()
+                    val matchedChat = chats.find { c ->
+                        !c.isGroup && (
+                            (cleanStoryUserId.isNotBlank() && (c.id.removePrefix("chat_") == cleanStoryUserId || c.id.contains(cleanStoryUserId))) ||
+                                (sHandleNorm.isNotBlank() && c.handle.removePrefix("@").trim().equals(sHandleNorm, ignoreCase = true))
+                            )
+                    }
+                    val fullName = firstStory.userName
+                        .replace("(You)", "")
+                        .replace("Your Story", "")
+                        .trim()
+                        .ifEmpty { sHandleNorm.ifBlank { "Peep" } }
+                    val firstName = fullName.substringBefore(" ").ifEmpty { fullName }
+                    val hasUnviewedStory = authorStories.any { !it.isViewed && it.id !in localViewedChatStoryIds }
+                    val targetChatId = matchedChat?.id ?: if (myId.isNotBlank() && cleanStoryUserId.isNotBlank()) {
+                        val sortedIds = listOf(myId, cleanStoryUserId).sorted()
+                        "chat_${sortedIds.firstOrNull().orEmpty()}_${sortedIds.getOrNull(1).orEmpty()}"
+                    } else ""
+                    entries.add(
+                        TopRowHeaderEntry(
+                            key = "top_header_story_extra_${cleanStoryUserId.ifBlank { firstStory.id }}",
+                            peep = null,
+                            authorStories = authorStories,
+                            hasUnviewedStory = hasUnviewedStory,
+                            isOnline = matchedChat?.isOnline == true,
+                            fullName = fullName,
+                            firstName = firstName,
+                            avatarResName = firstStory.avatarResName,
+                            targetChatId = targetChatId
+                        )
+                    )
+                }
+            }
+        }
+
+        entries.sortedWith(
+            compareByDescending<TopRowHeaderEntry> { it.isOnline }
+                .thenByDescending { it.hasUnviewedStory }
+                .thenByDescending { it.authorStories.isNotEmpty() }
+                .thenBy { it.firstName.lowercase() }
+        )
+    }
+
+    val storyRowHaptic = LocalHapticFeedback.current
+    val selfChatId = remember(chats, userProfile.id, userProfile.handle) {
+        val hNorm = userProfile.handle.removePrefix("@").trim().lowercase()
+        chats.firstOrNull { isSelfChatThreadEntry(it, userProfile.id, hNorm) }?.id ?: "chat_self"
+    }
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stories_active_row")
+    ) {
+        val hasUnviewedSelfStory = selfStories.any { !it.isViewed && it.id !in localViewedChatStoryIds }
+        // 1. Own ring (Add Story): NO ring! Tap = Open Create a story!
+        item(key = "add_story") {
+            DashedAddStoryItem(
+                avatarResName = userProfile.effectiveUploadedAvatar(),
+                userName = userProfile.name,
+                hasStoryRing = false, // NO ring on Add Story per specifications!
+                onClick = onOpenCreateStory
+            )
+        }
+
+        val userFirstStory = selfStories.firstOrNull()
+        if (userFirstStory != null) {
+            val selfFullName = userProfile.fullName.ifBlank { userProfile.name }.ifBlank { userFirstStory.userName }
+            item(key = "self_story_group") {
+                var showSelfStoryMenu by remember { mutableStateOf(false) }
+                Box {
+                    StoryCircleItem(
+                        story = userFirstStory.copy(
+                            userName = selfFullName,
+                            isViewed = !hasUnviewedSelfStory,
+                            isVerified = false
+                        ),
+                        avatarResNameOverride = userProfile.effectiveUploadedAvatar(),
+                        hasDeepPurpleRing = hasUnviewedSelfStory,
+                        labelOverride = "Your Story",
+                        onClick = {
+                            localViewedChatStoryIds = localViewedChatStoryIds + selfStories.map { it.id }
+                            onStoryClick(userFirstStory.copy(userName = selfFullName))
+                        },
+                        onLongClick = {
+                            storyRowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showSelfStoryMenu = true
+                        }
+                    )
+                    DropdownMenu(
+                        expanded = showSelfStoryMenu,
+                        onDismissRequest = { showSelfStoryMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("View story") },
+                            onClick = {
+                                showSelfStoryMenu = false
+                                localViewedChatStoryIds = localViewedChatStoryIds + selfStories.map { it.id }
+                                onStoryClick(userFirstStory.copy(userName = selfFullName))
+                            },
+                            modifier = Modifier.testTag("chat_top_story_menu_view_story_self")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open chat") },
+                            onClick = {
+                                showSelfStoryMenu = false
+                                onChatClick(selfChatId)
+                            },
+                            modifier = Modifier.testTag("chat_top_story_menu_open_chat_self")
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. ALL Following / Followed-by user headers ordered Online FIRST (left), Offline SECOND (right), preserving story ring colors
+        items(orderedHeaderEntries, key = { it.key }) { entry ->
+            val firstStory = entry.authorStories.firstOrNull()
+            if (firstStory != null) {
+                var showPeerStoryMenu by remember(entry.key) { mutableStateOf(false) }
+                Box {
+                    StoryCircleItem(
+                        story = firstStory.copy(
+                            userName = entry.firstName,
+                            isViewed = !entry.hasUnviewedStory,
+                            isVerified = false,
+                            isOnline = false
+                        ),
+                        avatarResNameOverride = entry.avatarResName,
+                        hasDeepPurpleRing = entry.hasUnviewedStory,
+                        labelOverride = entry.firstName,
+                        onClick = {
+                            localViewedChatStoryIds = localViewedChatStoryIds + entry.authorStories.map { it.id }
+                            onStoryClick(firstStory.copy(userName = entry.fullName))
+                        },
+                        onLongClick = {
+                            storyRowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showPeerStoryMenu = true
+                        }
+                    )
+                    DropdownMenu(
+                        expanded = showPeerStoryMenu,
+                        onDismissRequest = { showPeerStoryMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("View story") },
+                            onClick = {
+                                showPeerStoryMenu = false
+                                localViewedChatStoryIds = localViewedChatStoryIds + entry.authorStories.map { it.id }
+                                onStoryClick(firstStory.copy(userName = entry.fullName))
+                            },
+                            modifier = Modifier.testTag("chat_top_story_menu_view_story_${entry.key}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open chat") },
+                            onClick = {
+                                showPeerStoryMenu = false
+                                val chatTarget = entry.targetChatId.ifBlank { entry.peep?.linkedChatId.orEmpty() }
+                                if (chatTarget.isNotBlank()) {
+                                    onChatClick(chatTarget)
+                                }
+                            },
+                            modifier = Modifier.testTag("chat_top_story_menu_open_chat_${entry.key}")
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(76.dp)
+                        .clickable {
+                            if (entry.targetChatId.isNotBlank()) {
+                                onChatClick(entry.targetChatId)
+                            }
+                        }
+                        .testTag("peep_plain_circle_${entry.peep?.id ?: entry.key}")
+                ) {
+                    Box(
+                        modifier = Modifier.size(71.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MegaAvatar(
+                            avatarResName = entry.avatarResName,
+                            name = entry.fullName,
+                            size = 60.dp,
+                            isOnline = false,
+                            hasStoryRing = false,
+                            onlineDotSize = 0.dp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = entry.firstName,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsFoldersRow(
+    visible: Boolean,
+    customFolders: List<String>,
+    selectedFolder: String,
+    onSelectFolder: (String) -> Unit,
+    onAddFolderClick: () -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut()
+    ) {
+        Column {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("chat_folders_row")
+            ) {
+                items(customFolders.distinct(), key = { folder -> "folder_$folder" }) { folderName ->
+                    val isSelected = selectedFolder.equals(folderName, ignoreCase = true)
+                    Surface(
+                        onClick = { onSelectFolder(folderName) },
+                        color = if (isSelected) DeepPurplePrimary else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("folder_chip_$folderName")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = when (folderName.lowercase()) {
+                                    "all" -> Icons.Filled.Folder
+                                    "unread" -> Icons.Filled.MarkChatUnread
+                                    "calls" -> Icons.Filled.Call
+                                    "groups" -> Icons.Filled.Groups
+                                    "work" -> Icons.Filled.Work
+                                    "family" -> Icons.Filled.FamilyRestroom
+                                    "community" -> Icons.Filled.Groups
+                                    else -> Icons.Filled.FolderSpecial
+                                },
+                                contentDescription = null,
+                                tint = if (isSelected) Color.White else DeepPurplePrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val folderStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+                            val folderLabel = when (folderName.lowercase()) {
+                                "all" -> folderStrings.allLabel
+                                "unread" -> folderStrings.unreadLabel
+                                "groups" -> folderStrings.groupsLabel
+                                else -> folderName
+                            }
+                            Text(
+                                text = folderLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                    }
+                }
+                item(key = "add_folder_btn") {
+                    Surface(
+                        onClick = onAddFolderClick,
+                        color = SoftPurpleTint,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.testTag("add_custom_folder_chip")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "Add Folder",
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "+ Folder",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepPurplePrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                thickness = 0.6.dp,
+                color = MaterialTheme.colorScheme.outline
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatsListArea(
+    filteredChats: List<ChatThreadEntity>,
+    chatsListState: androidx.compose.foundation.lazy.LazyListState,
+    customFolders: List<String>,
+    selectedFolder: String,
+    onSelectFolder: (String) -> Unit,
+    onAddFolderClick: () -> Unit,
+    stories: List<StoryEntity>,
+    peeps: List<PeepEntity>,
+    userProfile: UserProfileState,
+    typingByChat: Map<String, String>,
+    isDarkMode: Boolean = com.example.ui.theme.LocalIsDarkTheme.current,
+    lockedChatPins: Map<String, String>,
+    chatDrafts: Map<String, String>,
+    latestMessagesByChat: Map<String, ChatMessageEntity>,
+    latestMyMessagesByChat: Map<String, ChatMessageEntity>,
+    messageReactionsMap: Map<String, List<MessageReactionDetail>> = emptyMap(),
+    userReactedMessageIds: Set<String> = emptySet(),
+    selectedChatIds: MutableList<String>,
+    showContextMenuFor: ChatThreadEntity?,
+    isRefreshing: Boolean,
+    isInitialSyncing: Boolean = false,
+    isLoadingMoreChats: Boolean = false,
+    hasMoreChats: Boolean = false,
+    onLoadMoreChats: () -> Unit = {},
+    chatsLoadError: Boolean,
+    searchQuery: String,
+    onRefresh: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onClearFilter: () -> Unit,
+    onNavigateToPeeps: () -> Unit,
+    onChatClick: (String) -> Unit,
+    onStoryClick: (StoryEntity) -> Unit,
+    onShowContextMenuChange: (ChatThreadEntity?) -> Unit,
+    onAssignFolder: (ChatThreadEntity) -> Unit,
+    onViewDetail: (ChatThreadEntity) -> Unit,
+    onPendingBlock: (ChatThreadEntity) -> Unit,
+    onTogglePinChat: (String) -> Unit,
+    onLockChat: (String) -> Unit,
+    onDeleteChat: ((String) -> Unit)?,
+    onRemoveFromFolder: ((ChatThreadEntity) -> Unit)? = null,
+    activelyBannedUserIds: Set<String> = emptySet(),
+    bannedUntilByUserId: Map<String, String?> = emptyMap(),
+    activeCall: ActiveCallState? = null,
+    callHistoryRecords: List<CallHistoryItemUi> = emptyList(),
+    onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null
+) {
+    val activeStories = remember(stories) {
+        val nowMs = System.currentTimeMillis()
+        stories.filter { it.isActive && !com.example.data.isStoryExpired(it.expiresAt, nowMs) }
+    }
+    val storiesByHandle = remember(activeStories) {
+        activeStories.filter { it.userHandle.isNotBlank() }
+            .groupBy { it.userHandle.removePrefix("@").trim().lowercase() }
+    }
+    val storiesByName = remember(activeStories) {
+        activeStories.filter { it.userName.isNotBlank() }
+            .groupBy { it.userName.replace("(You)", "").replace("Your Story", "").trim().lowercase() }
+    }
+    val storiesByUserId = remember(activeStories) {
+        activeStories.filter { it.userId.isNotBlank() }.groupBy { it.userId.removePrefix("peep_") }
+    }
+    val peepByLinkedChat = remember(peeps) {
+        peeps.filter { it.linkedChatId.isNotBlank() }.associateBy { it.linkedChatId }
+    }
+    val peepById = remember(peeps) {
+        peeps.associateBy { it.id }
+    }
+    val peepByHandle = remember(peeps) {
+        peeps.filter { it.handle.isNotBlank() }.associateBy { it.handle.removePrefix("@").trim().lowercase() }
+    }
+    val uniqueFilteredChats = remember(filteredChats) {
+        filteredChats.distinctBy { it.id }
+    }
+
+    val shouldLoadMore by remember(hasMoreChats, isLoadingMoreChats) {
+        derivedStateOf {
+            if (!hasMoreChats || isLoadingMoreChats) return@derivedStateOf false
+            val layoutInfo = chatsListState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            totalItems > 0 && lastVisible >= (totalItems - 5).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore) {
+            onLoadMoreChats()
+        }
+    }
+
+    SkeletonPullToRefreshBox(
+        isRefreshing = isRefreshing,
+        onRefresh = onRefresh,
+        testTagPrefix = "chats",
+        skeletonContent = { ChatsLoadingSkeletonList() }
+    ) {
+        if (selectedFolder.equals("Calls", ignoreCase = true)) {
+            val filteredCalls = remember(callHistoryRecords, searchQuery) {
+                if (searchQuery.isBlank()) callHistoryRecords
+                else callHistoryRecords.filter {
+                    it.peerName.contains(searchQuery, ignoreCase = true) ||
+                        it.peerHandle.contains(searchQuery, ignoreCase = true)
+                }
+            }
+            if (filteredCalls.isEmpty()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    ChatsFoldersRow(
+                        visible = true,
+                        customFolders = customFolders,
+                        selectedFolder = selectedFolder,
+                        onSelectFolder = onSelectFolder,
+                        onAddFolderClick = onAddFolderClick
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CallDirectionVectorIcon(
+                                isVideo = false,
+                                direction = CallDirectionKind.OUTGOING,
+                                iconSize = 36.dp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "No calls yet",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Your voice and video calls will appear here.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("calls_history_list"),
+                    contentPadding = PaddingValues(bottom = 84.dp)
+                ) {
+                    item(key = "calls_folders_header") {
+                        ChatsFoldersRow(
+                            visible = true,
+                            customFolders = customFolders,
+                            selectedFolder = selectedFolder,
+                            onSelectFolder = onSelectFolder,
+                            onAddFolderClick = onAddFolderClick
+                        )
+                    }
+                    items(filteredCalls, key = { item -> "call_hist_${item.id}" }) { callItem ->
+                        CallHistoryRowItem(
+                            item = callItem,
+                            onOpenChat = {
+                                if (callItem.chatId.isNotBlank()) onChatClick(callItem.chatId)
+                            },
+                            onStartVoiceCall = {
+                                onStartCallFromHistory?.invoke(
+                                    callItem.peerId,
+                                    callItem.peerName,
+                                    callItem.peerHandle,
+                                    callItem.peerAvatarUrl,
+                                    false
+                                )
+                            },
+                            onStartVideoCall = {
+                                onStartCallFromHistory?.invoke(
+                                    callItem.peerId,
+                                    callItem.peerName,
+                                    callItem.peerHandle,
+                                    callItem.peerAvatarUrl,
+                                    true
+                                )
+                            }
+                        )
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 74.dp)
+                        )
+                    }
+                }
+            }
+        } else if (uniqueFilteredChats.isEmpty() && isInitialSyncing && searchQuery.isBlank() && selectedFolder == "All") {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .testTag("chats_loading_skeleton")
+            ) {
+                ChatsLoadingSkeletonList()
+            }
+        } else if (uniqueFilteredChats.isEmpty()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                ChatsFoldersRow(
+                    visible = selectedFolder != "All",
+                    customFolders = customFolders,
+                    selectedFolder = selectedFolder,
+                    onSelectFolder = onSelectFolder,
+                    onAddFolderClick = onAddFolderClick
+                )
+                EmptyChatsStateView(
+                    searchQuery = searchQuery,
+                    selectedFolder = selectedFolder,
+                    hasError = chatsLoadError,
+                    onNavigateToPeeps = onNavigateToPeeps,
+                    onClearSearchOrFilter = onClearFilter,
+                    onRetry = onRefresh
+                )
+            }
+        } else {
+            LazyColumn(
+                state = chatsListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("chats_list"),
+                contentPadding = PaddingValues(bottom = 84.dp)
+            ) {
+                item(key = "chat_folders_header", contentType = "folders_header") {
+                    ChatsFoldersRow(
+                        visible = true,
+                        customFolders = customFolders,
+                        selectedFolder = selectedFolder,
+                        onSelectFolder = onSelectFolder,
+                        onAddFolderClick = onAddFolderClick
+                    )
+                }
+                items(
+                    items = uniqueFilteredChats,
+                    key = { chat -> chat.id },
+                    contentType = { "chat_row" }
+                ) { chat ->
+                    val isLocked = lockedChatPins.containsKey(chat.id)
+                    val chatHandleNorm = remember(chat.handle) { chat.handle.removePrefix("@").trim().lowercase() }
+                    val chatNameNorm = remember(chat.name) { chat.name.trim().lowercase() }
+
+                    Box {
+                        val matchedPeep = remember(chat.id, chat.isGroup, chatHandleNorm, peepByLinkedChat, peepById, peepByHandle) {
+                            if (chat.isGroup) null
+                            else peepByLinkedChat[chat.id]
+                                ?: peepById[chat.id]
+                                ?: peepById[chat.id.removePrefix("chat_")]
+                                ?: peepByHandle[chatHandleNorm]
+                        }
+                        val isSelfChatRow = chat.id == "chat_self" ||
+                            chat.id == "chat_saved_messages" ||
+                            (userProfile.id.isNotBlank() && chat.id == "chat_${userProfile.id.trim()}_${userProfile.id.trim()}") ||
+                            (userProfile.handle.isNotBlank() && chatHandleNorm == userProfile.handle.removePrefix("@").trim().lowercase())
+                        val matchingStories = remember(
+                            chat.id, chat.isGroup, chatHandleNorm, chatNameNorm, matchedPeep, isSelfChatRow,
+                            activeStories, storiesByHandle, storiesByName, storiesByUserId, userProfile
+                        ) {
+                            if (chat.isGroup) emptyList()
+                            else if (isSelfChatRow) {
+                                activeStories.filter {
+                                    com.example.data.isSelfStoryEntity(it, userProfile.id, userProfile.handle, userProfile.name)
+                                }
+                            } else {
+                                storiesByHandle[chatHandleNorm]
+                                    ?: matchedPeep?.id?.let { storiesByUserId[it.removePrefix("peep_")] }
+                                    ?: storiesByUserId[chat.id.removePrefix("chat_").removePrefix("peep_")]
+                                    ?: storiesByName[chatNameNorm]
+                                    ?: emptyList()
+                            }
+                        }
+                        val chatHasStoryRing = !chat.isGroup && (matchingStories.isNotEmpty() || chat.hasStory)
+                        val chatIsStoryViewed = matchingStories.isNotEmpty() && matchingStories.all { it.isViewed }
+                        val matchingStory = matchingStories.firstOrNull { !it.isViewed } ?: matchingStories.firstOrNull()
+                        val resolvedIsVerified = !chat.isGroup && (
+                            chat.isVerified ||
+                                matchedPeep?.isVerified == true ||
+                                (isSelfChatRow && (userProfile.isVerified || userProfile.hasPurchasedVerifiedBadge))
+                            )
+                        val matchedActiveCall = remember(activeCall, chat.id, chat.name, chat.isGroup, matchedPeep?.id) {
+                            if (chat.isGroup || activeCall == null) null
+                            else {
+                                val callPeer = activeCall.peerId.trim()
+                                val matchesPeer = callPeer.isNotBlank() && (
+                                    matchedPeep?.id == callPeer ||
+                                        chat.id.removePrefix("chat_") == callPeer ||
+                                        chat.id.contains(callPeer)
+                                    )
+                                val matchesName = activeCall.chatName.isNotBlank() && chat.name.equals(activeCall.chatName, ignoreCase = true)
+                                if (matchesPeer || matchesName) activeCall else null
+                            }
+                        }
+                        val resolvedIsOwner = !chat.isGroup && (
+                            matchedPeep?.isOwner == true ||
+                                (isSelfChatRow && userProfile.isOwner)
+                            )
+                        val rowPeerId = if (chat.isGroup) null else if (isSelfChatRow) userProfile.id.takeIf { it.isNotBlank() } else matchedPeep?.id
+                        val cleanRowPeerId = rowPeerId?.removePrefix("peep_")?.trim().orEmpty()
+                        val rowSuspendedStatus = if (!chat.isGroup && !isSelfChatRow && !resolvedIsOwner && cleanRowPeerId.isNotBlank() && cleanRowPeerId in activelyBannedUserIds) {
+                            com.example.security.ModerationConstants.formatShortSuspendedStatus(
+                                isBanned = true,
+                                bannedUntil = bannedUntilByUserId[cleanRowPeerId]
+                            )
+                        } else null
+                        CompactChatRowItem(
+                            chat = chat,
+                            isSelfChat = isSelfChatRow,
+                            isAccountVerified = resolvedIsVerified || resolvedIsOwner,
+                            isAccountOwner = resolvedIsOwner,
+                            peerUserId = rowPeerId,
+                            suspendedStatusText = rowSuspendedStatus,
+                            typingStatus = typingByChat[chat.id],
+                            isDarkMode = isDarkMode,
+                            isLocked = isLocked,
+                            hasStoryRing = chatHasStoryRing,
+                            isStoryViewed = chatIsStoryViewed,
+                            onClick = {
+                                if (selectedChatIds.isNotEmpty()) {
+                                    if (chat.id in selectedChatIds) {
+                                        selectedChatIds.remove(chat.id)
+                                    } else {
+                                        selectedChatIds.add(chat.id)
+                                    }
+                                } else {
+                                    onChatClick(chat.id)
+                                }
+                            },
+                            onLongClick = {
+                                if (selectedChatIds.isNotEmpty()) {
+                                    if (chat.id in selectedChatIds) {
+                                        selectedChatIds.remove(chat.id)
+                                    } else {
+                                        selectedChatIds.add(chat.id)
+                                    }
+                                } else {
+                                    onShowContextMenuChange(chat)
+                                }
+                            },
+                            selectionCountLabel = if (chat.id in selectedChatIds) {
+                                (selectedChatIds.indexOf(chat.id) + 1).toString()
+                            } else null,
+                            onAvatarClick = if (matchingStory != null && selectedChatIds.isEmpty()) {
+                                { onStoryClick(matchingStory) }
+                            } else null,
+                            onAssignFolder = { onAssignFolder(chat) },
+                            draftMessage = chatDrafts[chat.id],
+                            latestMessage = latestMessagesByChat[chat.id],
+                            latestMyMessage = latestMyMessagesByChat[chat.id],
+                            reactionDetails = latestMessagesByChat[chat.id]?.id?.let { messageReactionsMap[it] } ?: emptyList(),
+                            userReactedMessageIds = userReactedMessageIds,
+                            activeCallForRow = matchedActiveCall
+                        )
+
+                        ChatsRowContextMenu(
+                            chat = chat,
+                            isSelfChat = isSelfChatRow,
+                            isLocked = isLocked,
+                            expanded = showContextMenuFor?.id == chat.id,
+                            currentFolder = selectedFolder,
+                            onDismiss = { onShowContextMenuChange(null) },
+                            onViewDetail = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onViewDetail(target)
+                            },
+                            onBlockPeep = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onPendingBlock(target)
+                            },
+                            onTogglePin = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onTogglePinChat(target.id)
+                            },
+                            onLockChat = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onLockChat(target.id)
+                            },
+                            onDeleteChat = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onDeleteChat?.invoke(target.id)
+                            },
+                            onAssignFolder = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onAssignFolder(target)
+                            },
+                            onRemoveFromFolder = {
+                                val target = showContextMenuFor ?: chat
+                                onShowContextMenuChange(null)
+                                onRemoveFromFolder?.invoke(target)
+                            }
+                        )
+                    }
+                    HorizontalDivider(
+                        thickness = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 74.dp)
+                    )
+                }
+                if (isLoadingMoreChats) {
+                    item(key = "chats_loading_more_footer", contentType = "loading_footer") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = DeepPurplePrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsRowContextMenu(
+    chat: ChatThreadEntity,
+    isSelfChat: Boolean = false,
+    isLocked: Boolean,
+    expanded: Boolean,
+    currentFolder: String = "All",
+    onDismiss: () -> Unit,
+    onViewDetail: () -> Unit,
+    onBlockPeep: () -> Unit,
+    onTogglePin: () -> Unit,
+    onLockChat: () -> Unit,
+    onDeleteChat: () -> Unit,
+    onAssignFolder: () -> Unit,
+    onRemoveFromFolder: (() -> Unit)? = null
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("chat_context_menu_${chat.id}")
+    ) {
+        val isMegaAi = chat.isAiBot || chat.id == "chat_mega_ai"
+
+        DropdownMenuItem(
+            text = {
+                Text(
+                    when {
+                        isSelfChat -> "Me"
+                        isMegaAi -> "View AI"
+                        chat.isGroup -> "View group"
+                        else -> "View peep"
+                    }
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = if (isMegaAi) Icons.Filled.AutoAwesome else if (chat.isGroup) Icons.Filled.Groups else Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = DeepPurplePrimary
+                )
+            },
+            onClick = onViewDetail,
+            modifier = Modifier.testTag("chat_context_menu_view_group")
+        )
+
+        DropdownMenuItem(
+            text = { Text("Add to folder") },
+            leadingIcon = {
+                Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = DeepPurplePrimary)
+            },
+            onClick = onAssignFolder,
+            modifier = Modifier.testTag("chat_context_menu_add_to_folder")
+        )
+
+        if (currentFolder.isNotBlank() &&
+            !currentFolder.equals("All", ignoreCase = true) &&
+            !currentFolder.equals("Unread", ignoreCase = true) &&
+            !currentFolder.equals("Calls", ignoreCase = true)
+        ) {
+            DropdownMenuItem(
+                text = { Text("Remove from '$currentFolder'") },
+                leadingIcon = {
+                    Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = MissedCallRed)
+                },
+                onClick = { onRemoveFromFolder?.invoke() },
+                modifier = Modifier.testTag("chat_context_menu_remove_from_folder")
+            )
+        }
+
+        if (!isLocked) {
+            if (!isMegaAi && !chat.isGroup && !isSelfChat) {
+                DropdownMenuItem(
+                    text = { Text("Block peep") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Block, contentDescription = null, tint = MissedCallRed)
+                    },
+                    onClick = onBlockPeep,
+                    modifier = Modifier.testTag("chat_context_menu_block_peep")
+                )
+            }
+
+            DropdownMenuItem(
+                text = { Text(if (chat.isPinned) "Unpin chat" else "Pin to top") },
+                leadingIcon = {
+                    Icon(Icons.Filled.PushPin, contentDescription = null, tint = DeepPurplePrimary)
+                },
+                onClick = onTogglePin,
+                modifier = Modifier.testTag("chat_context_menu_pin_chat")
+            )
+
+            DropdownMenuItem(
+                text = { Text("Lock chat") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = DeepPurplePrimary)
+                },
+                onClick = onLockChat,
+                modifier = Modifier.testTag("chat_context_menu_lock_chat")
+            )
+
+            if (!isMegaAi && !isSelfChat) {
+                DropdownMenuItem(
+                    text = { Text("Delete chat", color = MissedCallRed) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Delete, contentDescription = null, tint = MissedCallRed)
+                    },
+                    onClick = onDeleteChat,
+                    modifier = Modifier.testTag("chat_context_menu_delete_chat")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatsMegaAiFab(
+    chats: List<ChatThreadEntity>,
+    isDarkMode: Boolean,
+    onChatClick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val megaAiChat = remember(chats) {
+        chats.find { it.id == "chat_mega_ai" || it.isAiBot }
+    }
+    Box(modifier = modifier) {
+        FloatingActionButton(
+            onClick = { onChatClick("chat_mega_ai") },
+            containerColor = if (isDarkMode) Color(0xFF23183B) else Color(0xFFF5F3FF),
+            contentColor = Color.White,
+            shape = CircleShape,
+            elevation = FloatingActionButtonDefaults.elevation(
+                defaultElevation = 5.dp,
+                pressedElevation = 8.dp
+            ),
+            modifier = Modifier
+                .size(56.dp)
+                .border(
+                    width = 1.2.dp,
+                    color = DeepPurplePrimary.copy(alpha = 0.35f),
+                    shape = CircleShape
+                )
+                .testTag("chats_mega_ai_fab")
+        ) {
+            MegaAvatar(
+                avatarResName = megaAiChat?.avatarResName ?: "AI",
+                name = megaAiChat?.name ?: "MegaAI Copilot ✨",
+                size = 40.dp,
+                isOnline = false,
+                hasStoryRing = false,
+                isGroup = false,
+                isAiBot = megaAiChat?.isAiBot ?: true
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatsRequestsBottomSheet(
+    messageRequests: List<ChatThreadEntity>,
+    onDismiss: () -> Unit,
+    onDeclineRequest: (String) -> Unit,
+    onAcceptRequest: (String) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Message Requests (${messageRequests.size})",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Icon(
+                    imageVector = Icons.Filled.MarkChatUnread,
+                    contentDescription = null,
+                    tint = DeepPurplePrimary
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Peeps outside your contacts who want to connect on MegaChat Go.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (messageRequests.isEmpty()) {
+                Text(
+                    text = "No pending message requests right now 🎉",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            } else {
+                messageRequests.forEach { req ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                MegaAvatar(
+                                    avatarResName = req.avatarResName,
+                                    name = req.name,
+                                    size = 44.dp,
+                                    isOnline = req.isOnline
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = req.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                    Text(
+                                        text = req.lastMessagePreview,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onDeclineRequest(req.id) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Decline")
+                                }
+                                Button(
+                                    onClick = { onAcceptRequest(req.id) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = DeepPurplePrimary,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Accept & Chat")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ChatsFolderAssignmentDialog(
+    targetChat: ChatThreadEntity,
+    customFolders: List<String>,
+    onAssign: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Organize into Folder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Select folder category for \"${targetChat.name}\":")
+                customFolders.filter {
+                    !it.equals("All", ignoreCase = true) &&
+                        !it.equals("Unread", ignoreCase = true) &&
+                        !it.equals("Calls", ignoreCase = true)
+                }.forEach { folder ->
+                    OutlinedButton(
+                        onClick = { onAssign(folder) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(folder)
+                    }
+                }
+                OutlinedButton(
+                    onClick = { onAssign("All") },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Remove from folders (All)")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ChatsFolderAccountSelectionDialog(
+    folderName: String,
+    allChats: List<ChatThreadEntity>,
+    onConfirm: (List<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val eligibleChats = remember(allChats) {
+        allChats.filter { it.id != "chat_mega_ai" && !it.isAiBot }
+    }
+    var selectedChatIds by remember { mutableStateOf(setOf<String>()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Accounts to \"$folderName\"") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("Select accounts/chats to include in this folder:")
+                Spacer(modifier = Modifier.height(4.dp))
+                eligibleChats.forEach { chat ->
+                    val isSelected = chat.id in selectedChatIds
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedChatIds = if (isSelected) {
+                                    selectedChatIds - chat.id
+                                } else {
+                                    selectedChatIds + chat.id
+                                }
+                            }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                    ) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { checked ->
+                                selectedChatIds = if (checked) {
+                                    selectedChatIds + chat.id
+                                } else {
+                                    selectedChatIds - chat.id
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(chat.name, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedChatIds.toList()) },
+                colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
+            ) {
+                Text("Done")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Skip")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ChatsAddFolderDialog(
+    folderName: String,
+    onFolderNameChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Create Custom Folder") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Enter category name (e.g. Startup, School, Hobbies):")
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = onFolderNameChange,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
+            ) {
+                Text("Add Folder")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ChatsSelectionBottomActionsBar(
+    selectedChatIds: List<String>,
+    chats: List<ChatThreadEntity>,
+    filteredChats: List<ChatThreadEntity>,
+    isDarkMode: Boolean,
+    onViewDetail: (ChatThreadEntity) -> Unit,
+    onSelectAll: () -> Unit,
+    onBlockChat: (ChatThreadEntity) -> Unit,
+    onLockChat: (String) -> Unit,
+    onDeleteSelected: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = 16.dp),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            color = if (isDarkMode) Color(0xFF1F1A30) else Color(0xFFF6F5FB),
+            tonalElevation = 8.dp,
+            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .testTag("chat_selection_actions_bar")
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = "Actions for ${selectedChatIds.size} selected",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DeepPurplePrimary,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceAround
+                ) {
+                    val firstSelectedId = selectedChatIds.firstOrNull()
+                    val firstChat = chats.find { it.id == firstSelectedId }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clickable {
+                                firstChat?.let(onViewDetail)
+                            }
+                            .padding(8.dp)
+                            .testTag("selection_action_view_peep")
+                    ) {
+                        Icon(
+                            imageVector = if (firstChat?.isAiBot == true) Icons.Filled.AutoAwesome else if (firstChat?.isGroup == true) Icons.Filled.Groups else Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = DeepPurplePrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (firstChat?.isAiBot == true) "View AI" else if (firstChat?.isGroup == true) "View Group" else "View Peep",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DeepPurplePrimary
+                        )
+                    }
+
+                    if (firstChat?.isAiBot != true && filteredChats.isNotEmpty()) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .clickable {
-                                    if (firstChat != null) {
-                                        viewingDetailChat = firstChat
-                                        selectedChatIds.clear()
-                                    }
-                                }
+                                .clickable(onClick = onSelectAll)
                                 .padding(8.dp)
-                                .testTag("selection_action_view_peep")
+                                .testTag("selection_action_select_all")
                         ) {
                             Icon(
-                                imageVector = if (firstChat?.isAiBot == true) Icons.Filled.AutoAwesome else if (firstChat?.isGroup == true) Icons.Filled.Groups else Icons.Filled.Person,
+                                imageVector = Icons.Filled.SelectAll,
                                 contentDescription = null,
                                 tint = DeepPurplePrimary
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = if (firstChat?.isAiBot == true) "View AI" else if (firstChat?.isGroup == true) "View Group" else "View Peep",
+                                text = "Select All",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = DeepPurplePrimary
                             )
                         }
+                    }
 
-                        // 2. Select All (Hide for AI)
-                        if (firstChat?.isAiBot != true) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clickable {
-                                        selectedChatIds.clear()
-                                        selectedChatIds.addAll(filteredChats.map { it.id })
-                                    }
-                                    .padding(8.dp)
-                                    .testTag("selection_action_select_all")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.SelectAll,
-                                    contentDescription = null,
-                                    tint = DeepPurplePrimary
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Select All",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DeepPurplePrimary
-                                )
-                            }
-                        }
-
-                        // 3. Block Peep (only for peeps, not groups or AI)
-                        val isGroupOrAi = firstChat?.isGroup == true || firstChat?.isAiBot == true
-                        if (!isGroupOrAi) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clickable {
-                                        pendingBlockChat = firstChat
-                                    }
-                                    .padding(8.dp)
-                                    .testTag("selection_action_block_peep")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Block,
-                                    contentDescription = null,
-                                    tint = Color(0xFFEF4444)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Block Peep",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFEF4444)
-                                )
-                            }
-                        }
-
-                        // 4. Lock Chat
+                    val isGroupOrAi = firstChat?.isGroup == true || firstChat?.isAiBot == true
+                    if (!isGroupOrAi && firstChat != null) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .clickable {
-                                    showLockChatFullScreenFor = firstSelectedId
-                                }
+                                .clickable { onBlockChat(firstChat) }
+                                .padding(8.dp)
+                                .testTag("selection_action_block_peep")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Block,
+                                contentDescription = null,
+                                tint = Color(0xFFEF4444)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Block Peep",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEF4444)
+                            )
+                        }
+                    }
+
+                    if (!firstSelectedId.isNullOrBlank()) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clickable { onLockChat(firstSelectedId) }
                                 .padding(8.dp)
                                 .testTag("selection_action_lock_chat")
                         ) {
@@ -1450,370 +2588,344 @@ fun ChatsScreen(
                                 color = DeepPurplePrimary
                             )
                         }
-
-                        // 5. Delete Chat (except for AI)
-                        if (firstChat?.isAiBot != true) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clickable {
-                                        selectedChatIds.forEach { id ->
-                                            onDeleteChat?.invoke(id)
-                                        }
-                                        selectedChatIds.clear()
-                                    }
-                                    .padding(8.dp)
-                                    .testTag("selection_action_delete_chat")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Delete,
-                                    contentDescription = null,
-                                    tint = Color(0xFFEF4444)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Delete Chat",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFEF4444)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 5. Full Screen Lock Chat PIN Entry Overlay with Custom Numeric Keyboard & Backup Question
-    if (showLockChatFullScreenFor != null) {
-        val targetChatId = showLockChatFullScreenFor!!
-        val targetChat = chats.find { it.id == targetChatId }
-        var enteredDigits by remember(targetChatId) { mutableStateOf("") }
-        var firstPin by remember(targetChatId) { mutableStateOf<String?>(null) }
-        var isConfirming by remember(targetChatId) { mutableStateOf(false) }
-        var isSettingBackup by remember(targetChatId) { mutableStateOf(false) }
-        var confirmedPin by remember(targetChatId) { mutableStateOf("") }
-        var selectedQuestion by remember(targetChatId) { mutableStateOf("What is your favourite color?") }
-        var securityAnswer by remember(targetChatId) { mutableStateOf("") }
-        var errorText by remember(targetChatId) { mutableStateOf<String?>(null) }
-
-        Surface(
-            color = if (isDarkMode) Color(0xFF0F0A1E) else Color(0xFFFBFBFE),
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .testTag("lock_chat_fullscreen_overlay")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Header Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = { showLockChatFullScreenFor = null }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = DeepPurplePrimary)
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isSettingBackup) "Backup Security Question" else "Lock Chat",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isDarkMode) Color.White else Color(0xFF16103C)
-                    )
-                }
-
-                if (!isSettingBackup) {
-                    // Middle section: Lock icon, prompt text, and 4-digit indicators
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = DeepPurplePrimary,
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = if (isConfirming) "Confirm your PIN" else "Create a 4-digit lock PIN for ${targetChat?.name ?: "this chat"}",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkMode) Color.White else Color(0xFF16103C),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = errorText ?: "Keep this chat private. You will need to enter this PIN to unlock the chat thread.",
-                            fontSize = 12.sp,
-                            color = if (errorText != null) Color(0xFFEF4444) else (if (isDarkMode) Color(0xFFB5A9DF) else Color(0xFF675C8E)),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 24.dp)
-                        )
-                        Spacer(modifier = Modifier.height(32.dp))
-
-                        // 4 Indicator Circles
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (i in 0 until 4) {
-                                val isFilled = i < enteredDigits.length
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .border(
-                                            width = 2.dp,
-                                            color = if (errorText != null) Color(0xFFEF4444) else DeepPurplePrimary,
-                                            shape = CircleShape
-                                        )
-                                        .background(
-                                            color = if (isFilled) (if (errorText != null) Color(0xFFEF4444) else DeepPurplePrimary) else Color.Transparent,
-                                            shape = CircleShape
-                                        )
-                                )
-                            }
-                        }
                     }
 
-                    // Custom Numeric Keyboard / Num Pad at the bottom
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        val keyRows = listOf(
-                            listOf("1", "2", "3"),
-                            listOf("4", "5", "6"),
-                            listOf("7", "8", "9"),
-                            listOf("Cancel", "0", "⌫")
-                        )
-
-                        keyRows.forEach { row ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                row.forEach { digit ->
-                                    Surface(
-                                        onClick = {
-                                            when (digit) {
-                                                "Cancel" -> {
-                                                    showLockChatFullScreenFor = null
-                                                }
-                                                "⌫" -> {
-                                                    if (enteredDigits.isNotEmpty()) {
-                                                        enteredDigits = enteredDigits.dropLast(1)
-                                                        errorText = null
-                                                    }
-                                                }
-                                                else -> {
-                                                    if (enteredDigits.length < 4) {
-                                                        val newDigits = enteredDigits + digit
-                                                        if (newDigits.length == 4) {
-                                                            if (!isConfirming) {
-                                                                firstPin = newDigits
-                                                                enteredDigits = ""
-                                                                isConfirming = true
-                                                            } else {
-                                                                if (newDigits == firstPin) {
-                                                                    // Pin fully confirmed! Proceed to Step 3 Backup Question
-                                                                    confirmedPin = newDigits
-                                                                    isSettingBackup = true
-                                                                    enteredDigits = ""
-                                                                    errorText = null
-                                                                } else {
-                                                                    errorText = "PINs do not match. Try again."
-                                                                    enteredDigits = ""
-                                                                }
-                                                            }
-                                                        } else {
-                                                            enteredDigits = newDigits
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        color = if (isDarkMode) Color(0xFF23183B) else Color(0xFFF2F1F8),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(56.dp)
-                                            .testTag("lock_chat_keypad_$digit")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text(
-                                                text = digit,
-                                                fontSize = if (digit == "Cancel") 13.sp else 19.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (digit == "Cancel" || digit == "⌫") DeepPurplePrimary else (if (isDarkMode) Color.White else Color(0xFF16103C))
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Step 3: Security Question Backup Configuration
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
+                    if (firstChat?.isAiBot != true) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(DeepPurplePrimary.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
+                                .clickable(onClick = onDeleteSelected)
+                                .padding(8.dp)
+                                .testTag("selection_action_delete_chat")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Security,
+                                imageVector = Icons.Filled.Delete,
                                 contentDescription = null,
-                                tint = DeepPurplePrimary,
-                                modifier = Modifier.size(36.dp)
+                                tint = Color(0xFFEF4444)
                             )
-                        }
-
-                        Text(
-                            text = "Set Backup Security Question 🛡️",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkMode) Color.White else Color(0xFF16103C),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-
-                        Text(
-                            text = "Answer a backup question below. If you ever forget your PIN, you can use this answer to reset or delete your PIN anytime.",
-                            fontSize = 13.sp,
-                            color = if (isDarkMode) Color(0xFFA59AB8) else Color(0xFF6B7280),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        )
-
-                        Surface(
-                            color = if (isDarkMode) Color(0xFF1E1438) else Color(0xFFF3E8FF),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = "Security Question:",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = DeepPurplePrimary
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = selectedQuestion,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isDarkMode) Color.White else Color(0xFF16103C)
-                                )
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = securityAnswer,
-                            onValueChange = { securityAnswer = it },
-                            label = { Text("Your Favourite Color / Answer") },
-                            placeholder = { Text("e.g. Blue, Purple, Green") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("lock_chat_security_answer_input")
-                        )
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        val isAnswerEntered = securityAnswer.trim().isNotEmpty()
-                        Button(
-                            enabled = isAnswerEntered,
-                            onClick = {
-                                val finalAnswer = securityAnswer.trim()
-                                val finalPin = confirmedPin.ifBlank { firstPin.orEmpty() }
-                                onSetChatLockPin?.invoke(targetChatId, finalPin, selectedQuestion, finalAnswer)
-                                showLockChatFullScreenFor = null
-                                selectedChatIds.clear()
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = DeepPurplePrimary,
-                                disabledContainerColor = Color(0xFFD1D5DB),
-                                disabledContentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("lock_chat_save_backup_button")
-                        ) {
-                            Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Save PIN & Lock Chat", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Delete Chat",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEF4444)
+                            )
                         }
                     }
                 }
             }
         }
     }
+}
 
-    // 6. Full Screen Group / Peep Profile Detail View (Opened from 'View group' / 'View peep' on Chats list)
-    if (viewingDetailChat != null) {
-        val targetDetailChat = viewingDetailChat!!
-        FullScreenPeepProfileDetailScreen(
-            chat = targetDetailChat,
-            isDarkMode = isDarkMode,
-            allChats = chats,
-            userProfile = userProfile,
-            onClose = { viewingDetailChat = null },
-            onMessage = {
-                val id = targetDetailChat.id
-                viewingDetailChat = null
-                onChatClick(id)
-            },
-            onReport = {
-                viewingDetailChat = null
-            },
-            onBlock = {
-                viewingDetailChat = null
-                pendingBlockChat = targetDetailChat
-            },
-            onRenamePeep = { _ -> },
-            onLeaveGroup = {
-                val id = targetDetailChat.id
-                viewingDetailChat = null
-                onDeleteChat?.invoke(id)
+@Composable
+private fun ChatsLockPinFullScreenOverlay(
+    targetChatId: String,
+    targetChatName: String,
+    isDarkMode: Boolean,
+    onDismiss: () -> Unit,
+    onSavePin: (pin: String, question: String, answer: String) -> Unit
+) {
+    var enteredDigits by remember(targetChatId) { mutableStateOf("") }
+    var firstPin by remember(targetChatId) { mutableStateOf<String?>(null) }
+    var isConfirming by remember(targetChatId) { mutableStateOf(false) }
+    var isSettingBackup by remember(targetChatId) { mutableStateOf(false) }
+    var confirmedPin by remember(targetChatId) { mutableStateOf("") }
+    val selectedQuestion = remember(targetChatId) { "What is your favourite color?" }
+    var securityAnswer by remember(targetChatId) { mutableStateOf("") }
+    var errorText by remember(targetChatId) { mutableStateOf<String?>(null) }
+
+    Surface(
+        color = if (isDarkMode) Color(0xFF0F0A1E) else Color(0xFFFBFBFE),
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .testTag("lock_chat_fullscreen_overlay")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = DeepPurplePrimary)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isSettingBackup) "Backup Security Question" else "Lock Chat",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDarkMode) Color.White else Color(0xFF16103C)
+                )
             }
-        )
+
+            if (!isSettingBackup) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary,
+                        modifier = Modifier.size(56.dp)
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = if (isConfirming) "Confirm your PIN" else "Create a 4-digit lock PIN for $targetChatName",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDarkMode) Color.White else Color(0xFF16103C),
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = errorText ?: "Keep this chat private. You will need to enter this PIN to unlock the chat thread.",
+                        fontSize = 12.sp,
+                        color = if (errorText != null) Color(0xFFEF4444) else (if (isDarkMode) Color(0xFFB5A9DF) else Color(0xFF675C8E)),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
+                    Spacer(modifier = Modifier.height(32.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (i in 0 until 4) {
+                            val isFilled = i < enteredDigits.length
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = 2.dp,
+                                        color = if (errorText != null) Color(0xFFEF4444) else DeepPurplePrimary,
+                                        shape = CircleShape
+                                    )
+                                    .background(
+                                        color = if (isFilled) (if (errorText != null) Color(0xFFEF4444) else DeepPurplePrimary) else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                ChatsLockKeypad(
+                    isDarkMode = isDarkMode,
+                    onCancel = onDismiss,
+                    onBackspace = {
+                        if (enteredDigits.isNotEmpty()) {
+                            enteredDigits = enteredDigits.dropLast(1)
+                            errorText = null
+                        }
+                    },
+                    onDigit = { digit ->
+                        if (enteredDigits.length < 4) {
+                            val newDigits = enteredDigits + digit
+                            if (newDigits.length == 4) {
+                                if (!isConfirming) {
+                                    firstPin = newDigits
+                                    enteredDigits = ""
+                                    isConfirming = true
+                                } else if (newDigits == firstPin) {
+                                    confirmedPin = newDigits
+                                    isSettingBackup = true
+                                    enteredDigits = ""
+                                    errorText = null
+                                } else {
+                                    errorText = "PINs do not match. Try again."
+                                    enteredDigits = ""
+                                }
+                            } else {
+                                enteredDigits = newDigits
+                            }
+                        }
+                    }
+                )
+            } else {
+                ChatsLockBackupQuestionStep(
+                    selectedQuestion = selectedQuestion,
+                    securityAnswer = securityAnswer,
+                    isDarkMode = isDarkMode,
+                    modifier = Modifier.weight(1f),
+                    onSecurityAnswerChange = { securityAnswer = it },
+                    onSave = {
+                        val finalAnswer = securityAnswer.trim()
+                        val finalPin = confirmedPin.ifBlank { firstPin.orEmpty() }
+                        onSavePin(finalPin, selectedQuestion, finalAnswer)
+                    }
+                )
+            }
+        }
     }
+}
 
-    // 7. Half-Screen Block Peep Reason Sheet (Opened when user taps and holds a chat and taps 'Block peep')
-    pendingBlockChat?.let { targetToBlock ->
-        BlockPeepHalfScreenSheet(
-            chatName = targetToBlock.name,
-            onDismiss = { pendingBlockChat = null },
-            onConfirmBlockWithReason = { _ ->
-                val idToBlock = targetToBlock.id
-                localBlockedChatIds = localBlockedChatIds + idToBlock
-                pendingBlockChat = null
-                selectedChatIds.clear()
-                onBlockPeep?.invoke(idToBlock)
+@Composable
+private fun ChatsLockKeypad(
+    isDarkMode: Boolean,
+    onCancel: () -> Unit,
+    onBackspace: () -> Unit,
+    onDigit: (String) -> Unit
+) {
+    val keyRows = listOf(
+        listOf("1", "2", "3"),
+        listOf("4", "5", "6"),
+        listOf("7", "8", "9"),
+        listOf("Cancel", "0", "⌫")
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        keyRows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                row.forEach { digit ->
+                    Surface(
+                        onClick = {
+                            when (digit) {
+                                "Cancel" -> onCancel()
+                                "⌫" -> onBackspace()
+                                else -> onDigit(digit)
+                            }
+                        },
+                        color = if (isDarkMode) Color(0xFF23183B) else Color(0xFFF2F1F8),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
+                            .testTag("lock_chat_keypad_$digit")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = digit,
+                                fontSize = if (digit == "Cancel") 13.sp else 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (digit == "Cancel" || digit == "⌫") DeepPurplePrimary else (if (isDarkMode) Color.White else Color(0xFF16103C))
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatsLockBackupQuestionStep(
+    selectedQuestion: String,
+    securityAnswer: String,
+    isDarkMode: Boolean,
+    modifier: Modifier = Modifier,
+    onSecurityAnswerChange: (String) -> Unit,
+    onSave: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(DeepPurplePrimary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Security,
+                contentDescription = null,
+                tint = DeepPurplePrimary,
+                modifier = Modifier.size(36.dp)
+            )
+        }
+
+        Text(
+            text = "Set Backup Security Question 🛡️",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (isDarkMode) Color.White else Color(0xFF16103C),
+            textAlign = TextAlign.Center
         )
+
+        Text(
+            text = "Answer a backup question below. If you ever forget your PIN, you can use this answer to reset or delete your PIN anytime.",
+            fontSize = 13.sp,
+            color = if (isDarkMode) Color(0xFFA59AB8) else Color(0xFF6B7280),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp)
+        )
+
+        Surface(
+            color = if (isDarkMode) Color(0xFF1E1438) else Color(0xFFF3E8FF),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text(
+                    text = "Security Question:",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DeepPurplePrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = selectedQuestion,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isDarkMode) Color.White else Color(0xFF16103C)
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = securityAnswer,
+            onValueChange = onSecurityAnswerChange,
+            label = { Text("Your Favourite Color / Answer") },
+            placeholder = { Text("e.g. Blue, Purple, Green") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("lock_chat_security_answer_input")
+        )
+
+        Spacer(modifier = Modifier.weight(1f))
+
+        Button(
+            enabled = securityAnswer.trim().isNotEmpty(),
+            onClick = onSave,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = DeepPurplePrimary,
+                disabledContainerColor = Color(0xFFD1D5DB),
+                disabledContentColor = Color.White
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .testTag("lock_chat_save_backup_button")
+        ) {
+            Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White)
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Save PIN & Lock Chat", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
     }
 }
 
@@ -1821,23 +2933,81 @@ fun ChatsScreen(
 @Composable
 private fun CompactChatRowItem(
     chat: ChatThreadEntity,
+    isSelfChat: Boolean = false,
+    isAccountVerified: Boolean = chat.isVerified,
+    isAccountOwner: Boolean = false,
+    peerUserId: String? = null,
+    suspendedStatusText: String? = null,
     typingStatus: String?,
+    isDarkMode: Boolean = com.example.ui.theme.LocalIsDarkTheme.current,
     isLocked: Boolean = false,
+    hasStoryRing: Boolean = chat.hasStory,
+    isStoryViewed: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     selectionCountLabel: String? = null,
     onAvatarClick: (() -> Unit)? = null,
     onAssignFolder: () -> Unit,
-    draftMessage: String? = null
+    draftMessage: String? = null,
+    latestMessage: ChatMessageEntity? = null,
+    latestMyMessage: ChatMessageEntity? = null,
+    reactionDetails: List<MessageReactionDetail> = emptyList(),
+    userReactedMessageIds: Set<String> = emptySet(),
+    activeCallForRow: ActiveCallState? = null
 ) {
+    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val previewType = runCatching { PreviewType.valueOf(chat.previewType) }.getOrDefault(PreviewType.TEXT)
+
+    val effectiveMsgForReaction = latestMessage ?: chat.lastMessage?.let { msg ->
+        ChatMessageEntity(
+            id = msg.id.ifBlank { chat.id },
+            chatId = chat.id,
+            senderName = if (chat.isLastFromMe) "You" else chat.name,
+            isFromMe = chat.isLastFromMe,
+            text = msg.content?.ifBlank { chat.lastMessagePreview }.orEmpty(),
+            mediaType = when (chat.previewType) {
+                PreviewType.VIDEO_NOTE.name -> MessageMediaType.VIDEO_NOTE.name
+                PreviewType.VOICE_NOTE.name -> MessageMediaType.VOICE_NOTE.name
+                PreviewType.IMAGE.name -> if (chat.lastMessagePreview.contains("video", true)) MessageMediaType.VIDEO.name else MessageMediaType.IMAGE.name
+                else -> MessageMediaType.NONE.name
+            },
+            timestampText = chat.timestampText,
+            createdAt = chat.sortOrder
+        )
+    }
+
+    val reactionPreview = remember(
+        effectiveMsgForReaction?.id,
+        effectiveMsgForReaction?.text,
+        effectiveMsgForReaction?.mediaType,
+        effectiveMsgForReaction?.mediaSubtitle,
+        effectiveMsgForReaction?.reactionEmoji,
+        reactionDetails,
+        userReactedMessageIds,
+        chat.name
+    ) {
+        effectiveMsgForReaction?.let { msg ->
+            formatChatListReactionPreview(
+                message = msg,
+                reactionDetails = reactionDetails,
+                peerName = chat.name,
+                userReactedMessageIds = userReactedMessageIds,
+                chatName = chat.name
+            )
+        }
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    triggerChatsRowVibrate(context)
+                    onLongClick()
+                }
             )
             .padding(horizontal = 14.dp, vertical = 7.dp)
             .testTag("chat_item_${chat.id}"),
@@ -1857,8 +3027,9 @@ private fun CompactChatRowItem(
                 avatarResName = chat.avatarResName,
                 name = chat.name,
                 size = 48.dp,
-                isOnline = if (isAiContact) false else chat.isOnline,
-                hasStoryRing = chat.hasStory,
+                isOnline = if (isAiContact || isSelfChat || !suspendedStatusText.isNullOrBlank()) false else chat.isOnline,
+                hasStoryRing = hasStoryRing,
+                isStoryViewed = isStoryViewed,
                 isGroup = chat.isGroup,
                 groupInitials = chat.groupMemberInitials,
                 isAiBot = isAiContact,
@@ -1888,7 +3059,22 @@ private fun CompactChatRowItem(
 
         Spacer(modifier = Modifier.width(12.dp))
 
-        // Middle column: Name bold 16sp + Message preview 14sp gray
+        val formattedChatListTimestamp = remember(
+            chat.id,
+            chat.lastMessage?.created_at,
+            latestMessage?.createdAt,
+            chat.sortOrder,
+            chat.timestampText
+        ) {
+            com.example.network.SupabaseClient.resolveChatListTimestamp(
+                createdAtStr = chat.lastMessage?.created_at,
+                latestMsgCreatedAt = latestMessage?.createdAt ?: 0L,
+                chatSortOrder = chat.sortOrder,
+                fallbackTimestampText = chat.timestampText
+            )
+        }
+
+        // Middle column: Row 1 (Name + Timestamp on top right), Row 2 (Preview + Pin/Unread)
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1899,24 +3085,23 @@ private fun CompactChatRowItem(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = chat.name,
+                    val isMegaAi = chat.isAiBot || chat.id == "chat_mega_ai" || chat.name.contains("MegaAI", ignoreCase = true)
+                    val isChatOwner = !chat.isGroup && isAccountOwner
+                    com.example.ui.components.OwnerNameBadge(
+                        name = chat.name,
+                        isVerified = !chat.isGroup && (isAccountVerified || isMegaAi || isChatOwner),
+                        isOwner = isChatOwner,
+                        handle = chat.handle,
+                        userId = peerUserId,
+                        isOwnerOverride = if (chat.isGroup) false else null,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        badgeSize = 16.dp,
+                        badgeLeadingSpacing = 6.dp,
+                        verifiedTestTag = "chat_verified_badge_${chat.id}",
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    val isMegaAi = chat.isAiBot || chat.id == "chat_mega_ai" || chat.name.contains("MegaAI", ignoreCase = true)
-                    if (!chat.isGroup && (chat.isVerified || isMegaAi)) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Verified,
-                            contentDescription = "Verified Profile",
-                            tint = DeepPurplePrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
                     if (chat.isAiBot) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
@@ -1944,37 +3129,28 @@ private fun CompactChatRowItem(
                         )
                     }
                 }
-
-                // Timestamp and unread badge right-aligned
-                Column(
-                    horizontalAlignment = Alignment.End
-                ) {
+                val isMegaAiRow = chat.isAiBot || chat.id == "chat_mega_ai" || chat.name.contains("MegaAI", ignoreCase = true)
+                val deepPurpleThinkingColor = if (isDarkMode) Color(0xFFC084FC) else DeepPurplePrimary
+                Spacer(modifier = Modifier.width(8.dp))
+                if (isMegaAiRow && typingStatus != null) {
+                    MegaBouncingDots(
+                        dotColor = deepPurpleThinkingColor,
+                        dotSize = 6.dp,
+                        spacing = 4.dp,
+                        bounceHeight = 3.5.dp,
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .testTag("chat_list_thinking_dots_${chat.id}")
+                    )
+                } else {
                     Text(
-                        text = chat.timestampText,
+                        text = formattedChatListTimestamp,
                         fontSize = 12.sp,
                         fontWeight = if (chat.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (chat.unreadCount > 0) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (chat.unreadCount > 0) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("chat_list_timestamp_${chat.id}")
                     )
-                    if (chat.unreadCount > 0) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Box(
-                            modifier = Modifier
-                                .height(15.dp)
-                                .width(if (chat.unreadCount > 9) 19.dp else 15.dp)
-                                .clip(CircleShape)
-                                .background(DeepPurplePrimary)
-                                .testTag("chat_unread_badge_${chat.id}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = chat.unreadCount.toString(),
-                                color = Color.White,
-                                fontSize = 9.sp,
-                                lineHeight = 9.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1999,8 +3175,41 @@ private fun CompactChatRowItem(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    } else if (!draftMessage.isNullOrBlank() || chat.draft.isNotBlank()) {
-                        val displayDraft = if (!draftMessage.isNullOrBlank()) draftMessage else chat.draft
+                    } else if (!suspendedStatusText.isNullOrBlank()) {
+                        Text(
+                            text = suspendedStatusText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFEF4444),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("chat_list_suspended_status_${chat.id}")
+                        )
+                    } else if (activeCallForRow != null) {
+                        val activeText = when (activeCallForRow.uiStatus) {
+                            CallUiStatus.CONNECTED -> {
+                                val kindLabel = if (activeCallForRow.isVideo) "In video call" else "In voice call"
+                                "$kindLabel • ${formatCallDurationMmSs(activeCallForRow.durationSeconds)}"
+                            }
+                            else -> formatCallStatusOrTimer(activeCallForRow)
+                        }
+                        CallDirectionVectorIcon(
+                            isVideo = activeCallForRow.isVideo,
+                            direction = CallDirectionKind.ACTIVE,
+                            iconSize = 15.dp
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = activeText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DeepPurplePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("chat_list_in_call_status_${chat.id}")
+                        )
+                    } else if ((draftMessage ?: chat.draft).trim().isNotEmpty()) {
+                        val displayDraft = (draftMessage ?: chat.draft).trim()
                         Text(
                             text = "Draft: ",
                             fontSize = 14.sp,
@@ -2016,54 +3225,213 @@ private fun CompactChatRowItem(
                             overflow = TextOverflow.Ellipsis
                         )
                     } else if (typingStatus != null) {
-                        val displayTyping = if (chat.id == "chat_mega_ai" || chat.isAiBot) {
-                            if (typingStatus.contains("typing", ignoreCase = true)) {
-                                typingStatus.replace("typing", "thinking", ignoreCase = true)
-                            } else {
-                                "MegaAI is thinking..."
-                            }
+                        val isAiTyping = chat.id == "chat_mega_ai" || chat.isAiBot
+                        val displayTyping = if (isAiTyping) {
+                            "MegaAI is thinking..."
                         } else {
                             typingStatus
+                        }
+                        val statusHighlightColor = if (isAiTyping) {
+                            if (isDarkMode) Color(0xFFC084FC) else DeepPurplePrimary
+                        } else if (isDarkMode) {
+                            Color(0xFF60A5FA)
+                        } else {
+                            Color(0xFF5B21B6)
                         }
                         Text(
                             text = displayTyping,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
-                            color = DeepPurplePrimary,
+                            fontStyle = if (isAiTyping) FontStyle.Italic else FontStyle.Normal,
+                            color = statusHighlightColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     } else {
-                        if (chat.isLastFromMe) {
-                            MessageStatusIcon(status = chat.lastMessageStatus)
+                        val lastMsgObj = chat.lastMessage
+                        val isLatestFromMe = latestMessage?.isFromMe ?: chat.isLastFromMe
+                        val isCallPreviewRow = previewType == PreviewType.CALL_VOICE ||
+                            previewType == PreviewType.CALL_VIDEO ||
+                            previewType == PreviewType.MISSED_VOICE_CALL ||
+                            previewType == PreviewType.MISSED_VIDEO_CALL
+                        if (isLatestFromMe && !chat.isAiBot && !isCallPreviewRow) {
+                            val tickMsg = latestMyMessage ?: latestMessage
+                            if (tickMsg != null) {
+                                val isTickRead = isSelfChat || !tickMsg.readAt.isNullOrBlank() || tickMsg.status.equals(MessageStatus.READ.name, ignoreCase = true)
+                                val isTickDelivered = isSelfChat || !tickMsg.deliveredAt.isNullOrBlank() || tickMsg.status.equals(MessageStatus.DELIVERED.name, ignoreCase = true)
+                                val isTickTemp = !isSelfChat && (tickMsg.status.equals("QUEUED", ignoreCase = true) ||
+                                    tickMsg.status.equals("PENDING", ignoreCase = true) ||
+                                    tickMsg.status.equals("SENDING", ignoreCase = true) ||
+                                    tickMsg.status.equals("FAILED", ignoreCase = true))
+                                MessageTicks(
+                                    status = if (isSelfChat) MessageStatus.READ.name else tickMsg.status,
+                                    isRead = isTickRead,
+                                    receiverIsOnline = if (isSelfChat) false else isReceiverProfileOnline(chat.isOnline, chat.lastSeenText),
+                                    isDelivered = isTickDelivered,
+                                    readAt = if (isSelfChat) (tickMsg.readAt ?: "read") else tickMsg.readAt,
+                                    deliveredAt = tickMsg.deliveredAt,
+                                    isTemp = isTickTemp,
+                                    modifier = Modifier.testTag("chat_list_ticks_${chat.id}")
+                                )
+                            } else if (lastMsgObj != null) {
+                                val isRead = isSelfChat || lastMsgObj.is_read == true || !lastMsgObj.read_at.isNullOrBlank()
+                                val isDelivered = isSelfChat || lastMsgObj.is_delivered || !lastMsgObj.delivered_at.isNullOrBlank() || lastMsgObj.status.equals(MessageStatus.DELIVERED.name, ignoreCase = true)
+                                val statusStr = when {
+                                    isSelfChat -> MessageStatus.READ.name
+                                    lastMsgObj.is_temp -> MessageStatus.QUEUED.name
+                                    isRead -> MessageStatus.READ.name
+                                    isDelivered -> MessageStatus.DELIVERED.name
+                                    else -> MessageStatus.SENT.name
+                                }
+                                MessageTicks(
+                                    status = statusStr,
+                                    isRead = isRead,
+                                    receiverIsOnline = if (isSelfChat) false else isReceiverProfileOnline(chat.isOnline, chat.lastSeenText),
+                                    isDelivered = isDelivered,
+                                    readAt = if (isSelfChat) (lastMsgObj.read_at ?: "read") else lastMsgObj.read_at,
+                                    deliveredAt = lastMsgObj.delivered_at,
+                                    isTemp = !isSelfChat && lastMsgObj.is_temp,
+                                    modifier = Modifier.testTag("chat_list_ticks_${chat.id}")
+                                )
+                            } else {
+                                val isRead = isSelfChat || chat.lastMessageStatus.equals(MessageStatus.READ.name, ignoreCase = true)
+                                val isDelivered = isSelfChat || chat.lastMessageStatus.equals(MessageStatus.DELIVERED.name, ignoreCase = true)
+                                val isTemp = !isSelfChat && (chat.lastMessageStatus.equals("QUEUED", ignoreCase = true) ||
+                                    chat.lastMessageStatus.equals("PENDING", ignoreCase = true) ||
+                                    chat.lastMessageStatus.equals("SENDING", ignoreCase = true) ||
+                                    chat.lastMessageStatus.equals("FAILED", ignoreCase = true))
+                                MessageTicks(
+                                    status = if (isSelfChat) MessageStatus.READ.name else chat.lastMessageStatus.ifBlank { MessageStatus.SENT.name },
+                                    isRead = isRead,
+                                    receiverIsOnline = if (isSelfChat) false else isReceiverProfileOnline(chat.isOnline, chat.lastSeenText),
+                                    isDelivered = isDelivered,
+                                    isTemp = isTemp,
+                                    modifier = Modifier.testTag("chat_list_ticks_${chat.id}")
+                                )
+                            }
                             Spacer(modifier = Modifier.width(4.dp))
                         }
 
-                        val previewText = when {
-                            !chat.isGroup -> chat.lastMessagePreview
-                            chat.lastMessagePreview.contains(":") -> chat.lastMessagePreview
-                            chat.isLastFromMe -> "You: ${chat.lastMessagePreview}"
-                            else -> chat.lastMessagePreview
-                        }
+                        if (reactionPreview != null) {
+                            Text(
+                                text = reactionPreview,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("chat_list_reaction_preview_${chat.id}")
+                            )
+                        } else {
+                            val lastMsg = lastMsgObj?.content ?: latestMessage?.text.orEmpty()
+                        val preview = if (lastMsg.isBlank() && chat.lastMessage?.media_type == "video") "Video" else if (lastMsg.isBlank() && chat.lastMessage?.media_type == "photo") "Photo" else lastMsg
+                        val displayMsg = preview.ifBlank { chat.lastMessagePreview }
 
-                        when (previewType) {
+                        val rawPreview = when {
+                            !chat.isGroup -> displayMsg
+                            displayMsg.contains(":") -> displayMsg
+                            chat.isLastFromMe -> "You: $displayMsg"
+                            else -> displayMsg
+                        }
+                        val cleanRaw = rawPreview
+                            .replace("🎥", "")
+                            .replace("📹", "")
+                            .replace("📸", "")
+                            .replace("📷", "")
+                            .replace("🎬", "")
+                            .replace("🎤", "")
+                            .trim()
+                        val isVideoNote = previewType == PreviewType.VIDEO_NOTE ||
+                            chat.lastMessage?.media_type == "video_note" ||
+                            latestMessage?.mediaType == "VIDEO_NOTE" ||
+                            displayMsg.contains("Video note", true) ||
+                            chat.lastMessagePreview.contains("Video note", true)
+                        val isVoiceNote = !isVideoNote && (
+                            previewType == PreviewType.VOICE_NOTE ||
+                                chat.lastMessage?.media_type == "voice_note" ||
+                                displayMsg.contains("Voice note", true) ||
+                                displayMsg.contains("Voice message", true) ||
+                                rawPreview.contains("🎤") ||
+                                chat.lastMessagePreview.contains("Voice") ||
+                                latestMessage?.mediaType == "VOICE_NOTE"
+                            )
+                        val isVideo = !isVideoNote && !isVoiceNote && (
+                            chat.lastMessage?.media_type == "video" ||
+                                latestMessage?.mediaType == "VIDEO" ||
+                                rawPreview.contains("🎥") ||
+                                rawPreview.contains("📹") ||
+                                displayMsg.trim().equals("Video", ignoreCase = true) ||
+                                displayMsg.trim().equals("Sent a video", ignoreCase = true) ||
+                                (previewType == PreviewType.IMAGE && displayMsg.contains("video", true))
+                            )
+                        val isPhoto = !isVideoNote && !isVoiceNote && !isVideo && (
+                            previewType == PreviewType.IMAGE ||
+                                chat.lastMessage?.media_type == "photo" ||
+                                latestMessage?.mediaType == "IMAGE" ||
+                                latestMessage?.mediaType == "CAROUSEL" ||
+                                rawPreview.contains("📷") ||
+                                rawPreview.contains("📸") ||
+                                displayMsg.trim().equals("Photo", ignoreCase = true) ||
+                                displayMsg.trim().equals("Sent a photo", ignoreCase = true) ||
+                                displayMsg.trim().equals("Image", ignoreCase = true)
+                            )
+                        val effectivePreviewType = when {
+                            isVideoNote -> PreviewType.VIDEO_NOTE
+                            isVoiceNote -> PreviewType.VOICE_NOTE
+                            isVideo || isPhoto -> PreviewType.IMAGE
+                            else -> previewType
+                        }
+                        val isEditedMsg = displayMsg.startsWith("Edited •", ignoreCase = true)
+                        val editedPrefix = if (isEditedMsg && !cleanRaw.startsWith("Edited •", ignoreCase = true)) "Edited • " else ""
+
+                        when (effectivePreviewType) {
+                            PreviewType.VIDEO_NOTE -> {
+                                Icon(
+                                    imageVector = Icons.Filled.Videocam,
+                                    contentDescription = "Video note",
+                                    tint = DeepPurplePrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                val vnDuration = when {
+                                    cleanRaw.contains("(") && cleanRaw.contains(")") -> {
+                                        cleanRaw.substringAfter("(").substringBefore(")")
+                                    }
+                                    latestMessage?.mediaSubtitle?.isNotBlank() == true -> latestMessage.mediaSubtitle
+                                    chat.lastMessagePreview.contains("(") && chat.lastMessagePreview.contains(")") -> {
+                                        chat.lastMessagePreview.substringAfter("(").substringBefore(")")
+                                    }
+                                    else -> "00:05"
+                                }
+                                val authorPrefix = if (chat.isGroup && chat.isLastFromMe) "You: " else ""
+                                Text(
+                                    text = "$authorPrefix${editedPrefix}Video note ($vnDuration)",
+                                    fontSize = 14.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             PreviewType.VOICE_NOTE -> {
                                 Icon(
                                     imageVector = Icons.Filled.Mic,
-                                    contentDescription = "Voice Note",
+                                    contentDescription = "Voice note",
                                     tint = DeepPurplePrimary,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
+                                val vnDuration = when {
+                                    cleanRaw.contains("(") && cleanRaw.contains(")") -> {
+                                        cleanRaw.substringAfter("(").substringBefore(")")
+                                    }
+                                    latestMessage?.mediaSubtitle?.isNotBlank() == true -> latestMessage.mediaSubtitle
+                                    chat.lastMessagePreview.contains("(") && chat.lastMessagePreview.contains(")") -> {
+                                        chat.lastMessagePreview.substringAfter("(").substringBefore(")")
+                                    }
+                                    else -> "0:05"
+                                }
+                                val authorPrefix = if (chat.isGroup && chat.isLastFromMe) "You: " else ""
                                 Text(
-                                    text = chat.previewMeta.ifBlank { "0:12" },
-                                    fontSize = 14.sp,
-                                    color = DeepPurplePrimary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "• $previewText",
+                                    text = "$authorPrefix${editedPrefix}Voice note ($vnDuration)",
                                     fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2071,34 +3439,96 @@ private fun CompactChatRowItem(
                                 )
                             }
                             PreviewType.IMAGE -> {
-                                Icon(
-                                    imageVector = Icons.Filled.Image,
-                                    contentDescription = "Image",
-                                    tint = DeepPurpleSecondary,
-                                    modifier = Modifier.size(15.dp)
+                                if (isVideo) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Videocam,
+                                        contentDescription = "Video",
+                                        tint = Color(0xFF5B21B6),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "${editedPrefix}${if (cleanRaw.isBlank() || cleanRaw.equals("Video", true)) "Video" else cleanRaw}",
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Image,
+                                        contentDescription = "Photo",
+                                        tint = Color(0xFF5B21B6),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "${editedPrefix}${if (cleanRaw.isBlank() || cleanRaw.equals("Photo", true) || cleanRaw.equals("Sent a photo", true)) "Photo" else cleanRaw}",
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            PreviewType.MISSED_VIDEO_CALL -> {
+                                CallDirectionVectorIcon(
+                                    isVideo = true,
+                                    direction = CallDirectionKind.MISSED,
+                                    iconSize = 15.dp
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = previewText,
+                                    text = "Missed video call",
+                                    fontSize = 14.sp,
+                                    color = MissedCallRed,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            PreviewType.MISSED_VOICE_CALL -> {
+                                CallDirectionVectorIcon(
+                                    isVideo = false,
+                                    direction = CallDirectionKind.MISSED,
+                                    iconSize = 15.dp
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Missed voice call",
+                                    fontSize = 14.sp,
+                                    color = MissedCallRed,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            PreviewType.CALL_VIDEO -> {
+                                CallDirectionVectorIcon(
+                                    isVideo = true,
+                                    direction = if (isLatestFromMe) CallDirectionKind.OUTGOING else CallDirectionKind.INCOMING,
+                                    iconSize = 15.dp
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = cleanRaw.ifBlank { "Video call" },
                                     fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            PreviewType.MISSED_VIDEO_CALL -> {
-                                Icon(
-                                    imageVector = Icons.Filled.VideocamOff,
-                                    contentDescription = "Missed Video Call",
-                                    tint = MissedCallRed,
-                                    modifier = Modifier.size(15.dp)
+                            PreviewType.CALL_VOICE -> {
+                                CallDirectionVectorIcon(
+                                    isVideo = false,
+                                    direction = if (isLatestFromMe) CallDirectionKind.OUTGOING else CallDirectionKind.INCOMING,
+                                    iconSize = 15.dp
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Text(
-                                    text = "Video call missed",
+                                    text = cleanRaw.ifBlank { "Voice call" },
                                     fontSize = 14.sp,
-                                    color = MissedCallRed,
-                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -2112,7 +3542,7 @@ private fun CompactChatRowItem(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = previewText,
+                                    text = rawPreview,
                                     fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2128,7 +3558,7 @@ private fun CompactChatRowItem(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = previewText,
+                                    text = rawPreview,
                                     fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2136,10 +3566,11 @@ private fun CompactChatRowItem(
                                 )
                             }
                             PreviewType.TEXT -> {
-                                val isDeletedText = previewText.contains("deleted", ignoreCase = true) ||
+                                val isDeletedText = rawPreview.contains("deleted", ignoreCase = true) ||
                                     chat.lastMessagePreview.contains("deleted", ignoreCase = true)
+                                val finalText = if (isDeletedText) rawPreview else "${editedPrefix}$rawPreview"
                                 Text(
-                                    text = previewText,
+                                    text = finalText,
                                     fontSize = 14.sp,
                                     color = if (isDeletedText) Color.Gray else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2148,22 +3579,45 @@ private fun CompactChatRowItem(
                             }
                         }
                     }
+                    }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                if (chat.isPinned || chat.unreadCount > 0) {
+                    Spacer(modifier = Modifier.width(8.dp))
 
-                // Right-side indicators: Pin + Unread Badge Deep-Purple #6D28D9 with white text
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (chat.isPinned) {
-                        Icon(
-                            imageVector = Icons.Filled.PushPin,
-                            contentDescription = "Pinned",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(14.dp)
-                        )
+                    // Right-side indicators on Row 2 (under timestamp): Pin + Unread Badge
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (chat.isPinned) {
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = "Pinned",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        if (chat.unreadCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .height(17.dp)
+                                    .widthIn(min = 17.dp)
+                                    .clip(CircleShape)
+                                    .background(DeepPurplePrimary)
+                                    .padding(horizontal = if (chat.unreadCount > 9) 5.dp else 0.dp)
+                                    .testTag("chat_unread_badge_${chat.id}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    lineHeight = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2445,33 +3899,35 @@ fun WhatsAppCreateGroupFullScreen(
                                         .padding(horizontal = 16.dp, vertical = 10.dp)
                                         .testTag("group_contact_row_${contact.id}")
                                 ) {
+                                    val isContactAi = contact.isAiBot || contact.id == "chat_mega_ai" || contact.name.contains("MegaAI", ignoreCase = true)
                                     MegaAvatar(
                                         avatarResName = contact.avatarResName,
                                         name = contact.name,
                                         size = 46.dp,
-                                        isOnline = contact.isOnline,
-                                        isGroup = contact.isGroup
+                                        isOnline = if (isContactAi) false else contact.isOnline,
+                                        isGroup = contact.isGroup,
+                                        isAiBot = isContactAi
                                     )
                                     Spacer(modifier = Modifier.width(14.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = contact.name,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp,
-                                                color = textColor
-                                            )
-                                            val isContactAi = contact.isAiBot || contact.id == "chat_mega_ai" || contact.name.contains("MegaAI", ignoreCase = true)
-                                            if (contact.isVerified || isContactAi) {
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Icon(
-                                                    imageVector = Icons.Filled.Verified,
-                                                    contentDescription = "Verified",
-                                                    tint = DeepPurplePrimary,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
+                                        val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
+                                        val isContactOwner = !contact.isGroup && com.example.ui.components.isOwnerIdentity(
+                                            handle = contact.handle,
+                                            userId = contact.id,
+                                            directory = badgeDir
+                                        )
+                                        com.example.ui.components.OwnerNameBadge(
+                                            name = contact.name,
+                                            isVerified = !contact.isGroup && (contact.isVerified || isContactAi || isContactOwner),
+                                            isOwner = isContactOwner,
+                                            handle = contact.handle,
+                                            userId = contact.id,
+                                            isOwnerOverride = if (contact.isGroup) false else null,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = textColor,
+                                            badgeSize = 16.dp
+                                        )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = contact.lastMessagePreview.ifBlank { "Hey there! I am using MegaChat Go 🇧🇼" },
@@ -3063,15 +4519,18 @@ private fun WhatsAppPermissionToggleRow(
 fun EmptyChatsStateView(
     searchQuery: String,
     selectedFolder: String,
+    hasError: Boolean = false,
     onNavigateToPeeps: () -> Unit,
-    onClearSearchOrFilter: () -> Unit
+    onClearSearchOrFilter: () -> Unit,
+    onRetry: () -> Unit = {}
 ) {
     val isFiltering = searchQuery.isNotBlank() || selectedFolder != "All"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp, vertical = 40.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 28.dp, vertical = 24.dp)
             .testTag("chats_empty_state"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -3099,7 +4558,7 @@ fun EmptyChatsStateView(
             text = when {
                 searchQuery.isNotBlank() -> "No chats matching \"$searchQuery\""
                 selectedFolder != "All" -> "No chats in $selectedFolder"
-                else -> "No conversations yet 💬"
+                else -> "No chats yet!"
             },
             fontSize = 19.sp,
             fontWeight = FontWeight.Bold,
@@ -3114,6 +4573,7 @@ fun EmptyChatsStateView(
             text = when {
                 searchQuery.isNotBlank() -> "Try searching for a different contact name or handle."
                 selectedFolder != "All" -> "You can assign chats to the $selectedFolder folder or start a new conversation."
+                hasError -> "Could not load your conversations. Check your connection and tap Retry."
                 else -> "Start a new conversation or select any peep to chat with across Botswana & beyond! 🇧🇼✨"
             },
             fontSize = 14.sp,
@@ -3148,6 +4608,23 @@ fun EmptyChatsStateView(
             )
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        OutlinedButton(
+            onClick = onRetry,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .height(44.dp)
+                .testTag("empty_state_retry_button")
+        ) {
+            Text(
+                text = "Retry",
+                color = DeepPurplePrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
+        }
+
         if (isFiltering) {
             Spacer(modifier = Modifier.height(12.dp))
             TextButton(
@@ -3161,6 +4638,113 @@ fun EmptyChatsStateView(
                     fontSize = 14.sp
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CallHistoryRowItem(
+    item: CallHistoryItemUi,
+    onOpenChat: () -> Unit,
+    onStartVoiceCall: () -> Unit,
+    onStartVideoCall: () -> Unit
+) {
+    val direction = when {
+        item.isMissed -> CallDirectionKind.MISSED
+        item.isOutgoing -> CallDirectionKind.OUTGOING
+        else -> CallDirectionKind.INCOMING
+    }
+    val subtitleText = when {
+        item.isMissed -> "Missed • ${item.timestampText}"
+        item.durationSeconds > 0 -> "${if (item.isOutgoing) "Outgoing" else "Incoming"} • ${formatCallDurationMmSs(item.durationSeconds)} • ${item.timestampText}"
+        else -> "${if (item.isOutgoing) "Outgoing" else "Incoming"} • ${item.timestampText}"
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenChat)
+            .padding(horizontal = 14.dp, vertical = 9.dp)
+            .testTag("call_history_row_${item.id}")
+    ) {
+        MegaAvatar(
+            avatarResName = item.peerAvatarUrl,
+            name = item.peerName,
+            size = 48.dp,
+            isOnline = false,
+            hasStoryRing = false
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.peerName,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (item.isMissed) MissedCallRed else MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CallDirectionVectorIcon(
+                    isVideo = item.isVideo,
+                    direction = direction,
+                    iconSize = 14.dp
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = subtitleText,
+                    fontSize = 13.sp,
+                    color = if (item.isMissed) MissedCallRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        IconButton(
+            onClick = onStartVoiceCall,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("call_history_voice_${item.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Call,
+                contentDescription = "Voice call ${item.peerName}",
+                tint = DeepPurplePrimary,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        IconButton(
+            onClick = onStartVideoCall,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("call_history_video_${item.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Videocam,
+                contentDescription = "Video call ${item.peerName}",
+                tint = DeepPurplePrimary,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+private fun triggerChatsRowVibrate(context: Context) {
+    runCatching {
+        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vibratorManager?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator?.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator?.vibrate(50)
         }
     }
 }

@@ -49,12 +49,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import android.net.Uri
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.filled.Verified
+import com.example.ui.screens.MegaChatPremiumBenefitsScreen
+import com.example.ui.screens.PhotoViewerScreen
+import com.example.ui.screens.PostDetailScreen
+import com.example.ui.screens.VerificationInsightScreen
+import com.example.ui.screens.VerifyWithP39PaymentScreen
+import com.example.data.MessageMediaType
+import com.example.data.allMedia
+import com.example.ui.components.ConnectivityUiState
+import com.example.ui.components.LocalConnectivityState
+import com.example.ui.components.LocalMediaRetryTick
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -64,8 +80,11 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -94,6 +113,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.LinearProgressIndicator
+import coil.compose.AsyncImage
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
@@ -113,15 +136,34 @@ import com.example.data.AppLanguage
 import com.example.data.PeepEntity
 import com.example.data.LocalAppLanguage
 import com.example.data.ChatThreadEntity
+import com.example.data.StoryEntity
 import com.megachatgo.data.EncryptedPrefs
-import com.example.ui.components.ActiveCallOverlay
+import android.Manifest
+import android.content.pm.PackageManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.util.Log
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import com.google.firebase.messaging.FirebaseMessaging
+import com.example.network.SupabaseClient
+import com.example.network.SupabaseAuthUser
+import com.example.ui.components.FullScreenVideoNoteViewer
 import com.example.ui.components.LocalChatFontSize
 import com.example.ui.components.LocalHideReadReceipts
+import com.example.ui.components.LocalOnInternalLinkClick
 import com.example.ui.components.LocalOnMentionClick
 import com.example.ui.components.MegaBottomNavigationBar
 import com.example.ui.components.MegaHeadsUpNotificationOverlay
 import com.example.ui.components.MegaNotificationHelper
 import com.example.ui.components.StoryViewerOverlay
+import com.example.ui.screens.ActiveCallScreenHost
+import com.example.ui.screens.FloatingCallPiPVideo
+import com.example.ui.screens.GoLiveScreen
+import com.example.ui.screens.IncomingCallScreen
+import com.example.ui.screens.LiveRoomScreen
+import com.example.ui.screens.MinimizedCallBanner
+import com.example.ui.screens.LivesScreen
 import com.example.ui.screens.MegaNotificationsScreen
 import com.example.ui.screens.AccountSettingsScreen
 import com.example.ui.screens.AuthScreen
@@ -135,6 +177,8 @@ import com.example.ui.screens.InviteFriendScreen
 import com.example.ui.screens.LanguageSettingsScreen
 import com.example.ui.screens.AutoSelectCountryFromLocationEffect
 import com.example.ui.screens.LoggedInAccountsScreen
+import com.example.data.UpdatePostEntity
+import com.example.ui.screens.MegaPostDetailScreen
 import com.example.ui.screens.LynoChatBubbleBoltIcon
 import com.example.ui.screens.WhatsAppStyleBoltBubbleIcon
 import com.example.ui.screens.MegaSearchScreen
@@ -143,6 +187,8 @@ import com.example.ui.screens.PeepsScreen
 import com.example.ui.screens.PrivacySettingsScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.CreateStoryScreen
+import com.example.ui.screens.StoryMediaPickerScreen
 import com.example.ui.screens.StorageAndDataSettingsScreen
 import com.example.ui.screens.UpdatesScreen
 import com.example.ui.theme.InterFontFamily
@@ -169,6 +215,7 @@ object MegaNavRoutes {
     const val ROUTE_PRIVACY_SETTINGS = "privacy_settings"
     const val ROUTE_PRIVACY_SETTINGS_STORY = "privacy_settings/story"
     const val ROUTE_CHATS_SETTINGS = "chats_settings"
+    const val ROUTE_APPEARANCE = "appearance"
     const val ROUTE_NOTIFICATIONS_SETTINGS = "notifications_settings"
     const val ROUTE_STORAGE_SETTINGS = "storage_settings"
     const val ROUTE_LANGUAGE_SETTINGS = "language_settings"
@@ -178,9 +225,21 @@ object MegaNavRoutes {
     const val ROUTE_ACCOUNTS = "accounts"
     const val ROUTE_PEEP_PROFILE = "peep_profile/{peepId}"
     const val ROUTE_SEARCH = "search"
+    const val ROUTE_MEGA_PREMIUM_BENEFITS = "mega_premium_benefits"
+    const val ROUTE_VERIFY_P39_PAYMENT = "verify_p39_payment"
+    const val ROUTE_VERIFICATION_INSIGHT = "verification_insight"
+    const val ROUTE_OWNER_INSIGHTS = "owner_insights"
+    const val ROUTE_USER_WARNINGS = "user_warnings"
+    const val ROUTE_STORY_SELECT_MEDIA = "story_select_media"
+    const val ROUTE_LIVE_SPECTRUM_STORY = "live_spectrum_story?mediaUris={mediaUris}&mediaType={mediaType}"
 
     fun chatRoomRoute(chatId: String): String = "chat/$chatId"
     fun peepProfileRoute(peepId: String): String = "peep_profile/$peepId"
+    fun liveSpectrumStoryRoute(mediaUris: List<String>, mediaType: String): String {
+        val encodedUris = Uri.encode(mediaUris.joinToString(","))
+        val encodedType = Uri.encode(mediaType.ifBlank { "none" })
+        return "live_spectrum_story?mediaUris=$encodedUris&mediaType=$encodedType"
+    }
 
     fun routeForTab(tab: MegaBottomTab): String = when (tab) {
         MegaBottomTab.UPDATES -> ROUTE_UPDATES
@@ -252,19 +311,62 @@ class MainActivity : ComponentActivity() {
     }
 
     private val megaViewModel: MegaViewModel by viewModels()
+    val supabase = SupabaseClient
 
     override fun onStart() {
         super.onStart()
         megaViewModel.startPresenceTracking()
     }
 
+    override fun onResume() {
+        super.onResume()
+        com.example.services.CallFloatingOverlayService.hideOverlay(this)
+        megaViewModel.refreshModerationState()
+        lifecycleScope.launch {
+            megaViewModel.evaluateMaintenanceOnEntry(allowBypassForOwnerLogin = true)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
-        megaViewModel.setUserRecentlyLeft()
+        com.example.ui.components.releaseActiveExoPlayer()
+        if (!isChangingConfigurations) {
+            megaViewModel.setUserRecentlyLeft()
+            megaViewModel.autoEndLiveIfHostBackgrounded()
+            if (megaViewModel.activeCall.value != null) {
+                megaViewModel.liveKitManager.ensureCallAudioActive()
+                val callState = megaViewModel.activeCall.value
+                val room = megaViewModel.liveKitManager.roomFlow.value
+                val localTrack = megaViewModel.liveKitManager.localVideoTrack.value
+                val remoteTrack = megaViewModel.liveKitManager.remoteVideoTrack.value
+                com.example.services.CallOverlayBridge.updateState(callState, room, localTrack, remoteTrack)
+                if (android.provider.Settings.canDrawOverlays(this)) {
+                    com.example.services.CallFloatingOverlayService.showOverlay(this)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (!isChangingConfigurations) {
+            megaViewModel.setUserRecentlyLeft()
+            megaViewModel.autoEndLiveIfHostBackgrounded()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val startupLanguage = com.example.data.AppLanguage.fromCodeOrName(
+            com.example.data.LanguagePreferencesDataStore.getSavedLanguageCodeSync(this)
+        )
+        com.example.data.LanguagePreferencesDataStore.applyLocale(this, startupLanguage)
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                splashScreenView.remove()
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         }
@@ -273,36 +375,344 @@ class MainActivity : ComponentActivity() {
                 View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
         MegaNotificationHelper.ensureChannels(this)
+        com.example.ui.components.MegaCallNotificationHelper.ensureCallChannels(this)
+        com.example.telecom.MegaCallTelecomManager.ensurePhoneAccountRegistered(this)
         
-        // Start Foreground Service to keep notification system alive
-        val serviceIntent = Intent(this, com.example.services.NotificationForegroundService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent)
-        } else {
-            startService(serviceIntent)
+
+        com.example.maintenance.MaintenanceManager.hydrate(this)
+        val handledBroadcastDetails = handleBroadcastPushIntent(intent)
+        val rawInitialDeepLink: String? = if (handledBroadcastDetails) null else parseIntentToInternalLink(intent)
+        val initialDeepLink: String? = when (rawInitialDeepLink) {
+            "/notifications" -> {
+                megaViewModel.triggerOpenNotifications()
+                null
+            }
+            "/owner_impersonation_reports" -> {
+                megaViewModel.triggerOpenOwnerReports()
+                null
+            }
+            "/maintenance_details" -> {
+                megaViewModel.triggerOpenMaintenanceDetailsFromPush()
+                null
+            }
+            "/maintenance_check" -> {
+                null
+            }
+            "/banned" -> {
+                megaViewModel.showBannedScreenFromIntent(
+                    bannedUntil = intent?.getStringExtra("banned_until"),
+                    reason = intent?.getStringExtra("moderation_body")
+                )
+                null
+            }
+            else -> rawInitialDeepLink
         }
-        
-        MegaNotificationHelper.postSampleNotification(
-            context = this,
-            senderName = "MegaChat Go",
-            messageText = "Live activity & mentions listener active ⚡",
-            notificationId = 1001,
-            categoryLabel = "System Service",
-            showInAppHeadsUp = false,
-            isOngoing = true
-        )
-        val initialDeepLink = intent?.data?.toString()
+        megaViewModel.handleIncomingCallIntent(intent)
+        megaViewModel.handleIncomingLiveIntent(intent)
+        megaViewModel.handleNotificationActionIntent(intent)
+
         setContent {
-            MegaChatGoApp(megaViewModel = megaViewModel, initialDeepLink = initialDeepLink)
+            MegaChatGoApp(megaViewModel = megaViewModel, initialDeepLink = initialDeepLink ?: "")
         }
+
+        // 1. Ask permission Android 10+
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+            }
+        }
+
+        // 2. Create channel for status panel
+        val channel = NotificationChannel("megachat_all", "MegaChat Go", NotificationManager.IMPORTANCE_HIGH)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+
+        // 3. Save FCM token to YOUR push_subscriptions table
+        savePushToken()
+    }
+
+    fun extractDeepLinkFromIntent(intent: android.content.Intent?): String? {
+        intent?.getStringExtra("deep_link")?.let { if (it.isNotBlank()) return it }
+        intent?.getStringExtra("link_url")?.let { if (it.isNotBlank()) return it }
+        intent?.data?.let { uri ->
+            val postIdParam = uri.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
+                ?: uri.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
+            if (uri.scheme.equals("megachat", ignoreCase = true)) {
+                val host = uri.host.orEmpty()
+                val path = uri.path.orEmpty()
+                val base = "/$host$path".replace("//", "/")
+                return if (!postIdParam.isNullOrBlank() && (base.startsWith("/wave/") || base.startsWith("/join/"))) {
+                    "$base#post=$postIdParam"
+                } else base
+            }
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                return if (!postIdParam.isNullOrBlank() && (path.startsWith("/wave/") || path.startsWith("/join/"))) {
+                    "$path#post=$postIdParam"
+                } else path
+            }
+        }
+        return null
+    }
+
+    private fun parseIntentToInternalLink(intent: android.content.Intent?): String? {
+        val rawPath = extractDeepLinkFromIntent(intent)?.trim().orEmpty()
+        if (rawPath.isBlank() || rawPath == "/") {
+            val extraWaveId = intent?.getStringExtra("wave_id")?.trim().orEmpty()
+            if (extraWaveId.isNotBlank()) {
+                val notifAction = intent?.getStringExtra("notification_action").orEmpty().trim()
+                val extraPostId = if (notifAction.equals("view_wave", ignoreCase = true)) {
+                    intent?.getStringExtra("post_id")?.trim().orEmpty()
+                } else ""
+                return if (extraPostId.isNotBlank()) "/wave/$extraWaveId#post=$extraPostId" else "/wave/$extraWaveId"
+            }
+            val extraChatId = intent?.getStringExtra("chat_id")?.trim().orEmpty()
+            return if (extraChatId.isNotBlank()) "/chat/$extraChatId" else null
+        }
+        val path = if (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true)) {
+            runCatching {
+                val parsed = android.net.Uri.parse(rawPath)
+                val basePath = parsed.path.orEmpty()
+                val postParam = parsed.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
+                    ?: parsed.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
+                if (!postParam.isNullOrBlank() && (basePath.startsWith("/wave/") || basePath.startsWith("/join/"))) {
+                    "$basePath#post=$postParam"
+                } else basePath
+            }.getOrDefault(rawPath)
+        } else {
+            rawPath
+        }
+        val notifAction = intent?.getStringExtra("notification_action")?.trim().orEmpty()
+        if (notifAction.equals("view_insight", ignoreCase = true)) {
+            return "verification_insight"
+        }
+        if (notifAction.equals("view_profile", ignoreCase = true)) {
+            return "self_profile"
+        }
+        if (notifAction.equals("renew", ignoreCase = true) || notifAction.equals("renew_premium", ignoreCase = true)) {
+            return "renew_premium"
+        }
+        return when {
+            path == "/notifications_settings" || path == "notifications_settings" -> "notifications_settings"
+            path == "/verification_insight" || path == "verification_insight" -> "verification_insight"
+            path == "/renew_premium" || path == "renew_premium" -> "renew_premium"
+            path == "/profile" || path == "profile" -> "self_profile"
+            path.contains("/@") && path.contains("/p/") -> {
+                val postId = path.substringAfter("/p/").substringBefore("/").substringBefore("?").trim()
+                if (postId.isNotBlank()) "post/$postId" else null
+            }
+            path.startsWith("/@") -> {
+                val username = path.removePrefix("/").trimStart('@').substringBefore("/").substringBefore("?").trim()
+                if (username.isNotBlank()) "profile/$username" else null
+            }
+            path.startsWith("/user/") -> {
+                val username = path.removePrefix("/user/").substringBefore("/").substringBefore("?").trim()
+                if (username.isNotBlank()) "profile/$username" else null
+            }
+            path.startsWith("/profile/") -> {
+                val username = path.removePrefix("/profile/").substringBefore("/").substringBefore("?").trim()
+                if (username.isNotBlank()) "profile/$username" else null
+            }
+            path.startsWith("/p/") -> {
+                val postId = path.removePrefix("/p/").substringBefore("/").substringBefore("?").trim()
+                if (postId.isNotBlank()) "post/$postId" else null
+            }
+            path.startsWith("/post/") -> {
+                val postId = path.removePrefix("/post/").substringBefore("/").substringBefore("?").trim()
+                if (postId.isNotBlank()) "post/$postId" else null
+            }
+            path.startsWith("/s/") || path.startsWith("/share/") -> {
+                val shareId = path.removePrefix("/s/").removePrefix("/share/").substringBefore("/").substringBefore("?").trim()
+                if (shareId.isNotBlank()) "post/$shareId" else null
+            }
+            path.startsWith("/wave/") || path.startsWith("/join/") -> {
+                val waveSegment = path.removePrefix("/wave/").removePrefix("/join/")
+                val postFragment = waveSegment.substringAfter("#post=", "").substringBefore("&").trim()
+                val waveId = waveSegment.substringBefore("#").substringBefore("/").substringBefore("?").trim()
+                if (waveId.isNotBlank()) {
+                    if (postFragment.isNotBlank()) "/wave/$waveId#post=$postFragment" else "/wave/$waveId"
+                } else null
+            }
+            path.startsWith("/story/") -> {
+                val storyId = path.removePrefix("/story/").substringBefore("/").substringBefore("?").trim()
+                if (storyId.isNotBlank()) "/story/$storyId" else null
+            }
+            path.startsWith("/chat/") -> {
+                val chatId = path.removePrefix("/chat/").substringBefore("/").substringBefore("?").trim()
+                if (chatId.isNotBlank()) "/chat/$chatId" else null
+            }
+            path.startsWith("/messages") || path.startsWith("/chats") -> "messages"
+            else -> null
+        }
+    }
+
+    fun parseDeepLinkToCommand(rawLink: String?): String {
+        if (rawLink.isNullOrBlank()) return ""
+        val clean = rawLink.trim()
+        return when {
+            clean.startsWith("s:") || clean.startsWith("post:") -> clean
+            clean.startsWith("/p/") || clean.startsWith("/share/") || clean.startsWith("/s/") -> {
+                val shareId = clean.removePrefix("/p/").removePrefix("/share/").removePrefix("/s/").substringBefore("?").trim()
+                if (shareId.isNotBlank()) "s:$shareId" else ""
+            }
+            clean == "/messages" || clean.startsWith("/messages") || clean == "/chats" -> "/messages"
+            clean.startsWith("/@") -> {
+                clean.removePrefix("/@").substringBefore("/").lowercase().trim()
+            }
+            clean.startsWith("/user/") -> {
+                clean.removePrefix("/user/").substringBefore("/").lowercase().trim()
+            }
+            clean.startsWith("@") -> {
+                clean.removePrefix("@").substringBefore("/").lowercase().trim()
+            }
+            else -> clean
+        }
+    }
+
+    fun savePushToken() {
+        SupabaseClient.savePushToken(this)
+    }
+
+    private fun handleBroadcastPushIntent(intent: android.content.Intent?): Boolean {
+        if (intent == null) return false
+        val openScreen = intent.getStringExtra("open_screen")?.trim().orEmpty()
+        val bType = intent.getStringExtra("broadcast_type")?.trim()?.lowercase().orEmpty()
+        val bTitle = intent.getStringExtra("broadcast_title")?.trim().orEmpty()
+        val bBody = intent.getStringExtra("broadcast_body")?.trim().orEmpty()
+        val bTag = intent.getStringExtra("broadcast_tag")?.trim().orEmpty()
+        val bTs = intent.getLongExtra("broadcast_timestamp", 0L).takeIf { it > 0L } ?: System.currentTimeMillis()
+        if (com.example.maintenance.MaintenanceManager.isBroadcastPushType(bType) && (bTitle.isNotBlank() || bBody.isNotBlank())) {
+            val rec = com.example.maintenance.BroadcastRecord(
+                id = bTag.ifBlank { "broadcast_${bType}_${(bTitle + bBody).hashCode()}" },
+                title = bTitle.ifBlank { "MegaChat Go" },
+                body = bBody,
+                type = bType,
+                tag = bTag.ifBlank { "broadcast_${bType}_${(bTitle + bBody).hashCode()}" },
+                timestampMs = bTs,
+                isRead = false
+            )
+            com.example.maintenance.MaintenanceManager.saveBroadcast(this, rec)
+            com.example.maintenance.MaintenanceManager.triggerBroadcastPopupIfNew(this, rec)
+        }
+        val deepLinkExtra = intent.getStringExtra("deep_link")?.trim().orEmpty()
+        if (openScreen.equals("maintenance_details", ignoreCase = true) ||
+            deepLinkExtra == "/maintenance_details" ||
+            deepLinkExtra == "maintenance_details"
+        ) {
+            megaViewModel.triggerOpenMaintenanceDetailsFromPush()
+            return true
+        }
+        if (openScreen.equals("open_app", ignoreCase = true) ||
+            deepLinkExtra == "/maintenance_check" ||
+            deepLinkExtra == "maintenance_check"
+        ) {
+            lifecycleScope.launch {
+                megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = false)
+            }
+            return true
+        }
+        return false
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val deepLink = intent.data?.toString()
-        if (!deepLink.isNullOrBlank()) {
-            megaViewModel.handleDeepLink(deepLink)
+        if (handleBroadcastPushIntent(intent)) {
+            return
+        }
+        if (megaViewModel.handleIncomingCallIntent(intent) ||
+            megaViewModel.handleIncomingLiveIntent(intent) ||
+            megaViewModel.handleNotificationActionIntent(intent)
+        ) {
+            return
+        }
+        val link = parseIntentToInternalLink(intent)
+        if (link == "/notifications") {
+            megaViewModel.triggerOpenNotifications()
+            return
+        }
+        if (link == "/owner_impersonation_reports") {
+            megaViewModel.triggerOpenOwnerReports()
+            return
+        }
+        if (link == "/banned") {
+            megaViewModel.showBannedScreenFromIntent(
+                bannedUntil = intent.getStringExtra("banned_until"),
+                reason = intent.getStringExtra("moderation_body")
+            )
+            return
+        }
+        if (link != null) {
+            lifecycleScope.launch {
+                val blocked = megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = true)
+                if (blocked) return@launch
+                val isAuth = megaViewModel.userProfile.value.isAuthenticated ||
+                    !EncryptedPrefs(this@MainActivity).get("current_uid").isNullOrEmpty()
+                if (isAuth) {
+                    megaViewModel.handleDeepLink(link)
+                } else {
+                    megaViewModel.setPendingDeepLink(link)
+                    megaViewModel.setShowAuthScreen(true)
+                    megaViewModel.showToast("Please log in first to view this content 🔒")
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun createAcceptCallIntent(
+            context: android.content.Context,
+            callId: String,
+            callerId: String,
+            callerName: String,
+            callerAvatar: String,
+            callType: String,
+            roomName: String
+        ): Intent {
+            return Intent(context.applicationContext, MainActivity::class.java).apply {
+                action = "ACCEPT"
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("call_action", "accept_call")
+                putExtra("call_id", callId)
+                putExtra("caller_id", callerId)
+                putExtra("caller_name", callerName)
+                putExtra("caller_avatar", callerAvatar)
+                putExtra("avatar_url", callerAvatar)
+                putExtra("call_type", callType)
+                putExtra("room_name", roomName)
+                putExtra("type", "call")
+                putExtra("mode", "incoming")
+            }
+        }
+
+        fun createJoinLiveIntent(
+            context: android.content.Context,
+            liveId: String,
+            roomName: String,
+            hostId: String,
+            hostName: String,
+            hostAvatar: String,
+            title: String
+        ): Intent {
+            return Intent(context.applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (liveId.isNotBlank()) {
+                    data = android.net.Uri.parse("https://megachat.app/live/$liveId")
+                    putExtra("deep_link", "/live/$liveId")
+                    putExtra("link_url", "/live/$liveId")
+                }
+                putExtra("type", "live")
+                putExtra("live_action", "join_live")
+                putExtra("live_id", liveId)
+                putExtra("room_name", roomName)
+                putExtra("host_id", hostId)
+                putExtra("host_name", hostName)
+                putExtra("host_avatar", hostAvatar)
+                putExtra("live_title", title)
+            }
         }
     }
 }
@@ -320,110 +730,30 @@ fun hasInternetConnection(context: android.content.Context): Boolean {
 }
 
 @Composable
-fun NoInternetScreen(onRetry: () -> Unit) {
-    val infiniteTransition = rememberInfiniteTransition(label = "offline_anim")
-    val pulseAnim by infiniteTransition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
-    Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars),
-        color = Color(0xFF0F0A1E)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color(0xFF9333EA).copy(alpha = pulseAnim * 0.4f), // Purple
-                            Color(0xFF3B82F6).copy(alpha = pulseAnim * 0.3f), // Blue
-                            Color(0xFFEAB308).copy(alpha = pulseAnim * 0.2f), // Yellow
-                            Color(0xFF22C55E).copy(alpha = pulseAnim * 0.2f), // Green
-                            Color(0xFF0F0A1E)
-                        )
-                    )
-                )
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.15f),
-                    modifier = Modifier.size(96.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = Icons.Filled.Warning,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-                Text(
-                    text = "No Internet connection try again later",
-                    fontSize = 20.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    color = androidx.compose.ui.graphics.Color.White,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Please check your network connection and try again.",
-                    fontSize = 14.sp,
-                    color = androidx.compose.ui.graphics.Color(0xFFA59AB8),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    lineHeight = 20.sp
-                )
-                Spacer(modifier = Modifier.height(32.dp))
-                Button(
-                    onClick = onRetry,
-                    colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF9333EA)),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth(0.7f)
-                        .height(50.dp)
-                ) {
-                    Icon(imageVector = Icons.Filled.Info, contentDescription = null, tint = androidx.compose.ui.graphics.Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = "Try Again", color = androidx.compose.ui.graphics.Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 16.sp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun MegaChatGoApp(
     megaViewModel: MegaViewModel = viewModel(),
     navController: NavHostController = rememberNavController(),
-    initialDeepLink: String? = null
+    initialDeepLink: String = ""
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
-    var isConnected by remember { mutableStateOf(hasInternetConnection(context)) }
 
-    if (!isConnected) {
-        NoInternetScreen(onRetry = {
-            isConnected = hasInternetConnection(context)
-        })
-        return
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        var skipInitialStart = true
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_START) {
+                if (skipInitialStart) {
+                    skipInitialStart = false
+                } else {
+                    megaViewModel.onAppForegroundResume()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val selectedTab by megaViewModel.selectedTab.collectAsStateWithLifecycle()
@@ -431,6 +761,7 @@ fun MegaChatGoApp(
     val activeChatId by megaViewModel.activeChatId.collectAsStateWithLifecycle()
     val showAuthScreen by megaViewModel.showAuthScreen.collectAsStateWithLifecycle()
     val userProfile by megaViewModel.userProfile.collectAsStateWithLifecycle()
+    val megaAiQuota by megaViewModel.megaAiQuota.collectAsStateWithLifecycle()
     val savedAccounts by megaViewModel.savedAccounts.collectAsStateWithLifecycle()
 
     val appPrefs = remember(context) {
@@ -439,6 +770,20 @@ fun MegaChatGoApp(
     val hasPromptedNotification = remember {
         mutableStateOf(appPrefs.getBoolean("has_prompted_notification_permission", false))
     }
+    val showFullScreenIntentDialog = remember { mutableStateOf(false) }
+
+    fun checkFullScreenIntentFirstOpen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            val canFullScreen = runCatching { nm?.canUseFullScreenIntent() ?: true }.getOrDefault(true)
+            val alreadyPrompted = appPrefs.getBoolean("has_prompted_full_screen_intent", false)
+            if (!canFullScreen && !alreadyPrompted) {
+                appPrefs.edit().putBoolean("has_prompted_full_screen_intent", true).apply()
+                showFullScreenIntentDialog.value = true
+            }
+        }
+    }
+
     val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -455,6 +800,42 @@ fun MegaChatGoApp(
                 showInAppHeadsUp = false
             )
         }
+        checkFullScreenIntentFirstOpen()
+    }
+
+    if (showFullScreenIntentDialog.value && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        AlertDialog(
+            onDismissRequest = { showFullScreenIntentDialog.value = false },
+            title = { Text("Enable full-screen incoming calls") },
+            text = { Text("Allow MegaChat Go to show full-screen incoming voice and video calls on your lock screen.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showFullScreenIntentDialog.value = false
+                        runCatching {
+                            val settingsIntent = Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                android.net.Uri.parse("package:${context.packageName}")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(settingsIntent)
+                        }
+                    },
+                    modifier = Modifier.testTag("allow_full_screen_intent_button")
+                ) {
+                    Text("Allow")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showFullScreenIntentDialog.value = false },
+                    modifier = Modifier.testTag("dismiss_full_screen_intent_button")
+                ) {
+                    Text("Not now")
+                }
+            }
+        )
     }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -474,6 +855,7 @@ fun MegaChatGoApp(
                     notificationId = 1001,
                     showInAppHeadsUp = false
                 )
+                checkFullScreenIntentFirstOpen()
             }
         } else {
             MegaNotificationHelper.postAppNotification(
@@ -484,6 +866,7 @@ fun MegaChatGoApp(
                 notificationId = 1001,
                 showInAppHeadsUp = false
             )
+            checkFullScreenIntentFirstOpen()
         }
     }
 
@@ -501,34 +884,64 @@ fun MegaChatGoApp(
                 megaViewModel.setOnlineStatus(uid)
                 
                 // Save push notification subscription to Supabase push_subscriptions table
-                com.example.network.SupabaseClient.initPushNotifications(context, uid)
-                
-                // Heartbeat every 20 seconds
-                while (true) {
-                    delay(20000)
-                    megaViewModel.setOnlineStatus(uid)
-                }
+                SupabaseClient.savePushToken(context, uid)
             }
         }
     }
     val messageRequests by megaViewModel.messageRequests.collectAsStateWithLifecycle()
     val stories by megaViewModel.stories.collectAsStateWithLifecycle()
+    val currentAppLanguage by megaViewModel.appLanguage.collectAsStateWithLifecycle()
+    LaunchedEffect(currentAppLanguage.code) {
+        java.util.Locale.setDefault(currentAppLanguage.toJavaLocale())
+    }
     val channels by megaViewModel.channels.collectAsStateWithLifecycle()
     val peeps by megaViewModel.peeps.collectAsStateWithLifecycle()
     val updatePosts by megaViewModel.updatePosts.collectAsStateWithLifecycle()
+    val feedPosts by megaViewModel.feedPosts.collectAsStateWithLifecycle()
+    val hasMoreFeedPosts by megaViewModel.hasMoreFeedPosts.collectAsStateWithLifecycle()
+    val isLoadingMoreFeedPosts by megaViewModel.isLoadingMoreFeedPosts.collectAsStateWithLifecycle()
+    val repostsList by megaViewModel.repostsList.collectAsStateWithLifecycle()
+
+    /* LaunchedEffect(Unit) {
+        while (true) {
+            delay(3000)
+            megaViewModel.triggerTabRefresh(MegaBottomTab.CHATS)
+            megaViewModel.triggerTabRefresh(MegaBottomTab.UPDATES)
+        }
+    } */
+
     val postComments by megaViewModel.postComments.collectAsStateWithLifecycle()
     val activityNotifications by megaViewModel.activityNotifications.collectAsStateWithLifecycle()
     val activeMessages by megaViewModel.activeChatMessages.collectAsStateWithLifecycle()
+    val hasMoreActiveMessages by megaViewModel.hasMoreActiveMessages.collectAsStateWithLifecycle()
     val followerIds by megaViewModel.followerIds.collectAsStateWithLifecycle()
+    val followsPairs by megaViewModel.followsPairs.collectAsStateWithLifecycle()
+    val searchResults by megaViewModel.searchResults.collectAsStateWithLifecycle()
 
     val chatSearchQuery by megaViewModel.chatSearchQuery.collectAsStateWithLifecycle()
     val channelSearchQuery by megaViewModel.channelSearchQuery.collectAsStateWithLifecycle()
     val chatDrafts by megaViewModel.chatDrafts.collectAsStateWithLifecycle()
+    val latestMessagesByChat by megaViewModel.latestMessagesByChat.collectAsStateWithLifecycle()
+    val latestMyMessagesByChat by megaViewModel.latestMyMessagesByChat.collectAsStateWithLifecycle()
+    val messageReactionsMap by megaViewModel.messageReactionsMap.collectAsStateWithLifecycle()
+    val userReactedMessageIds by megaViewModel.userReactedMessageIds.collectAsStateWithLifecycle()
+    val customChatFolders by megaViewModel.customFolders.collectAsStateWithLifecycle()
+    val chatFolderAssignments by megaViewModel.chatFolderAssignments.collectAsStateWithLifecycle()
+    val chatsLoadError by megaViewModel.chatsLoadError.collectAsStateWithLifecycle()
+    val isInitialChatsSyncing by megaViewModel.isInitialChatsSyncing.collectAsStateWithLifecycle()
+    val isLoadingMoreChats by megaViewModel.isLoadingMoreChats.collectAsStateWithLifecycle()
+    val hasMoreChats by megaViewModel.hasMoreChats.collectAsStateWithLifecycle()
+    val lastViewedPostId by megaViewModel.lastViewedPostId.collectAsStateWithLifecycle()
+    val pendingRestorePostId by megaViewModel.pendingRestorePostId.collectAsStateWithLifecycle()
+    val storySelectedMedia by megaViewModel.storySelectedMedia.collectAsStateWithLifecycle()
 
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as android.app.Activity).window
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
             val insetsController = androidx.core.view.WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !userProfile.isDarkMode
             insetsController.isAppearanceLightNavigationBars = !userProfile.isDarkMode
@@ -543,17 +956,51 @@ fun MegaChatGoApp(
     val playingVoiceNoteId by megaViewModel.playingVoiceNoteId.collectAsStateWithLifecycle()
     val voiceNoteProgress by megaViewModel.voiceNoteProgress.collectAsStateWithLifecycle()
     val activeStory by megaViewModel.activeStory.collectAsStateWithLifecycle()
+    val activeFullscreenVideoNote by megaViewModel.activeFullscreenVideoNote.collectAsStateWithLifecycle()
+    val pendingCommentFocusPostId by megaViewModel.pendingCommentFocusPostId.collectAsStateWithLifecycle()
     val activeCall by megaViewModel.activeCall.collectAsStateWithLifecycle()
+    val incomingCall by megaViewModel.incomingCall.collectAsStateWithLifecycle()
+    val callHistoryRecords by megaViewModel.callHistoryRecords.collectAsStateWithLifecycle()
+    val activeLiveStreams by megaViewModel.activeLiveStreams.collectAsStateWithLifecycle()
+    val currentLiveStream by megaViewModel.currentLiveStream.collectAsStateWithLifecycle()
+    val liveComments by megaViewModel.liveComments.collectAsStateWithLifecycle()
+    val floatingHearts by megaViewModel.floatingHearts.collectAsStateWithLifecycle()
+    val liveJoinRequests by megaViewModel.liveJoinRequests.collectAsStateWithLifecycle()
+    val showGoLiveScreen by megaViewModel.showGoLiveScreen.collectAsStateWithLifecycle()
+    val showWatchLivesSheet by megaViewModel.showWatchLivesSheet.collectAsStateWithLifecycle()
+    val liveKitRoom by megaViewModel.liveKitManager.roomFlow.collectAsStateWithLifecycle()
+    val liveKitLocalVideoTrack by megaViewModel.liveKitManager.localVideoTrack.collectAsStateWithLifecycle()
+    val liveKitRemoteVideoTrack by megaViewModel.liveKitManager.remoteVideoTrack.collectAsStateWithLifecycle()
+    val liveKitRemoteTiles by megaViewModel.liveKitManager.remoteParticipantTiles.collectAsStateWithLifecycle()
+    val liveKitFrontCamera by megaViewModel.liveKitManager.isFrontCamera.collectAsStateWithLifecycle()
+    val liveKitMicMuted by megaViewModel.liveKitManager.isMicMuted.collectAsStateWithLifecycle()
+    val liveKitCallSignalMetrics by megaViewModel.liveKitManager.callSignalMetrics.collectAsStateWithLifecycle()
+    val feedPreviewRoom by megaViewModel.liveKitManager.feedPreviewRoomFlow.collectAsStateWithLifecycle()
+    val feedPreviewLiveId by megaViewModel.liveKitManager.feedPreviewLiveId.collectAsStateWithLifecycle()
+    val feedPreviewVideoTrack by megaViewModel.liveKitManager.feedPreviewVideoTrack.collectAsStateWithLifecycle()
     val toastMessage by megaViewModel.toastMessage.collectAsStateWithLifecycle()
     val aiSummaryText by megaViewModel.aiSummaryDialogText.collectAsStateWithLifecycle()
+    val isOnline by megaViewModel.isOnline.collectAsStateWithLifecycle()
+    val justCameBackOnline by megaViewModel.justCameBackOnline.collectAsStateWithLifecycle()
+    val mediaRetryTick by megaViewModel.mediaRetryTick.collectAsStateWithLifecycle()
     val headsUpBanner by MegaNotificationHelper.activeHeadsUpBanner.collectAsStateWithLifecycle()
+    val deletedAccountIds by megaViewModel.deletedAccountIds.collectAsStateWithLifecycle()
+    val activelyBannedUserIds by megaViewModel.activelyBannedUserIds.collectAsStateWithLifecycle()
+    val bannedUntilByUserId by megaViewModel.bannedUntilByUserId.collectAsStateWithLifecycle()
+    val savedAccountBanStates by megaViewModel.savedAccountBanStates.collectAsStateWithLifecycle()
+    LaunchedEffect(userProfile.id, userProfile.isAuthenticated) {
+        if (userProfile.isAuthenticated) {
+            megaViewModel.refreshMyBlockedUsers()
+        }
+    }
     var isReplyingToHeadsUp by remember { mutableStateOf(false) }
 
     var chatPendingPinUnlock by remember { mutableStateOf<ChatThreadEntity?>(null) }
 
     LaunchedEffect(headsUpBanner, isReplyingToHeadsUp) {
         if (headsUpBanner != null && !isReplyingToHeadsUp) {
-            delay(4500)
+            val timeoutMs = if (headsUpBanner?.isFollowNotification == true) 6500L else 4500L
+            delay(timeoutMs)
             if (!isReplyingToHeadsUp) {
                 MegaNotificationHelper.dismissHeadsUpBanner()
             }
@@ -564,12 +1011,67 @@ fun MegaChatGoApp(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    // Splash Screen shown when the app opens, then transitions to the main app
-    var showSplashScreen by remember { mutableStateOf(true) }
-    LaunchedEffect(showSplashScreen) {
-        if (showSplashScreen) {
-            delay(2500)
+    LaunchedEffect(Unit) {
+        com.example.maintenance.MaintenanceManager.hydrate(context)
+    }
+    val maintenanceConfig by com.example.maintenance.MaintenanceManager.configFlow.collectAsStateWithLifecycle()
+    val localBroadcasts by com.example.maintenance.MaintenanceManager.localBroadcastsFlow.collectAsStateWithLifecycle()
+    val activeBroadcastPopup by com.example.maintenance.MaintenanceManager.activePopupFlow.collectAsStateWithLifecycle()
+    val isQuotaRestricted by com.example.maintenance.MaintenanceManager.isQuotaRestrictedFlow.collectAsStateWithLifecycle()
+    val maintenanceScreenMode by megaViewModel.maintenanceScreenMode.collectAsStateWithLifecycle()
+    val isCheckingMaintenance by megaViewModel.isCheckingMaintenance.collectAsStateWithLifecycle()
+    val ownerBypassAuthMode by megaViewModel.ownerBypassAuthMode.collectAsStateWithLifecycle()
+    val ownerBypassActive by megaViewModel.ownerBypassActive.collectAsStateWithLifecycle()
+    val pendingMaintenanceDetailsFromPush by megaViewModel.pendingMaintenanceDetailsFromPush.collectAsStateWithLifecycle()
+    val isOwnerToolsAllowed = remember(userProfile.isOwner, userProfile.id, ownerBypassActive, maintenanceConfig.maintenanceMode) {
+        userProfile.isOwner || megaViewModel.isCurrentUserAllowedOwnerBypass()
+    }
+
+    // Splash Screen shown when the app opens, bypassed immediately when launching into a call, live viewer, or video note
+    var showSplashScreen by rememberSaveable {
+        mutableStateOf(
+            initialDeepLink.isBlank() &&
+                incomingCall == null &&
+                activeCall == null &&
+                currentLiveStream == null &&
+                activeFullscreenVideoNote == null
+        )
+    }
+    LaunchedEffect(showSplashScreen, pendingMaintenanceDetailsFromPush) {
+        if (pendingMaintenanceDetailsFromPush) {
             showSplashScreen = false
+            megaViewModel.consumePendingMaintenanceDetailsFromPush()
+            return@LaunchedEffect
+        }
+        if (showSplashScreen) {
+            // Always run Splash maintenance check BEFORE navigating anywhere
+            val maintDeferred = kotlinx.coroutines.coroutineScope {
+                val checkStart = System.currentTimeMillis()
+                val blocked = megaViewModel.evaluateMaintenanceOnEntry()
+                val elapsed = System.currentTimeMillis() - checkStart
+                if (elapsed < 1200L) delay(1200L - elapsed)
+                blocked
+            }
+            showSplashScreen = false
+            if (maintDeferred && maintenanceScreenMode != com.example.maintenance.MaintenanceOverlayMode.DETAILS) {
+                // MaintenanceScreen overlay will render and block Home/SignIn/SignUp
+            }
+        }
+    }
+    LaunchedEffect(incomingCall != null, activeCall != null, currentLiveStream != null) {
+        val inCallFlow = incomingCall != null || activeCall != null
+        if (inCallFlow || currentLiveStream != null) {
+            showSplashScreen = false
+        }
+        val act = view.context as? android.app.Activity
+        if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            act.setShowWhenLocked(inCallFlow)
+            act.setTurnScreenOn(inCallFlow)
+        }
+    }
+    LaunchedEffect(userProfile.isAuthenticated, selectedTab) {
+        if (userProfile.isAuthenticated && selectedTab == MegaBottomTab.CHATS) {
+            megaViewModel.refreshCallHistory()
         }
     }
 
@@ -581,6 +1083,14 @@ fun MegaChatGoApp(
             MegaNavRoutes.ROUTE_UPDATES
         } else {
             MegaNavRoutes.ROUTE_AUTH
+        }
+    }
+
+    val pinLimitPremiumPrompt by megaViewModel.pinLimitPremiumPrompt.collectAsStateWithLifecycle()
+    LaunchedEffect(pinLimitPremiumPrompt) {
+        if (!pinLimitPremiumPrompt.isNullOrBlank()) {
+            delay(5000L)
+            megaViewModel.dismissPinLimitPremiumPrompt()
         }
     }
 
@@ -607,6 +1117,9 @@ fun MegaChatGoApp(
                 if (!showAuthScreen) {
                     megaViewModel.setShowAuthScreen(true)
                 }
+                if (!ownerBypassAuthMode) {
+                    megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = false)
+                }
             }
             else -> {
                 if (activeChatId != null) {
@@ -624,9 +1137,8 @@ fun MegaChatGoApp(
         }
     }
 
-    val totalUnreadChats = remember(mainChats) {
-        mainChats.sumOf { it.unreadCount }
-    }
+    val totalUnreadChats by megaViewModel.chatsTabBadgeCount.collectAsStateWithLifecycle()
+    val hasUnreadWavesDot by megaViewModel.hasUnreadWavesDot.collectAsStateWithLifecycle()
 
     // Bottom Navigation visibility state on the Updates screen:
     // - Hides when user scrolls up (swipes up through content) and stays hidden even when lifting hand
@@ -637,11 +1149,17 @@ fun MegaChatGoApp(
     val isFullScreenDestination = isSubScreenFullScreen ||
         currentRoute == MegaNavRoutes.ROUTE_CHAT_ROOM ||
         currentRoute == MegaNavRoutes.ROUTE_CHAT ||
+        currentRoute?.startsWith("profile/") == true ||
+        currentRoute?.startsWith("peep_profile/") == true ||
+        currentRoute?.startsWith("photo_viewer/") == true ||
+        currentRoute?.startsWith("post_detail/") == true ||
+        currentRoute?.startsWith("post/") == true ||
         currentRoute == MegaNavRoutes.ROUTE_AUTH ||
         currentRoute == MegaNavRoutes.ROUTE_SETTINGS ||
         currentRoute == MegaNavRoutes.ROUTE_ACCOUNT_SETTINGS ||
         currentRoute == MegaNavRoutes.ROUTE_PRIVACY_SETTINGS ||
         currentRoute == MegaNavRoutes.ROUTE_CHATS_SETTINGS ||
+        currentRoute == MegaNavRoutes.ROUTE_APPEARANCE ||
         currentRoute == MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS ||
         currentRoute == MegaNavRoutes.ROUTE_STORAGE_SETTINGS ||
         currentRoute == MegaNavRoutes.ROUTE_LANGUAGE_SETTINGS ||
@@ -649,11 +1167,174 @@ fun MegaChatGoApp(
         currentRoute == MegaNavRoutes.ROUTE_INVITE_FRIEND ||
         currentRoute == MegaNavRoutes.ROUTE_ACCOUNTS ||
         currentRoute == MegaNavRoutes.ROUTE_EDIT_PROFILE ||
-        currentRoute == MegaNavRoutes.ROUTE_SEARCH
+        currentRoute == MegaNavRoutes.ROUTE_SEARCH ||
+        currentRoute == MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS ||
+        currentRoute == MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT ||
+        currentRoute == MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT ||
+        currentRoute == MegaNavRoutes.ROUTE_OWNER_INSIGHTS ||
+        currentRoute == MegaNavRoutes.ROUTE_USER_WARNINGS ||
+        currentRoute == MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA ||
+        currentRoute?.startsWith("live_spectrum_story") == true
 
     LaunchedEffect(initialDeepLink) {
-        if (!initialDeepLink.isNullOrBlank()) {
-            megaViewModel.handleDeepLink(initialDeepLink)
+        if (initialDeepLink.isNotBlank()) {
+            android.util.Log.d("DeepLink", "Processing deep link: $initialDeepLink")
+            val maintBlocked = megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = true)
+            if (maintBlocked) {
+                showSplashScreen = false
+                return@LaunchedEffect
+            }
+            if (userProfile.isAuthenticated) {
+                megaViewModel.handleDeepLink(initialDeepLink, navigateWhenDone = true, fromQrOrExternalLink = true)
+                when {
+                    initialDeepLink.startsWith("post/") -> {
+                        navController.navigate(initialDeepLink) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "notifications_settings" || initialDeepLink == "/notifications_settings" -> {
+                        navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "verification_insight" || initialDeepLink == "/verification_insight" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_SETTINGS) {
+                            launchSingleTop = true
+                        }
+                        navController.navigate(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "renew_premium" || initialDeepLink == "/renew_premium" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                            launchSingleTop = true
+                        }
+                        navController.navigate(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "self_profile" || initialDeepLink == "/profile" -> {
+                        showSplashScreen = false
+                        megaViewModel.selectTab(MegaBottomTab.PROFILE)
+                        navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                    initialDeepLink == "messages" -> {
+                        navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            } else {
+                megaViewModel.setPendingDeepLink(initialDeepLink)
+                megaViewModel.setShowAuthScreen(true)
+                navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                    launchSingleTop = true
+                }
+                megaViewModel.showToast("Please log in first to view this content 🔒")
+            }
+        }
+    }
+
+    LaunchedEffect(userProfile.isAuthenticated) {
+        if (userProfile.isAuthenticated) {
+            val pending = megaViewModel.consumePendingDeepLink()
+            if (!pending.isNullOrBlank()) {
+                android.util.Log.d("DeepLink", "Processing pending deep link after login: $pending")
+                megaViewModel.handleDeepLink(pending, navigateWhenDone = true, fromQrOrExternalLink = true)
+                when {
+                    pending.startsWith("post/") -> {
+                        navController.navigate(pending) {
+                            launchSingleTop = true
+                        }
+                    }
+                    pending == "notifications_settings" || pending == "/notifications_settings" -> {
+                        navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
+                            launchSingleTop = true
+                        }
+                    }
+                    pending == "verification_insight" || pending == "/verification_insight" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_SETTINGS) {
+                            launchSingleTop = true
+                        }
+                        navController.navigate(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                            launchSingleTop = true
+                        }
+                    }
+                    pending == "renew_premium" || pending == "/renew_premium" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                            launchSingleTop = true
+                        }
+                        navController.navigate(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
+                            launchSingleTop = true
+                        }
+                    }
+                    pending == "self_profile" || pending == "/profile" -> {
+                        showSplashScreen = false
+                        megaViewModel.selectTab(MegaBottomTab.PROFILE)
+                        navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                    pending == "messages" -> {
+                        navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val navRoute by megaViewModel.navigationRoute.collectAsStateWithLifecycle()
+    LaunchedEffect(navRoute) {
+        val route = navRoute
+        if (!route.isNullOrBlank()) {
+            android.util.Log.d("DeepLink", "Navigating via navigationRoute: $route")
+            showSplashScreen = false
+            when (route) {
+                MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT -> {
+                    if (currentRoute != MegaNavRoutes.ROUTE_SETTINGS && currentRoute != MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                        navController.navigate(MegaNavRoutes.ROUTE_SETTINGS) { launchSingleTop = true }
+                    }
+                    navController.navigate(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) { launchSingleTop = true }
+                }
+                MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT -> {
+                    if (currentRoute != MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS && currentRoute != MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
+                        navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) { launchSingleTop = true }
+                    }
+                    navController.navigate(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) { launchSingleTop = true }
+                }
+                MegaNavRoutes.ROUTE_PROFILE -> {
+                    megaViewModel.selectTab(MegaBottomTab.PROFILE)
+                    navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+                else -> {
+                    navController.navigate(route) { launchSingleTop = true }
+                }
+            }
+            megaViewModel.clearNavigationRoute()
+        }
+    }
+
+    val errorMessage by megaViewModel.errorMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(errorMessage) {
+        val err = errorMessage
+        if (!err.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(err)
         }
     }
 
@@ -712,11 +1393,37 @@ fun MegaChatGoApp(
         }
     }
 
-    val navigateToTab: (MegaBottomTab) -> Unit = { tab ->
+    val navigateToUpdatesWithoutRefresh: () -> Unit = {
         isBottomNavVisible = true
         isSubScreenFullScreen = false
-        // When user taps Updates icon (or re-taps current tab), refresh with loading skeletons
-        if (tab == MegaBottomTab.UPDATES || tab == activeTab) {
+        megaViewModel.selectTab(MegaBottomTab.UPDATES)
+        val targetRoute = MegaNavRoutes.ROUTE_UPDATES
+        if (currentRoute == MegaNavRoutes.ROUTE_PEEP_PROFILE) {
+            navController.navigate(targetRoute) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        } else if (currentRoute != targetRoute && currentRoute != MegaNavRoutes.ROUTE_HOME) {
+            navController.navigate(targetRoute) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
+    val navigateToTab: (MegaBottomTab) -> Unit = { tab ->
+        val wasAlreadyOnUpdates = currentRoute == MegaNavRoutes.ROUTE_UPDATES ||
+            currentRoute == MegaNavRoutes.ROUTE_HOME
+        val wasSubScreenOpen = isSubScreenFullScreen
+        isBottomNavVisible = true
+        isSubScreenFullScreen = false
+        // Updates refreshes when user taps the Updates tab
+        if (tab == MegaBottomTab.UPDATES) {
+            megaViewModel.triggerTabRefresh(MegaBottomTab.UPDATES)
+        } else if (tab == MegaBottomTab.CHATS) {
             megaViewModel.triggerTabRefresh(tab)
         }
         megaViewModel.selectTab(tab)
@@ -729,10 +1436,10 @@ fun MegaChatGoApp(
         } else if (currentRoute != targetRoute) {
             navController.navigate(targetRoute) {
                 popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = tab != MegaBottomTab.UPDATES
+                    saveState = true
                 }
                 launchSingleTop = true
-                restoreState = tab != MegaBottomTab.UPDATES
+                restoreState = true
             }
         }
     }
@@ -751,6 +1458,13 @@ fun MegaChatGoApp(
         }
     }
 
+    val openAddStoryFlow: () -> Unit = {
+        megaViewModel.clearStorySelectedMedia()
+        navController.navigate(MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA) {
+            launchSingleTop = true
+        }
+    }
+
     val navigateToAuth: () -> Unit = {
         megaViewModel.setShowAuthScreen(true)
         navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
@@ -759,76 +1473,620 @@ fun MegaChatGoApp(
     }
 
     val onMentionClickAction: (String) -> Unit = { handle ->
-        val cleanHandle = handle.removePrefix("@").lowercase()
-        val foundPeep = peeps.find { it.handle.removePrefix("@").lowercase() == cleanHandle }
-        if (foundPeep != null) {
-            val isSelf = foundPeep.id == "self_user" ||
-                foundPeep.handle.removePrefix("@").equals(userProfile.handle.removePrefix("@"), ignoreCase = true)
+        showSplashScreen = false
+        val cleanHandle = handle.trim().trimStart('@').substringBefore("/").substringBefore("?").trim().lowercase()
+        if (cleanHandle.isBlank()) {
+            megaViewModel.showToast("No profile found related to that username")
+        } else {
+            val isSelf = cleanHandle.equals(userProfile.handle.trim().trimStart('@'), ignoreCase = true)
             if (isSelf) {
                 megaViewModel.selectTab(MegaBottomTab.PROFILE)
                 navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
                     launchSingleTop = true
                 }
             } else {
-                navController.navigate(MegaNavRoutes.peepProfileRoute(foundPeep.id)) {
-                    launchSingleTop = true
+                coroutineScope.launch {
+                    val resolvedPeep = megaViewModel.resolveVerifiedPeepByHandle(cleanHandle)
+                    if (resolvedPeep != null) {
+                        navController.navigate(MegaNavRoutes.peepProfileRoute(resolvedPeep.id)) {
+                            launchSingleTop = true
+                        }
+                    } else {
+                        megaViewModel.showToast("No profile found related to that username")
+                    }
                 }
             }
+        }
+    }
+
+    val onInternalLinkClickAction: (String) -> Unit = { rawUrl ->
+        showSplashScreen = false
+        val cleanUrl = com.example.ui.components.stripTrailingUrlPunctuation(rawUrl.trim()).first
+        if (cleanUrl.startsWith("#")) {
+            megaViewModel.setSearchQuery(cleanUrl)
+            navController.navigate(MegaNavRoutes.ROUTE_SEARCH) {
+                launchSingleTop = true
+            }
         } else {
-            megaViewModel.showToast("Profile @$cleanHandle")
+            val path = try {
+                val normalized = when {
+                    cleanUrl.startsWith("megachat://", ignoreCase = true) -> {
+                        val u = android.net.Uri.parse(cleanUrl)
+                        "/${u.host.orEmpty()}${u.path.orEmpty()}".replace("//", "/")
+                    }
+                    cleanUrl.startsWith("/") || cleanUrl.startsWith("@") -> cleanUrl
+                    cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true) -> {
+                        android.net.Uri.parse(cleanUrl).path ?: ""
+                    }
+                    else -> {
+                        android.net.Uri.parse("https://$cleanUrl").path ?: cleanUrl
+                    }
+                }
+                normalized
+            } catch (_: Exception) {
+                cleanUrl
+            }
+
+            when {
+                path.startsWith("/wave/") || path.startsWith("wave/") ||
+                    path.startsWith("/join/") || path.startsWith("join/") -> {
+                    val waveSegment = path
+                        .removePrefix("/wave/")
+                        .removePrefix("wave/")
+                        .removePrefix("/join/")
+                        .removePrefix("join/")
+                    val highlightPost = waveSegment.substringAfter("#post=", "").substringBefore("&").trim()
+                        .ifBlank {
+                            runCatching { android.net.Uri.parse(cleanUrl).getQueryParameter("post_id") }.getOrNull().orEmpty().trim()
+                        }
+                    val waveId = waveSegment
+                        .substringBefore("#")
+                        .substringBefore("/")
+                        .substringBefore("?")
+                        .trim()
+                    if (waveId.isNotBlank()) {
+                        megaViewModel.openWaveRoom(waveId, highlightPostId = highlightPost.takeIf { it.isNotBlank() })
+                        navController.navigate(MegaNavRoutes.ROUTE_CHANNELS) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+                path.startsWith("/story/") || path.startsWith("story/") -> {
+                    val storyId = path.removePrefix("/story/").removePrefix("story/").substringBefore("/").substringBefore("?").trim()
+                    if (storyId.isNotBlank()) {
+                        megaViewModel.openStoryById(storyId)
+                    }
+                }
+                path.startsWith("/chat/") || path.startsWith("chat/") -> {
+                    val chatTarget = path.removePrefix("/chat/").removePrefix("chat/").substringBefore("/").substringBefore("?").trim()
+                    if (chatTarget.isNotBlank()) {
+                        navigateToChatRoom(chatTarget)
+                    }
+                }
+                path == "/messages" || path.startsWith("/messages/") || path == "/chats" || path.startsWith("/chats/") -> {
+                    megaViewModel.selectTab(MegaBottomTab.CHATS)
+                    navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                        launchSingleTop = true
+                    }
+                }
+                path.contains("/@") && path.contains("/p/") -> {
+                    val targetPostId = path.substringAfter("/p/").substringBefore("/").substringBefore("?").trim()
+                    if (targetPostId.isNotBlank()) {
+                        megaViewModel.handleDeepLink("/p/$targetPostId", navigateWhenDone = false)
+                        navController.navigate("post_detail/$targetPostId") {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+                path.startsWith("/s/") || path.startsWith("/share/") || path.startsWith("/p/") || path.startsWith("/post/") -> {
+                    val targetPostId = path
+                        .removePrefix("/s/")
+                        .removePrefix("/share/")
+                        .removePrefix("/p/")
+                        .removePrefix("/post/")
+                        .substringBefore("/")
+                        .substringBefore("?")
+                        .trim()
+                    if (targetPostId.isNotBlank()) {
+                        val isShortShare = path.startsWith("/s/") || path.startsWith("/share/")
+                        val deepLinkPath = if (isShortShare) "/s/$targetPostId" else "/p/$targetPostId"
+                        if (userProfile.isAuthenticated) {
+                            megaViewModel.handleDeepLink(deepLinkPath, navigateWhenDone = false)
+                            navController.navigate("post_detail/$targetPostId") {
+                                launchSingleTop = true
+                            }
+                        } else {
+                            megaViewModel.setPendingDeepLink("post/$targetPostId")
+                            navigateToAuth()
+                            megaViewModel.showToast("Please log in first to view this content 🔒")
+                        }
+                    }
+                }
+                path.startsWith("/@") || path.startsWith("/user/") || path.startsWith("/profile/") || cleanUrl.startsWith("@") -> {
+                    val isExternalProfileUrl = com.example.ui.components.isInternalMegaChatUrl(cleanUrl) && !cleanUrl.startsWith("@")
+                    val username = path
+                        .removePrefix("/user/")
+                        .removePrefix("/profile/")
+                        .trimStart('/')
+                        .trimStart('@')
+                        .substringBefore("/")
+                        .substringBefore("?")
+                        .trim()
+                        .lowercase()
+                    if (username.isNotBlank()) {
+                        if (userProfile.isAuthenticated) {
+                            if (isExternalProfileUrl) {
+                                megaViewModel.handleDeepLink(
+                                    deepLink = "/@$username",
+                                    navigateWhenDone = true,
+                                    fromQrOrExternalLink = true
+                                )
+                            } else {
+                                onMentionClickAction(username)
+                            }
+                        } else {
+                            megaViewModel.setPendingDeepLink("profile/$username")
+                            navigateToAuth()
+                            megaViewModel.showToast("Please log in first to view this content 🔒")
+                        }
+                    } else {
+                        megaViewModel.showToast(
+                            if (isExternalProfileUrl) "No profile found related to that qr code"
+                            else "No profile found related to that username"
+                        )
+                    }
+                }
+                else -> {
+                    val externalHref = if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+                        "https://$cleanUrl"
+                    } else {
+                        cleanUrl
+                    }
+                    runCatching {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(externalHref))
+                        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    }
+                }
+            }
         }
     }
     var showGlobalNotificationsScreen by rememberSaveable { mutableStateOf(false) }
 
-    if (showGlobalNotificationsScreen) {
-        MegaNotificationsScreen(
-            notifications = activityNotifications,
-            posts = updatePosts,
-            peeps = peeps,
-            userProfile = userProfile,
-            postComments = postComments,
-            onMarkNotificationRead = { notifId -> megaViewModel.markActivityNotificationRead(notifId) },
-            onMarkAllRead = { megaViewModel.markAllActivityNotificationsRead() },
-            onToggleLikePost = { megaViewModel.toggleLikePost(it) },
-            onAddCommentToPost = { post, commentText -> megaViewModel.addCommentToPost(post, commentText) },
-            onOpenAuthorProfile = { peep ->
-                showGlobalNotificationsScreen = false
-                val isSelf = peep.id == "self_user" || peep.handle.removePrefix("@").equals(userProfile.handle.removePrefix("@"), ignoreCase = true)
-                if (isSelf) {
-                    megaViewModel.selectTab(MegaBottomTab.PROFILE)
-                    navController.navigate(MegaNavRoutes.ROUTE_PROFILE) { launchSingleTop = true }
-                } else {
-                    navController.navigate(MegaNavRoutes.peepProfileRoute(peep.id)) { launchSingleTop = true }
+    val openNotificationsSignal by megaViewModel.openNotificationsSignal.collectAsStateWithLifecycle()
+    LaunchedEffect(openNotificationsSignal) {
+        if (openNotificationsSignal) {
+            showGlobalNotificationsScreen = true
+            megaViewModel.consumeOpenNotificationsSignal()
+        }
+    }
+
+    var showOwnerReportsScreen by rememberSaveable { mutableStateOf(false) }
+    val openOwnerReportsSignal by megaViewModel.openOwnerReportsSignal.collectAsStateWithLifecycle()
+    LaunchedEffect(openOwnerReportsSignal, userProfile.isOwner) {
+        if (openOwnerReportsSignal) {
+            if (userProfile.isOwner) {
+                showOwnerReportsScreen = true
+            }
+            megaViewModel.consumeOpenOwnerReportsSignal()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        com.example.ui.components.ModerationNotificationHelper.events.collect { event ->
+            when (event) {
+                is com.example.ui.components.ModerationPushEvent.Banned -> {
+                    megaViewModel.triggerRemoteBannedKick(
+                        bannedUntil = event.bannedUntil,
+                        reason = event.reason.ifBlank { "Your account has been suspended by MegaChat Go moderation." }
+                    )
                 }
-            },
-            onOpenWave = { _ ->
-                showGlobalNotificationsScreen = false
-                megaViewModel.selectTab(MegaBottomTab.WAVES)
-                navController.navigate(MegaNavRoutes.ROUTE_CHANNELS) { launchSingleTop = true }
-            },
-            onOpenStoryById = { storyId ->
-                showGlobalNotificationsScreen = false
-                megaViewModel.openStoryById(storyId)
-            },
-            onOpenChat = { chatId ->
-                showGlobalNotificationsScreen = false
-                navigateToChatRoom(chatId)
-            },
-            onBack = { showGlobalNotificationsScreen = false }
+                is com.example.ui.components.ModerationPushEvent.Warning -> {
+                    megaViewModel.refreshModerationState()
+                }
+            }
+        }
+    }
+
+    val maintScope = androidx.compose.runtime.rememberCoroutineScope()
+    if (userProfile.isOwner && showOwnerReportsScreen) {
+        MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
+            com.example.ui.screens.OwnerImpersonationReportsScreen(
+                onBack = { showOwnerReportsScreen = false },
+                onOpenProfile = { usernameOrId ->
+                    showOwnerReportsScreen = false
+                    navController.navigate(MegaNavRoutes.peepProfileRoute(usernameOrId)) { launchSingleTop = true }
+                },
+                onModerationChanged = {
+                    megaViewModel.refreshModerationState()
+                    megaViewModel.checkPendingImpersonationReportsIfOwner()
+                },
+                onUserUnbanned = { unbannedUserId ->
+                    maintScope.launch {
+                        megaViewModel.restoreUnbannedUserToPeeps(unbannedUserId)
+                    }
+                }
+            )
+        }
+        return
+    }
+
+    if (maintenanceScreenMode == com.example.maintenance.MaintenanceOverlayMode.DETAILS) {
+        MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
+            com.example.ui.screens.MaintenanceDetailsScreen(
+                config = maintenanceConfig,
+                isChecking = isCheckingMaintenance,
+                isMaintenanceOn = maintenanceConfig.maintenanceMode || isQuotaRestricted,
+                onOpenApp = {
+                    megaViewModel.retryMaintenanceCheck {
+                        showSplashScreen = false
+                        val dest = if (userProfile.isAuthenticated) MegaNavRoutes.ROUTE_UPDATES else MegaNavRoutes.ROUTE_AUTH
+                        navController.navigate(dest) {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onTryAgain = {
+                    megaViewModel.retryMaintenanceCheck {
+                        showSplashScreen = false
+                        val dest = if (userProfile.isAuthenticated) MegaNavRoutes.ROUTE_UPDATES else MegaNavRoutes.ROUTE_AUTH
+                        navController.navigate(dest) {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onBack = {
+                    megaViewModel.closeMaintenanceDetails()
+                }
+            )
+        }
+        return
+    }
+
+    if (maintenanceScreenMode == com.example.maintenance.MaintenanceOverlayMode.MAINTENANCE &&
+        activeCall == null &&
+        incomingCall == null
+    ) {
+        MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
+            com.example.ui.screens.MaintenanceScreen(
+                config = maintenanceConfig,
+                isChecking = isCheckingMaintenance,
+                onTryAgain = {
+                    megaViewModel.retryMaintenanceCheck {
+                        showSplashScreen = false
+                        val dest = if (userProfile.isAuthenticated) MegaNavRoutes.ROUTE_UPDATES else MegaNavRoutes.ROUTE_AUTH
+                        navController.navigate(dest) {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onSeeMaintenance = {
+                    megaViewModel.openMaintenanceDetails()
+                },
+                onOwnerSignIn = {
+                    megaViewModel.enterOwnerSignInFromMaintenance()
+                    showSplashScreen = false
+                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+            )
+        }
+        return
+    }
+
+    val bannedScreenState by megaViewModel.bannedScreenState.collectAsStateWithLifecycle()
+    if (bannedScreenState != null) {
+        MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
+            com.example.ui.components.BannedAccountScreen(
+                state = bannedScreenState!!,
+                onSwitchAccount = {
+                    megaViewModel.dismissBannedScreen()
+                    megaViewModel.setShowAuthScreen(true)
+                    navController.navigate(MegaNavRoutes.ROUTE_ACCOUNTS) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
+                onBackToSignIn = {
+                    megaViewModel.dismissBannedScreen()
+                    megaViewModel.setShowAuthScreen(true)
+                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
+            )
+        }
+        return
+    }
+
+    // Warnings are delivered ONLY via the Chats header warning icon + full-screen Warnings screen.
+    // No login popup dialog.
+
+    activeBroadcastPopup?.let { popupRecord ->
+        MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
+            com.example.ui.screens.BroadcastPopupDialog(
+                record = popupRecord,
+                onPrimaryAction = {
+                    com.example.maintenance.MaintenanceManager.dismissBroadcastPopup()
+                    megaViewModel.markLocalBroadcastRead(popupRecord.id)
+                    if (com.example.maintenance.MaintenanceManager.isMaintenanceBroadcastType(popupRecord.type)) {
+                        megaViewModel.openMaintenanceDetails()
+                    } else {
+                        maintScope.launch {
+                            val blocked = megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = true)
+                            if (!blocked) {
+                                showSplashScreen = false
+                            }
+                        }
+                    }
+                },
+                onLater = {
+                    com.example.maintenance.MaintenanceManager.dismissBroadcastPopup()
+                }
+            )
+        }
+    }
+
+    val pendingReports by megaViewModel.pendingImpersonationReports.collectAsState()
+    LaunchedEffect(userProfile.isOwner, userProfile.id) {
+        if (userProfile.isOwner) {
+            megaViewModel.checkPendingImpersonationReportsIfOwner()
+        }
+    }
+
+    if (userProfile.isOwner && pendingReports.isNotEmpty()) {
+        val currentReport = pendingReports.first()
+        val hasValidAccount = currentReport.hasValidReportedAccount()
+        val displayTriedName = currentReport.triedName().ifBlank { "Unknown" }
+        val displayTriedUsername = currentReport.triedUsername().ifBlank { "Unknown" }
+        val targetLabel = "Name: $displayTriedName | Username: $displayTriedUsername"
+        var showPopup by remember(currentReport.id) { mutableStateOf(true) }
+        var showWarnDialog by remember(currentReport.id) { mutableStateOf(false) }
+        var showBanDialog by remember(currentReport.id) { mutableStateOf(false) }
+
+        if (showWarnDialog && hasValidAccount) {
+            com.example.ui.components.WarnUserDialog(
+                targetDisplayLabel = targetLabel,
+                onDismiss = { showWarnDialog = false },
+                onSendWarning = { warningText ->
+                    megaViewModel.warnReportedUser(
+                        reportId = currentReport.id,
+                        reportedId = currentReport.reported_id.orEmpty(),
+                        warningText = warningText
+                    )
+                },
+                onSuccess = {
+                    showWarnDialog = false
+                    showPopup = false
+                    android.widget.Toast.makeText(context, "Warning sent", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            )
+        } else if (showBanDialog && hasValidAccount) {
+            com.example.ui.components.BanUserDurationDialog(
+                targetDisplayLabel = targetLabel,
+                onDismiss = { showBanDialog = false },
+                onSelectDuration = { durationCode, _ ->
+                    megaViewModel.banReportedUser(
+                        reportId = currentReport.id,
+                        reportedId = currentReport.reported_id.orEmpty(),
+                        duration = durationCode,
+                        reason = "Impersonation"
+                    )
+                },
+                onSuccess = { durationLabel ->
+                    showBanDialog = false
+                    showPopup = false
+                    android.widget.Toast.makeText(context, "User banned ($durationLabel)", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            )
+        } else if (showPopup) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("🚨 Someone tried to impersonate you!") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Name tried: $displayTriedName")
+                        Text("Username tried: $displayTriedUsername")
+                        Text("Time: ${currentReport.formattedTime()}")
+                        if (!hasValidAccount) {
+                            Text(
+                                text = "No account",
+                                color = Color(0xFFDC2626),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { showWarnDialog = true },
+                                enabled = hasValidAccount,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFD97706),
+                                    disabledContainerColor = Color(0xFFD1D5DB)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("owner_popup_warn_button")
+                            ) {
+                                Text("Warn", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                            }
+                            Button(
+                                onClick = { showBanDialog = true },
+                                enabled = hasValidAccount,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFDC2626),
+                                    disabledContainerColor = Color(0xFFD1D5DB)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("owner_popup_ban_button")
+                            ) {
+                                Text("Ban", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            megaViewModel.dismissImpersonationReport(currentReport.id)
+                            showPopup = false
+                        },
+                        modifier = Modifier.testTag("owner_popup_dismiss_button")
+                    ) {
+                        Text("Dismiss")
+                    }
+                }
+            )
+        }
+    }
+
+    val badgeDirectory = remember(userProfile.id, userProfile.isOwner, userProfile.handle, userProfile.isVerified, peeps) {
+        val ownerHandles = mutableSetOf<String>()
+        val verifiedHandles = mutableSetOf<String>()
+        val ownerIds = mutableSetOf<String>()
+        if (userProfile.isOwner) {
+            userProfile.id.takeIf { it.isNotBlank() }?.let { ownerIds.add(it) }
+            val h = com.example.ui.components.normalizeHandleKey(userProfile.handle)
+            if (h.isNotBlank()) ownerHandles.add(h)
+        }
+        if (userProfile.isVerified) {
+            com.example.ui.components.normalizeHandleKey(userProfile.handle).takeIf { it.isNotBlank() }?.let { verifiedHandles.add(it) }
+        }
+        peeps.forEach { peep ->
+            val h = com.example.ui.components.normalizeHandleKey(peep.handle)
+            if (peep.isOwner) {
+                if (h.isNotBlank()) ownerHandles.add(h)
+                peep.id.takeIf { it.isNotBlank() }?.let { ownerIds.add(it) }
+            }
+            if (peep.isVerified && h.isNotBlank()) {
+                verifiedHandles.add(h)
+            }
+        }
+        com.example.ui.components.MegaChatBadgeDirectory(
+            ownerHandles = ownerHandles,
+            verifiedHandles = verifiedHandles,
+            ownerIds = ownerIds
         )
+    }
+
+    if (showGlobalNotificationsScreen) {
+        MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
+            CompositionLocalProvider(
+                LocalHideReadReceipts provides false,
+                LocalChatFontSize provides userProfile.chatFontSize,
+                LocalAppLanguage provides currentAppLanguage,
+                LocalOnMentionClick provides onMentionClickAction,
+                LocalOnInternalLinkClick provides onInternalLinkClickAction,
+                com.example.ui.components.LocalMegaChatBadgeDirectory provides badgeDirectory,
+                LocalConnectivityState provides ConnectivityUiState(isOnline = isOnline, justCameBackOnline = justCameBackOnline),
+                LocalMediaRetryTick provides mediaRetryTick
+            ) {
+                MegaNotificationsScreen(
+                    notifications = activityNotifications,
+                    posts = updatePosts,
+                    peeps = peeps,
+                    channels = channels,
+                    userProfile = userProfile,
+                    postComments = postComments,
+                    followsPairs = followsPairs,
+                    activeLiveStreams = activeLiveStreams,
+                    onFollowBack = { notif ->
+                        val followerId = notif.actorId.ifBlank { notif.postId }
+                        megaViewModel.followBackFromNotification(
+                            followerUserId = followerId,
+                            followerName = notif.actorName,
+                            followerHandle = notif.actorHandle,
+                            followerAvatar = notif.actorAvatarResName
+                        )
+                    },
+                    onAcceptFollowRequest = { notif ->
+                        megaViewModel.acceptFollowRequest(notif)
+                    },
+                    onDeclineFollowRequest = { notif ->
+                        megaViewModel.declineFollowRequest(notif)
+                    },
+                    onMarkNotificationRead = { notifId -> megaViewModel.markActivityNotificationRead(notifId) },
+                    onMarkAllRead = { megaViewModel.markAllActivityNotificationsRead() },
+                    onToggleLikePost = { megaViewModel.toggleLikePost(it) },
+                    onAddCommentToPost = { post, commentText -> megaViewModel.addCommentToPost(post, commentText) },
+                    onOpenAuthorProfile = { peep ->
+                        showGlobalNotificationsScreen = false
+                        val isSelf = peep.id == "self_user" || peep.handle.removePrefix("@").equals(userProfile.handle.removePrefix("@"), ignoreCase = true)
+                        if (isSelf) {
+                            megaViewModel.selectTab(MegaBottomTab.PROFILE)
+                            navController.navigate(MegaNavRoutes.ROUTE_PROFILE) { launchSingleTop = true }
+                        } else {
+                            navController.navigate(MegaNavRoutes.peepProfileRoute(peep.id)) { launchSingleTop = true }
+                        }
+                    },
+                    onOpenWave = { waveId ->
+                        showGlobalNotificationsScreen = false
+                        megaViewModel.openWaveRoom(waveId)
+                        megaViewModel.selectTab(MegaBottomTab.WAVES)
+                        navController.navigate(MegaNavRoutes.ROUTE_CHANNELS) { launchSingleTop = true }
+                    },
+                    onOpenStoryById = { storyId ->
+                        showGlobalNotificationsScreen = false
+                        megaViewModel.openStoryById(storyId)
+                    },
+                    onOpenChat = { chatId ->
+                        showGlobalNotificationsScreen = false
+                        navigateToChatRoom(chatId)
+                    },
+                    onOpenPost = null,
+                    onOpenLiveNotification = { notif ->
+                        showGlobalNotificationsScreen = false
+                        megaViewModel.openLiveFromNotification(notif)
+                    },
+                    onJoinLiveStream = { stream ->
+                        showGlobalNotificationsScreen = false
+                        megaViewModel.joinLiveStream(stream)
+                    },
+                    localBroadcasts = localBroadcasts,
+                    onMarkBroadcastRead = { key -> megaViewModel.markLocalBroadcastRead(key) },
+                    onOpenMaintenanceDetails = {
+                        showGlobalNotificationsScreen = false
+                        megaViewModel.openMaintenanceDetails()
+                    },
+                    onOpenAnnouncementApp = {
+                        showGlobalNotificationsScreen = false
+                    },
+                    onBack = { showGlobalNotificationsScreen = false }
+                )
+            }
+        }
         return
     }
 
     MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
         CompositionLocalProvider(
-            LocalHideReadReceipts provides userProfile.hideReadReceipts,
+            LocalHideReadReceipts provides false,
             LocalChatFontSize provides userProfile.chatFontSize,
-            LocalAppLanguage provides AppLanguage.fromCodeOrName(userProfile.appLanguageCode),
-            LocalOnMentionClick provides onMentionClickAction
+            LocalAppLanguage provides currentAppLanguage,
+            LocalOnMentionClick provides onMentionClickAction,
+            LocalOnInternalLinkClick provides onInternalLinkClickAction,
+            com.example.ui.components.LocalMegaChatBadgeDirectory provides badgeDirectory,
+            LocalConnectivityState provides ConnectivityUiState(isOnline = isOnline, justCameBackOnline = justCameBackOnline),
+            LocalMediaRetryTick provides mediaRetryTick
         ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
                 .nestedScroll(nestedScrollConnection)
                 .pointerInput(canHideBottomNavOnScroll) {
                     awaitPointerEventScope {
@@ -855,61 +2113,282 @@ fun MegaChatGoApp(
                     }
                 }
         ) {
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = {
-                    SnackbarHost(hostState = snackbarHostState) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            containerColor = Color.White,
-                            contentColor = Color(0xFF16103C),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .padding(12.dp)
-                                .border(1.dp, Color(0xFFE5DDF5), RoundedCornerShape(16.dp))
-                        )
+            val isUploading by megaViewModel.isUploading.collectAsStateWithLifecycle()
+            val uploadProgress by megaViewModel.uploadProgress.collectAsStateWithLifecycle()
+            val uploadOverlayTitle by megaViewModel.uploadOverlayTitle.collectAsStateWithLifecycle()
+            val uploadCompletionMessage by megaViewModel.uploadCompletionMessage.collectAsStateWithLifecycle()
+            val postPublishedScrollTrigger by megaViewModel.postPublishedScrollTrigger.collectAsStateWithLifecycle()
+            val isFeedRandomOrder by megaViewModel.isFeedRandomOrder.collectAsStateWithLifecycle()
+
+            AnimatedVisibility(
+                visible = isOwnerToolsAllowed && (maintenanceConfig.maintenanceMode || isQuotaRestricted) && !showSplashScreen,
+                enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(animationSpec = tween(180)),
+                exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(animationSpec = tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .zIndex(9998f)
+            ) {
+                com.example.ui.screens.OwnerMaintenanceBanner(
+                    isQuotaRestricted = isQuotaRestricted,
+                    onOpenSettings = {
+                        navController.navigate(MegaNavRoutes.ROUTE_SETTINGS) {
+                            launchSingleTop = true
+                        }
                     }
-                },
-                bottomBar = {
-                    AnimatedVisibility(
-                        visible = !isFullScreenDestination && (!canHideBottomNavOnScroll || isBottomNavVisible),
-                        enter = slideInVertically(
-                            initialOffsetY = { fullHeight -> fullHeight },
-                            animationSpec = tween(durationMillis = 220)
-                        ) + fadeIn(animationSpec = tween(durationMillis = 180)),
-                        exit = slideOutVertically(
-                            targetOffsetY = { fullHeight -> fullHeight },
-                            animationSpec = tween(durationMillis = 220)
-                        ) + fadeOut(animationSpec = tween(durationMillis = 160))
-                    ) {
-                        MegaBottomNavigationBar(
-                            selectedTab = activeTab,
-                            unreadChatsCount = totalUnreadChats,
-                            onSelectTab = navigateToTab
+                )
+            }
+
+            AnimatedVisibility(
+                visible = (activeTab != MegaBottomTab.UPDATES) && (isUploading || uploadCompletionMessage != null),
+                enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(animationSpec = tween(180)),
+                exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(animationSpec = tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .zIndex(9999f)
+            ) {
+                val isCompletedBanner = !isUploading && uploadCompletionMessage != null
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isCompletedBanner) {
+                        Color(0xFF10B981)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    border = if (isCompletedBanner) null else BorderStroke(
+                        0.8.dp,
+                        Color(0xFF7C3AED).copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(if (isCompletedBanner) "upload_post_shared_banner" else "upload_top_progress_bar")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            if (isCompletedBanner) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Post shared",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = uploadCompletionMessage ?: "Post shared ✨️",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = Color(0xFF7C3AED),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = uploadOverlayTitle,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${uploadProgress.coerceIn(0, 100)}%",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF7C3AED),
+                                        modifier = Modifier.testTag("upload_top_progress_percent")
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    IconButton(
+                                        onClick = { megaViewModel.cancelUpload() },
+                                        modifier = Modifier.size(24.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Cancel Upload",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (!isCompletedBanner) {
+                            LinearProgressIndicator(
+                                progress = (uploadProgress / 100f).coerceIn(0f, 1f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp),
+                                color = Color(0xFF7C3AED),
+                                trackColor = Color(0xFF7C3AED).copy(alpha = 0.18f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = activeCall?.isMinimized == true,
+                    enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(animationSpec = tween(180)),
+                    exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(animationSpec = tween(180))
+                ) {
+                    activeCall?.let { minimizedState ->
+                        MinimizedCallBanner(
+                            callState = minimizedState,
+                            onRestore = { megaViewModel.restoreActiveCall() },
+                            onToggleMute = { megaViewModel.toggleCallMicMute() },
+                            onToggleSpeaker = { megaViewModel.toggleCallSpeaker() },
+                            onEndCall = { megaViewModel.endCall() }
                         )
                     }
                 }
-            ) { innerPadding ->
-                NavHost(
-                    navController = navController,
-                    startDestination = initialStartDestination,
+
+                Scaffold(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .padding(bottom = innerPadding.calculateBottomPadding())
-                ) {
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    snackbarHost = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            val promptText = pinLimitPremiumPrompt
+                            if (!promptText.isNullOrBlank()) {
+                                Surface(
+                                    onClick = {
+                                        megaViewModel.dismissPinLimitPremiumPrompt()
+                                        navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = com.example.ui.theme.DeepPurplePrimary,
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("pin_limit_premium_prompt")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = promptText,
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Benefits",
+                                            color = Color(0xFFE9D8FD),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                            SnackbarHost(hostState = snackbarHostState) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    containerColor = Color.White,
+                                    contentColor = Color(0xFF16103C),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .padding(12.dp)
+                                        .border(1.dp, Color(0xFFE5DDF5), RoundedCornerShape(16.dp))
+                                )
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        AnimatedVisibility(
+                            visible = !isFullScreenDestination && (!canHideBottomNavOnScroll || isBottomNavVisible),
+                            enter = slideInVertically(
+                                initialOffsetY = { fullHeight -> fullHeight },
+                                animationSpec = tween(durationMillis = 220)
+                            ) + fadeIn(animationSpec = tween(durationMillis = 180)),
+                            exit = slideOutVertically(
+                                targetOffsetY = { fullHeight -> fullHeight },
+                                animationSpec = tween(durationMillis = 220)
+                            ) + fadeOut(animationSpec = tween(durationMillis = 160))
+                        ) {
+                            MegaBottomNavigationBar(
+                                selectedTab = activeTab,
+                                unreadChatsCount = totalUnreadChats,
+                                hasUnreadWaves = hasUnreadWavesDot,
+                                onSelectTab = navigateToTab
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    NavHost(
+                        navController = navController,
+                        startDestination = initialStartDestination,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (activeCall?.isMinimized == true) Modifier
+                                else Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                            )
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                    ) {
                     // Updates View (Default landing screen after splash screen)
                     val renderUpdatesHome: @Composable () -> Unit = {
                         UpdatesScreen(
                             stories = stories,
-                            posts = updatePosts,
+                            posts = feedPosts,
                             peeps = peeps,
+                            channels = channels,
                             savedAccounts = savedAccounts,
                             userProfile = userProfile,
                             postComments = postComments,
                             activityNotifications = activityNotifications,
+                            followerIds = followerIds,
+                            followsPairs = followsPairs,
+                            onFollowBack = { notif ->
+                                val followerId = notif.actorId.ifBlank { notif.postId }
+                                megaViewModel.followBackFromNotification(
+                                    followerUserId = followerId,
+                                    followerName = notif.actorName,
+                                    followerHandle = notif.actorHandle,
+                                    followerAvatar = notif.actorAvatarResName
+                                )
+                            },
+                            onAcceptFollowRequest = { notif ->
+                                megaViewModel.acceptFollowRequest(notif)
+                            },
+                            onDeclineFollowRequest = { notif ->
+                                megaViewModel.declineFollowRequest(notif)
+                            },
                             isRefreshing = MegaBottomTab.UPDATES in refreshingTabs,
+                            postPublishedScrollTrigger = postPublishedScrollTrigger,
+                            onConsumePostPublishedScrollTrigger = {
+                                megaViewModel.consumePostPublishedScrollTrigger()
+                            },
                             onRefresh = { megaViewModel.triggerTabRefresh(MegaBottomTab.UPDATES) },
                             onStoryClick = { megaViewModel.openStory(it) },
                             onAddStory = { cap, loc, img, aud, mentions -> 
@@ -925,8 +2404,40 @@ fun MegaChatGoApp(
                             },
                             onCreatePost = { txt, loc, photo -> megaViewModel.createUpdatePost(txt, loc, photo) },
                             onCreatePostFull = { txt, loc, photo, img, _ ->
-                                megaViewModel.createUpdatePost(txt, loc, photo, img)
+                                if (img.isNotBlank() && (img.contains("content://") || img.contains("file://"))) {
+                                    val uris = img.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { s: String -> Uri.parse(s) }
+                                    megaViewModel.createPostMulti(context, txt, uris)
+                                } else {
+                                    megaViewModel.createUpdatePost(txt, loc, photo, img)
+                                }
                             },
+                            onPublishCreatePost = { caption, mediaItems, onProgress ->
+                                megaViewModel.publishCreatePost(context, caption, mediaItems, onProgress)
+                            },
+                            onStartPublishCreatePost = { caption, mediaItems ->
+                                megaViewModel.startPublishCreatePost(context, caption, mediaItems)
+                                navigateToUpdatesWithoutRefresh()
+                            },
+                            isShuffledFeed = isFeedRandomOrder,
+                            onPostScrolledPastFast = { megaViewModel.recordFeedPostFastSkip(it) },
+                            onPostDwellOrEngage = { megaViewModel.recordFeedPostDwellOrEngagement(it) },
+                            onPostDwellTime = { post, dwellMs -> megaViewModel.recordFeedPostDwellTime(post, dwellMs) },
+                            onMarkPostShown = { megaViewModel.markFeedPostShown(it) },
+                            activeLiveStreams = activeLiveStreams,
+                            feedPreviewRoom = feedPreviewRoom,
+                            feedPreviewLiveId = feedPreviewLiveId,
+                            feedPreviewVideoTrack = feedPreviewVideoTrack,
+                            onGoLiveClick = { megaViewModel.openGoLiveScreen() },
+                            onWatchLivesClick = { megaViewModel.openWatchLivesSheet() },
+                            onJoinLiveStream = { stream -> megaViewModel.joinLiveStream(stream) },
+                            onHeartLivePost = { stream -> megaViewModel.sendHeartFromFeed(stream) },
+                            onCommentLivePost = { stream -> megaViewModel.joinLiveStream(stream, focusComments = true) },
+                            onOpenLiveNotification = { notif -> megaViewModel.openLiveFromNotification(notif) },
+                            isUploading = isUploading,
+                            uploadProgress = uploadProgress,
+                            uploadTitle = uploadOverlayTitle,
+                            uploadCompletionMessage = uploadCompletionMessage,
+                            onCancelUpload = { megaViewModel.cancelUpload() },
                             onDeletePost = { postId -> megaViewModel.deleteUpdatePost(postId) },
                             onDeleteStory = { storyId -> megaViewModel.deleteStory(storyId) },
                             onToggleLikePost = { megaViewModel.toggleLikePost(it) },
@@ -946,13 +2457,7 @@ fun MegaChatGoApp(
                                 megaViewModel.repostUpdatePost(post)
                             },
                             onAddToStoryFromPost = { post ->
-                                megaViewModel.addNewStory(
-                                    caption = post.contentText,
-                                    location = post.location,
-                                    customImageResOrUri = post.imageResName,
-                                    audience = userProfile.storyPrivacy
-                                )
-                                megaViewModel.showToast("Added post to your story 📸")
+                                megaViewModel.sharePostToStory(post)
                             },
                             onTranslatePostWithAi = { megaViewModel.translatePostWithGemini(it) },
                             onSharePostToChat = { preview ->
@@ -988,20 +2493,62 @@ fun MegaChatGoApp(
                             onOpenWavesTab = {
                                 megaViewModel.selectTab(MegaBottomTab.WAVES)
                             },
+                            onOpenWaveById = { waveId ->
+                                megaViewModel.openWaveRoom(waveId)
+                            },
                             onOpenSearchScreen = {
                                 navController.navigate(MegaNavRoutes.ROUTE_SEARCH) {
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenCreateStoryScreen = openAddStoryFlow,
                             onOpenStoryById = { megaViewModel.openStoryById(it) },
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
-                            }
+                            },
+                            onPhotoClick = { postId, page ->
+                                navController.currentBackStackEntry?.savedStateHandle?.set("last_viewed_post_id", postId)
+                                megaViewModel.setLastViewedPostId(postId)
+                                navController.navigate("photo_viewer/$postId/$page") {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onVideoClick = { postId ->
+                                navController.currentBackStackEntry?.savedStateHandle?.set("last_viewed_post_id", postId)
+                                megaViewModel.setLastViewedPostId(postId)
+                                navController.navigate("post_detail/$postId") {
+                                    launchSingleTop = true
+                                }
+                            },
+                            feedListState = megaViewModel.feedListState,
+                            lastViewedPostId = lastViewedPostId,
+                            restoreViewedPostId = navController.currentBackStackEntry?.savedStateHandle?.get<String>("restore_post_id") ?: pendingRestorePostId,
+                            onRememberViewedPost = { postId ->
+                                navController.currentBackStackEntry?.savedStateHandle?.set("last_viewed_post_id", postId)
+                                megaViewModel.setLastViewedPostId(postId)
+                            },
+                            onClearViewedPost = {
+                                navController.currentBackStackEntry?.savedStateHandle?.remove<String>("last_viewed_post_id")
+                                megaViewModel.clearLastViewedPostId()
+                            },
+                            onClearRestoreViewedPost = {
+                                navController.currentBackStackEntry?.savedStateHandle?.remove<String>("restore_post_id")
+                                megaViewModel.clearPendingRestorePostId()
+                            },
+                            deletedAccountIds = deletedAccountIds,
+                            hasMorePosts = hasMoreFeedPosts,
+                            isLoadingMorePosts = isLoadingMoreFeedPosts,
+                            onLoadMorePosts = { megaViewModel.loadMoreFeedPosts() }
                         )
                     }
 
                     // Chats View
                     val renderChatsHome: @Composable () -> Unit = {
+                        val totalWarningsCount by megaViewModel.totalWarningsCount.collectAsStateWithLifecycle()
+                        val unreadWarningsCount by megaViewModel.unreadWarningsCount.collectAsStateWithLifecycle()
+                        LaunchedEffect(userProfile.id) {
+                            megaViewModel.refreshUserWarningCounts()
+                        }
                         ChatsScreen(
                             chats = mainChats,
                             messageRequests = messageRequests,
@@ -1012,38 +2559,42 @@ fun MegaChatGoApp(
                             isDarkMode = userProfile.isDarkMode,
                             lockedChatPins = userProfile.lockedChatPins,
                             isRefreshing = MegaBottomTab.CHATS in refreshingTabs,
-                            onRefresh = { megaViewModel.triggerTabRefresh(MegaBottomTab.CHATS) },
+                            isInitialSyncing = isInitialChatsSyncing,
+                            isLoadingMoreChats = isLoadingMoreChats,
+                            hasMoreChats = hasMoreChats,
+                            onLoadMoreChats = { megaViewModel.loadNextChatsPage() },
+                            chatsLoadError = chatsLoadError,
+                            activelyBannedUserIds = activelyBannedUserIds,
+                            bannedUntilByUserId = bannedUntilByUserId,
+                            onRefresh = {
+                                megaViewModel.triggerTabRefresh(MegaBottomTab.CHATS)
+                                megaViewModel.refreshUserWarningCounts()
+                                megaViewModel.refreshMyBlockedUsers()
+                            },
                             onSearchQueryChange = { megaViewModel.setChatSearchQuery(it) },
                             onChatClick = navigateToChatRoom,
                             onStoryClick = { megaViewModel.openStory(it) },
-                            onAddStory = { cap, loc, img, aud, mentions -> 
-                                megaViewModel.addNewStory(cap, loc, img, aud, mentions) 
+                            onAddStory = { cap, loc, img, aud, mentions ->
+                                megaViewModel.addNewStory(cap, loc, img, aud, mentions)
                             },
                             onAddStoryFull = { cap, loc, img, aud, mentions, filter, drawing, stickers, mentionsData ->
                                 megaViewModel.updateStoryPrivacy(option = aud)
                                 megaViewModel.addNewStory(cap, loc, img, aud, mentions, filter, drawing, stickers, mentionsData)
                             },
+                            onOpenCreateStoryScreen = openAddStoryFlow,
                             onCreateChatOrGroup = { n, h, isGroup, photoUri, groupAbout ->
                                 megaViewModel.createNewChatOrGroup(n, h, isGroup, photoUri, groupAbout)
                             },
-                            onAddPeep = { n, h, c, b -> megaViewModel.addNewPeepCustom(n, h, c, b) },
                             onAcceptRequest = { megaViewModel.acceptMessageRequest(it) },
                             onDeclineRequest = { megaViewModel.declineOrDeleteChat(it) },
                             onToggleDataSaver = { megaViewModel.toggleDataSaver() },
-                            onToggleDarkMode = { megaViewModel.toggleDarkMode() },
                             onMarkAllRead = { megaViewModel.markAllRead() },
-                            onOpenAuthScreen = navigateToAuth,
                             onSetChatLockPin = { chatId, pin, q, a -> megaViewModel.setChatLockPin(chatId, pin, q, a) },
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
                             },
                             onDeleteChat = { chatId ->
                                 megaViewModel.declineOrDeleteChat(chatId)
-                            },
-                            onViewPeep = { peepId ->
-                                navController.navigate(MegaNavRoutes.peepProfileRoute(peepId)) {
-                                    launchSingleTop = true
-                                }
                             },
                             onBlockPeep = { peepId ->
                                 megaViewModel.blockChatUser(peepId)
@@ -1060,8 +2611,38 @@ fun MegaChatGoApp(
                             },
                             userProfile = userProfile,
                             peeps = peeps,
+                            followerIds = followerIds,
+                            followsPairs = followsPairs,
                             chatDrafts = chatDrafts,
-                            onOpenNotificationsScreen = { showGlobalNotificationsScreen = true }
+                            latestMessagesByChat = latestMessagesByChat,
+                            latestMyMessagesByChat = latestMyMessagesByChat,
+                            messageReactionsMap = messageReactionsMap,
+                            userReactedMessageIds = userReactedMessageIds,
+                            activeCall = activeCall,
+                            callHistoryRecords = callHistoryRecords,
+                            onStartCallFromHistory = { peerId, peerName, peerHandle, peerAvatar, isVideo ->
+                                megaViewModel.startCallByPeerInfo(
+                                    peerId = peerId,
+                                    peerName = peerName,
+                                    peerHandle = peerHandle,
+                                    peerAvatar = peerAvatar,
+                                    isVideo = isVideo
+                                )
+                            },
+                            customFolders = customChatFolders,
+                            chatFolderAssignments = chatFolderAssignments,
+                            onAddCustomFolder = { folderName -> megaViewModel.addCustomChatFolder(folderName) },
+                            onAssignChatToFolder = { chatId, folder -> megaViewModel.assignChatToFolder(chatId, folder) },
+                            onAssignChatsToFolder = { chatIds, folder -> megaViewModel.assignChatsToFolder(chatIds, folder) },
+                            onRemoveChatFromFolders = { chatId -> megaViewModel.removeChatFromFolders(chatId) },
+                            totalWarningsCount = totalWarningsCount,
+                            unreadWarningsCount = unreadWarningsCount,
+                            onOpenWarnings = {
+                                navController.navigate(MegaNavRoutes.ROUTE_USER_WARNINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onDisposeCleanup = { megaViewModel.cancelChatRealtime() }
                         )
                     }
 
@@ -1073,19 +2654,47 @@ fun MegaChatGoApp(
                         renderChatsHome()
                     }
 
+                    composable("messages") {
+                        renderChatsHome()
+                    }
+
                     // Updates View
                     composable(MegaNavRoutes.ROUTE_UPDATES) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.evaluateMaintenanceOnEntry(allowBypassForOwnerLogin = false)
+                            megaViewModel.fetchNotifications()
+                            megaViewModel.subscribeNotifications()
+                        }
                         renderUpdatesHome()
                     }
 
                     // Search View (Supabase Registered Accounts + MegaChat Go Posts 3-column grid + Post Detail with Comments)
                     composable(MegaNavRoutes.ROUTE_SEARCH) {
+                        val initialSearchQuery by megaViewModel.searchQuery.collectAsStateWithLifecycle()
                         MegaSearchScreen(
+                            initialSearchQuery = initialSearchQuery,
                             peeps = peeps,
+                            searchResults = searchResults,
+                            onSearchQueryChange = { q ->
+                                megaViewModel.setSearchQuery(q)
+                                megaViewModel.searchUsers(q)
+                            },
                             savedAccounts = savedAccounts,
                             posts = updatePosts,
                             userProfile = userProfile,
                             postComments = postComments,
+                            activeLiveStreams = activeLiveStreams,
+                            deletedAccountIds = deletedAccountIds,
+                            followsPairs = followsPairs,
+                            channels = channels,
+                            onWaveClick = { wave ->
+                                megaViewModel.openWaveRoom(wave.id)
+                                megaViewModel.selectTab(MegaBottomTab.WAVES)
+                                navController.navigate(MegaNavRoutes.ROUTE_CHANNELS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onWatchLive = { megaViewModel.joinLiveStream(it) },
                             onSyncSupabase = { megaViewModel.syncSupabaseSearchData() },
                             onAccountClick = { peep ->
                                 val isSelf = peep.handle.equals(userProfile.handle, ignoreCase = true)
@@ -1110,6 +2719,7 @@ fun MegaChatGoApp(
                                 )
                                 megaViewModel.showToast("Shared post to Gaborone Devs Hub 🇧🇼")
                             },
+                            onDeletePost = { postId -> megaViewModel.deleteUpdatePost(postId) },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
@@ -1137,23 +2747,196 @@ fun MegaChatGoApp(
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
                             },
-                            onOpenNotificationsScreen = { showGlobalNotificationsScreen = true }
+                            onOpenNotificationsScreen = {
+                                megaViewModel.markAllActivityNotificationsRead()
+                                showGlobalNotificationsScreen = true
+                            }
                         )
+                    }
+
+                    // Photo Viewer View
+                    composable("photo_viewer/{postId}/{mediaIndex}") { backStackEntry ->
+                        val rawPostId = backStackEntry.arguments?.getString("postId") ?: ""
+                        val postId = UpdatePostEntity.normalizeOriginalPostId(rawPostId)
+                        val mediaIndex = backStackEntry.arguments?.getString("mediaIndex")?.toIntOrNull() ?: 0
+                        PhotoViewerScreen(
+                            postId = postId,
+                            mediaIndex = mediaIndex,
+                            navController = navController,
+                            megaViewModel = megaViewModel
+                        )
+                    }
+
+                    // Post Detail View
+                    composable("post_detail/{postId}") { backStackEntry ->
+                        val rawPostId = backStackEntry.arguments?.getString("postId") ?: ""
+                        val postId = UpdatePostEntity.normalizeOriginalPostId(rawPostId)
+                        PostDetailScreen(
+                            postId = postId,
+                            navController = navController,
+                            megaViewModel = megaViewModel
+                        )
+                    }
+
+                    // Post Detail View
+                    composable("post/{postId}") { backStackEntry ->
+                        val postId = backStackEntry.arguments?.getString("postId") ?: ""
+                        val post by megaViewModel.selectedPost.collectAsStateWithLifecycle()
+                        val selectedProfile by megaViewModel.selectedProfile.collectAsStateWithLifecycle()
+                        val postComments by megaViewModel.postComments.collectAsStateWithLifecycle()
+                        val likedPostIds by megaViewModel.likedPostIds.collectAsStateWithLifecycle()
+                        val postLikesCounts by megaViewModel.postLikesCounts.collectAsStateWithLifecycle()
+
+                        val matchedFromList = updatePosts.firstOrNull { it.id == postId || it.shareLinkId == postId }
+
+                        val entity: UpdatePostEntity? = if (matchedFromList != null) {
+                            matchedFromList.copy(
+                                isLiked = matchedFromList.isLiked || (matchedFromList.id in likedPostIds),
+                                likesCount = postLikesCounts[matchedFromList.id] ?: matchedFromList.likesCount
+                            )
+                        } else if (post != null) {
+                            val ownerId = post!!.user_id ?: post!!.author_id ?: ""
+                            val selProf = selectedProfile
+                            val matchingPeep = peeps.firstOrNull {
+                                it.id == ownerId ||
+                                (selProf != null && selProf.username != null && it.handle.removePrefix("@").equals(selProf.username!!.removePrefix("@"), ignoreCase = true))
+                            }
+                            val realAuthorName: String = when {
+                                selProf != null && !selProf.full_name.isNullOrBlank() -> selProf.full_name!!
+                                selProf != null && !selProf.username.isNullOrBlank() -> selProf.username!!
+                                matchingPeep != null && matchingPeep.name.isNotBlank() -> matchingPeep.name
+                                ownerId == userProfile.id -> userProfile.fullName.ifBlank { userProfile.name }
+                                else -> "User"
+                            }
+                            val realAuthorHandle: String = when {
+                                selProf != null && !selProf.username.isNullOrBlank() -> {
+                                    val h = selProf.username!!
+                                    if (h.startsWith("@")) h else "@$h"
+                                }
+                                matchingPeep != null && matchingPeep.handle.isNotBlank() -> matchingPeep.handle
+                                ownerId == userProfile.id -> userProfile.handle
+                                else -> "@user"
+                            }
+                            val realAvatarUrl = selProf?.avatar_url
+                                ?: matchingPeep?.avatarResName
+                                ?: (if (ownerId == userProfile.id) userProfile.avatarResName else "")
+                            val isVerified = selProf?.is_verified ?: matchingPeep?.isVerified ?: false
+
+                            val postMediaUrls = post!!.allMedia()
+                            UpdatePostEntity(
+                                id = post!!.id,
+                                authorName = realAuthorName,
+                                authorHandle = realAuthorHandle,
+                                authorAvatarResName = realAvatarUrl,
+                                location = "",
+                                timeAgo = "Just now",
+                                contentText = post!!.content ?: "",
+                                imageResName = postMediaUrls.joinToString(",") { it.url },
+                                mediaUrl = postMediaUrls.firstOrNull()?.url,
+                                mediaType = post!!.media_type ?: "NONE",
+                                duration = post!!.duration ?: 0,
+                                likesCount = postLikesCounts[post!!.id] ?: post!!.likes_count,
+                                commentsCount = post!!.comments_count,
+                                isLiked = post!!.id in likedPostIds,
+                                isVerified = isVerified,
+                                shareLinkId = post!!.share_link_id
+                            )
+                        } else null
+
+                        val postAuthorIdForDeleteCheck = (matchedFromList?.adminId
+                            ?: post?.user_id
+                            ?: post?.author_id
+                            ?: "")
+                            .removePrefix("peep_")
+                            .trim()
+                        LaunchedEffect(deletedAccountIds, postAuthorIdForDeleteCheck) {
+                            if (postAuthorIdForDeleteCheck.isNotBlank() &&
+                                (postAuthorIdForDeleteCheck in deletedAccountIds || "peep_$postAuthorIdForDeleteCheck" in deletedAccountIds)
+                            ) {
+                                android.widget.Toast.makeText(context, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
+                                }
+                            }
+                        }
+
+                        if (entity != null) {
+                            val currentComments = postComments[entity.id] ?: emptyList()
+                            LaunchedEffect(entity.id) {
+                                megaViewModel.fetchLikesForPost(entity.id)
+                                megaViewModel.fetchCommentsForPost(entity.id)
+                            }
+                            val shouldAutoFocusComment = !pendingCommentFocusPostId.isNullOrBlank() &&
+                                (pendingCommentFocusPostId == entity.id || pendingCommentFocusPostId == entity.effectiveOriginalId() || pendingCommentFocusPostId == postId)
+                            MegaPostDetailScreen(
+                                post = entity,
+                                peeps = peeps,
+                                userProfile = userProfile,
+                                comments = currentComments,
+                                megaViewModel = megaViewModel,
+                                autoFocusCommentInput = shouldAutoFocusComment,
+                                onAutoFocusConsumed = { megaViewModel.consumeCommentFocusForPost(entity.id) },
+                                onToggleLike = { megaViewModel.toggleLikePost(entity) },
+                                onAddComment = { megaViewModel.addCommentToPost(entity, it) },
+                                onEditComment = { commentId, newText -> megaViewModel.editCommentOnPost(entity.id, commentId, newText) },
+                                onDeleteComment = { commentId -> megaViewModel.deleteCommentOnPost(entity, commentId) },
+                                onToggleLikeComment = { commentId -> megaViewModel.toggleLikeCommentOnPost(entity.id, commentId) },
+                                onSharePost = {
+                                    coroutineScope.launch {
+                                        val shareUrl = megaViewModel.ensurePostShareUrl(entity)
+                                        megaViewModel.sendMessage(
+                                            chatId = "chat_gaborone_devs",
+                                            text = "Check out this post: $shareUrl"
+                                        )
+                                        megaViewModel.showToast("Shared post to Gaborone Devs Hub 🇧🇼")
+                                    }
+                                },
+                                onOpenAuthorProfile = { peep ->
+                                    val isSelf = peep.id == "self_user" || peep.handle.removePrefix("@").equals(userProfile.handle.removePrefix("@"), ignoreCase = true)
+                                    if (isSelf) {
+                                        megaViewModel.selectTab(MegaBottomTab.PROFILE)
+                                        navController.navigate(MegaNavRoutes.ROUTE_PROFILE) { launchSingleTop = true }
+                                    } else {
+                                        navController.navigate(MegaNavRoutes.peepProfileRoute(peep.id)) { launchSingleTop = true }
+                                    }
+                                },
+                                onDeletePost = {
+                                    megaViewModel.deleteUpdatePost(entity.id)
+                                    if (!navController.popBackStack()) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
+                                    }
+                                },
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
+                                    }
+                                }
+                            )
+                        }
                     }
 
                     // Peeps View
                     composable(MegaNavRoutes.ROUTE_PEEPS) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshFollowsAndPeepsCounts()
+                        }
                         PeepsScreen(
                             peeps = peeps,
                             stories = stories,
                             userProfile = userProfile,
                             searchQuery = peepSearchQuery,
                             isRefreshing = MegaBottomTab.PEEPS in refreshingTabs,
-                            onRefresh = { megaViewModel.triggerTabRefresh(MegaBottomTab.PEEPS) },
+                            onRefresh = {
+                                megaViewModel.refreshFollowsAndPeepsCounts()
+                                megaViewModel.triggerTabRefresh(MegaBottomTab.PEEPS)
+                            },
                             onSearchQueryChange = { megaViewModel.setPeepSearchQuery(it) },
                             onToggleAddPeep = { megaViewModel.toggleAddPeep(it) },
                             onAddCustomPeep = { n, h, c, b -> megaViewModel.addNewPeepCustom(n, h, c, b) },
-                            onMessagePeep = navigateToChatRoom,
+                            onMessagePeep = { peepToMessage ->
+                                val chatId = megaViewModel.resolveExistingChatIdForPeep(peepToMessage)
+                                navigateToChatRoom(chatId)
+                            },
                             onPeepClick = { peep ->
                                 val isSelf = peep.handle.removePrefix("@").equals(userProfile.handle.removePrefix("@"), ignoreCase = true) ||
                                              peep.name.equals(userProfile.fullName.ifBlank { userProfile.name }, ignoreCase = true)
@@ -1161,6 +2944,7 @@ fun MegaChatGoApp(
                                     navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
                                         launchSingleTop = true
                                     }
+
                                 } else {
                                     navController.navigate(MegaNavRoutes.peepProfileRoute(peep.id)) {
                                         launchSingleTop = true
@@ -1169,7 +2953,11 @@ fun MegaChatGoApp(
                             },
                             onStoryClick = { megaViewModel.openStory(it) },
                             onAddStory = { cap, loc -> megaViewModel.addNewStory(cap, loc) },
-                            onOpenNotificationsScreen = { showGlobalNotificationsScreen = true }
+                            onOpenNotificationsScreen = {
+                                megaViewModel.markAllActivityNotificationsRead()
+                                showGlobalNotificationsScreen = true
+                            },
+                            followsPairs = followsPairs
                         )
                     }
 
@@ -1180,10 +2968,41 @@ fun MegaChatGoApp(
                     ) { backStackEntry ->
                         val requestedPeepId = backStackEntry.arguments?.getString("peepId")
                         val currentContext = LocalContext.current
-                        val targetPeep = peeps.find {
+                        val cleanRequestedPeepId = requestedPeepId?.removePrefix("peep_")?.trim().orEmpty()
+                        LaunchedEffect(deletedAccountIds, cleanRequestedPeepId) {
+                            if (cleanRequestedPeepId.isNotBlank() &&
+                                (cleanRequestedPeepId in deletedAccountIds || "peep_$cleanRequestedPeepId" in deletedAccountIds)
+                            ) {
+                                android.widget.Toast.makeText(currentContext, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PEEPS)
+                                }
+                            }
+                        }
+                        val cleanReqLookup = requestedPeepId?.removePrefix("peep_")?.trim().orEmpty()
+                        var remoteResolvedPeep by remember(requestedPeepId) { mutableStateOf<PeepEntity?>(null) }
+                        val localMatchedPeep = peeps.find {
                             it.id == requestedPeepId ||
-                                it.handle.removePrefix("@").equals(requestedPeepId?.removePrefix("peep_"), ignoreCase = true)
-                        } ?: peeps.firstOrNull()
+                                (cleanReqLookup.isNotBlank() && it.id.removePrefix("peep_").equals(cleanReqLookup, ignoreCase = true)) ||
+                                (cleanReqLookup.isNotBlank() && it.handle.removePrefix("@").equals(cleanReqLookup, ignoreCase = true))
+                        } ?: searchResults.find {
+                            it.id == requestedPeepId ||
+                                (cleanReqLookup.isNotBlank() && it.id.removePrefix("peep_").equals(cleanReqLookup, ignoreCase = true)) ||
+                                (cleanReqLookup.isNotBlank() && it.handle.removePrefix("@").equals(cleanReqLookup, ignoreCase = true))
+                        }
+                        val targetPeep = localMatchedPeep ?: remoteResolvedPeep ?: PeepEntity(
+                            id = cleanReqLookup.ifBlank { requestedPeepId.orEmpty() },
+                            name = "User",
+                            handle = if (cleanReqLookup.isNotBlank() && !cleanReqLookup.contains("-")) "@$cleanReqLookup" else "@user",
+                            city = "",
+                            roleBio = "",
+                            avatarResName = "MC",
+                            isOnline = false,
+                            hasStory = false,
+                            mutualCount = 0,
+                            isAdded = false,
+                            linkedChatId = ""
+                        )
 
                         var followersCount by remember(requestedPeepId) {
                             val cached = requestedPeepId?.let { com.example.data.FollowCache.get(currentContext, it) }
@@ -1195,6 +3014,38 @@ fun MegaChatGoApp(
                         }
                         
                         LaunchedEffect(requestedPeepId) {
+                            if (localMatchedPeep == null && cleanReqLookup.isNotBlank()) {
+                                val row = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    if (com.example.network.SupabaseClient.isValidUuid(cleanReqLookup)) {
+                                        com.example.network.SupabaseClient.fetchProfileById(cleanReqLookup)
+                                    } else {
+                                        com.example.network.SupabaseClient.fetchProfileByUsername(cleanReqLookup)
+                                    }
+                                }
+                                if (row != null && row.id.isNotBlank() && row.is_deleted != true) {
+                                    val resolvedUsername = row.username?.trim()?.removePrefix("@").orEmpty()
+                                    val resolvedName = (row.full_name ?: row.display_name).orEmpty().ifBlank { resolvedUsername.ifBlank { "User" } }
+                                    remoteResolvedPeep = PeepEntity(
+                                        id = row.id,
+                                        name = resolvedName,
+                                        handle = if (resolvedUsername.isNotBlank()) "@$resolvedUsername" else "@user",
+                                        city = row.location.orEmpty(),
+                                        roleBio = row.bio.orEmpty(),
+                                        avatarResName = row.avatar_url.orEmpty(),
+                                        isOnline = row.is_online,
+                                        hasStory = false,
+                                        mutualCount = 0,
+                                        isAdded = false,
+                                        linkedChatId = "",
+                                        isVerified = com.example.ui.theme.MegaPremiumHelper.isPremium(row) || row.is_verified == true || row.verified == true,
+                                        isOwner = row.is_owner == true,
+                                        public_key = row.public_key.orEmpty(),
+                                        lastSeenText = row.last_seen_text.orEmpty(),
+                                        coverUrl = row.cover_url.orEmpty(),
+                                        verifiedUntil = row.verified_until.orEmpty()
+                                    )
+                                }
+                            }
                             requestedPeepId?.let { id ->
                                 com.example.data.FollowCache.get(currentContext, id)?.let { cached ->
                                     followersCount = cached.followers
@@ -1208,10 +3059,14 @@ fun MegaChatGoApp(
                         ProfileScreen(
                             profile = userProfile,
                             posts = updatePosts,
+                            reposts = repostsList,
                             allPeeps = peeps,
                             postComments = postComments,
-                            isRefreshing = false,
-                            onRefresh = {},
+                            isRefreshing = MegaBottomTab.PROFILE in refreshingTabs,
+                            onRefresh = {
+                                megaViewModel.refreshUserProfile()
+                                megaViewModel.refreshSocialData()
+                            },
                             onUpdateProfile = { _, _, _, _ -> },
                             viewedPeep = targetPeep,
                             onBackFromPeepProfile = {
@@ -1228,7 +3083,8 @@ fun MegaChatGoApp(
                                 }
                             },
                             onMessagePeep = { peepToMessage ->
-                                navigateToChatRoom(peepToMessage.linkedChatId)
+                                val chatId = megaViewModel.resolveExistingChatIdForPeep(peepToMessage)
+                                navigateToChatRoom(chatId)
                             },
                             onSelectPeep = { selectedPeep ->
                                 navController.navigate(MegaNavRoutes.peepProfileRoute(selectedPeep.id)) {
@@ -1239,13 +3095,173 @@ fun MegaChatGoApp(
                             onAddCommentToPost = { post, commentText ->
                                 megaViewModel.addCommentToPost(post, commentText)
                             },
+                            onEditCommentOnPost = { postId, commentId, newText ->
+                                megaViewModel.editCommentOnPost(postId, commentId, newText)
+                            },
+                            onDeleteCommentOnPost = { post, commentId ->
+                                megaViewModel.deleteCommentOnPost(post, commentId)
+                            },
                             onDeletePost = { postId -> megaViewModel.deleteUpdatePost(postId) },
+                            onOpenPostDetail = { postId ->
+                                navController.navigate("post_detail/$postId") {
+                                    launchSingleTop = true
+                                }
+                            },
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
                             },
                             followersCount = followersCount,
                             followingCount = followingCount,
-                            followerIds = followerIds
+                            followerIds = followerIds,
+                            followsPairs = followsPairs,
+                            stories = stories,
+                            onStoryClick = { megaViewModel.openStory(it) },
+                            activeLiveStreams = activeLiveStreams,
+                            currentLiveStream = currentLiveStream,
+                            liveCoverRoom = feedPreviewRoom,
+                            liveCoverLiveId = feedPreviewLiveId,
+                            liveCoverVideoTrack = feedPreviewVideoTrack,
+                            onRequestLiveCoverPreview = { stream -> megaViewModel.requestLiveCoverPreview(stream) },
+                            onJoinLiveStream = { stream -> megaViewModel.joinLiveStream(stream) },
+                            onUploadCoverPhoto = { uri -> megaViewModel.uploadAndSaveCoverPhoto(context, uri) },
+                            onRemoveCoverPhoto = { megaViewModel.removeCoverPhoto() },
+                            onAddToStoryFromPost = { post -> megaViewModel.sharePostToStory(post) },
+                            activelyBannedUserIds = activelyBannedUserIds,
+                            bannedUntilByUserId = bannedUntilByUserId
+                        )
+                    }
+
+                    // DeepLink Profile View: profile/{username}
+                    composable(
+                        route = "profile/{username}",
+                        arguments = listOf(navArgument("username") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        val targetUsername = backStackEntry.arguments?.getString("username")
+                            ?.trimStart('@')
+                            ?.lowercase()
+                            ?.trim()
+                            .orEmpty()
+                        val currentContext = LocalContext.current
+                        var verifiedPeep by remember(targetUsername) { mutableStateOf<PeepEntity?>(null) }
+                        var isResolvingProfile by remember(targetUsername) { mutableStateOf(true) }
+
+                        LaunchedEffect(targetUsername) {
+                            isResolvingProfile = true
+                            val resolved = megaViewModel.resolveVerifiedPeepByHandle(targetUsername)
+                            verifiedPeep = resolved
+                            isResolvingProfile = false
+                            if (resolved == null) {
+                                megaViewModel.showToast("No profile found related to that qr code")
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PEEPS) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        }
+
+                        val targetPeep = verifiedPeep
+                        if (isResolvingProfile && targetPeep == null) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.CircularProgressIndicator(color = com.example.ui.theme.DeepPurplePrimary)
+                            }
+                            return@composable
+                        }
+                        if (targetPeep == null) {
+                            return@composable
+                        }
+
+                        var followersCount by remember(targetUsername, targetPeep.id) {
+                            val cached = com.example.data.FollowCache.get(currentContext, targetPeep.id)
+                            mutableStateOf<Long?>(cached?.followers)
+                        }
+                        var followingCount by remember(targetUsername, targetPeep.id) {
+                            val cached = com.example.data.FollowCache.get(currentContext, targetPeep.id)
+                            mutableStateOf<Long?>(cached?.following)
+                        }
+
+                        val cleanTargetPeepId = targetPeep.id.removePrefix("peep_").trim()
+                        LaunchedEffect(deletedAccountIds, cleanTargetPeepId) {
+                            if (cleanTargetPeepId.isNotBlank() &&
+                                (cleanTargetPeepId in deletedAccountIds || "peep_$cleanTargetPeepId" in deletedAccountIds)
+                            ) {
+                                android.widget.Toast.makeText(currentContext, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PEEPS)
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(targetPeep.id) {
+                            followersCount = megaViewModel.getFollowersCount(targetPeep.id)
+                            followingCount = megaViewModel.getFollowingCount(targetPeep.id)
+                        }
+
+                        ProfileScreen(
+                            profile = userProfile,
+                            posts = updatePosts,
+                            reposts = repostsList,
+                            allPeeps = peeps,
+                            postComments = postComments,
+                            isRefreshing = false,
+                            onRefresh = {},
+                            onUpdateProfile = { _, _, _, _ -> },
+                            viewedPeep = targetPeep,
+                            activelyBannedUserIds = activelyBannedUserIds,
+                            bannedUntilByUserId = bannedUntilByUserId,
+                            onBackFromPeepProfile = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PEEPS)
+                                }
+                            },
+                            onToggleFollowPeep = { peepToToggle ->
+                                megaViewModel.toggleAddPeep(peepToToggle)
+                                coroutineScope.launch {
+                                    followersCount = megaViewModel.getFollowersCount(peepToToggle.id)
+                                    followingCount = megaViewModel.getFollowingCount(peepToToggle.id)
+                                }
+                            },
+                            onMessagePeep = { peepToMessage ->
+                                val chatId = megaViewModel.resolveExistingChatIdForPeep(peepToMessage)
+                                navigateToChatRoom(chatId)
+                            },
+                            onSelectPeep = { selectedPeep ->
+                                navController.navigate("profile/${selectedPeep.handle.removePrefix("@")}") {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onToggleLikePost = { megaViewModel.toggleLikePost(it) },
+                            onAddCommentToPost = { post, commentText ->
+                                megaViewModel.addCommentToPost(post, commentText)
+                            },
+                            onDeletePost = { postId -> megaViewModel.deleteUpdatePost(postId) },
+                            onOpenPostDetail = { postId ->
+                                navController.navigate("post_detail/$postId") {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onSubScreenFullScreenChanged = { isSubFullScreen ->
+                                isSubScreenFullScreen = isSubFullScreen
+                            },
+                            followersCount = followersCount,
+                            followingCount = followingCount,
+                            followerIds = followerIds,
+                            followsPairs = followsPairs,
+                            stories = stories,
+                            onStoryClick = { megaViewModel.openStory(it) },
+                            activeLiveStreams = activeLiveStreams,
+                            currentLiveStream = currentLiveStream,
+                            liveCoverRoom = feedPreviewRoom,
+                            liveCoverLiveId = feedPreviewLiveId,
+                            liveCoverVideoTrack = feedPreviewVideoTrack,
+                            onRequestLiveCoverPreview = { stream -> megaViewModel.requestLiveCoverPreview(stream) },
+                            onJoinLiveStream = { stream -> megaViewModel.joinLiveStream(stream) },
+                            onUploadCoverPhoto = { uri -> megaViewModel.uploadAndSaveCoverPhoto(context, uri) },
+                            onRemoveCoverPhoto = { megaViewModel.removeCoverPhoto() },
+                            onAddToStoryFromPost = { post -> megaViewModel.sharePostToStory(post) }
                         )
                     }
 
@@ -1276,11 +3292,15 @@ fun MegaChatGoApp(
                         ProfileScreen(
                             profile = userProfile,
                             posts = updatePosts,
+                            reposts = repostsList,
                             allPeeps = peeps,
                             postComments = postComments,
+                            stories = stories,
+                            onStoryClick = { megaViewModel.openStory(it) },
                             isRefreshing = MegaBottomTab.PROFILE in refreshingTabs,
                             onRefresh = { megaViewModel.triggerTabRefresh(MegaBottomTab.PROFILE) },
                             onUpdateProfile = { n, h, c, b -> megaViewModel.updateProfile(n, h, c, b) },
+                            onRefreshOrEnsureProfileQr = { megaViewModel.refreshOrEnsureProfileQr() },
                             onOpenEditProfileScreen = {
                                 navController.navigate(MegaNavRoutes.ROUTE_EDIT_PROFILE) {
                                     launchSingleTop = true
@@ -1298,7 +3318,8 @@ fun MegaChatGoApp(
                                 megaViewModel.toggleAddPeep(peepToToggle)
                             },
                             onMessagePeep = { peepToMessage ->
-                                navigateToChatRoom(peepToMessage.linkedChatId)
+                                val chatId = megaViewModel.resolveExistingChatIdForPeep(peepToMessage)
+                                navigateToChatRoom(chatId)
                             },
                             onSelectPeep = { selectedPeep ->
                                 navController.navigate(MegaNavRoutes.peepProfileRoute(selectedPeep.id)) {
@@ -1311,13 +3332,29 @@ fun MegaChatGoApp(
                             },
                             onDeletePost = { postId -> megaViewModel.deleteUpdatePost(postId) },
                             onCreatePostFull = { content, location, includePhoto, imageResOrUri, _ ->
-                                megaViewModel.createUpdatePost(
-                                    content = content,
-                                    location = location,
-                                    includePhoto = includePhoto,
-                                    customImageResOrUri = imageResOrUri
-                                )
+                                if (imageResOrUri.isNotBlank() && (imageResOrUri.contains("content://") || imageResOrUri.contains("file://"))) {
+                                    val uris = imageResOrUri.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { s: String -> Uri.parse(s) }
+                                    megaViewModel.createPostMulti(context, content, uris)
+                                } else {
+                                    megaViewModel.createUpdatePost(
+                                        content = content,
+                                        location = location,
+                                        includePhoto = includePhoto,
+                                        customImageResOrUri = imageResOrUri
+                                    )
+                                }
                             },
+                            onPublishCreatePost = { caption, mediaItems, onProgress ->
+                                megaViewModel.publishCreatePost(context, caption, mediaItems, onProgress)
+                            },
+                            onStartPublishCreatePost = { caption, mediaItems ->
+                                megaViewModel.startPublishCreatePost(context, caption, mediaItems)
+                                navigateToUpdatesWithoutRefresh()
+                            },
+                            onNavigateToUpdates = {
+                                navigateToUpdatesWithoutRefresh()
+                            },
+                            onOpenCreateStoryScreen = openAddStoryFlow,
                             onAddStoryWithImage = { caption, location, imageResOrUri, audience, mentions ->
                                 megaViewModel.addNewStory(
                                     caption = caption,
@@ -1347,12 +3384,33 @@ fun MegaChatGoApp(
                             onPurchaseOrEquipTheme = { theme -> megaViewModel.purchaseOrEquipProfileTheme(theme) },
                             onBoostStory24h = { megaViewModel.boostStoryVisibility24h() },
                             onPurchaseVerifiedBadge = { megaViewModel.purchaseVerifiedBadge() },
+                            onOpenPostDetail = { postId ->
+                                navController.navigate("post_detail/$postId") {
+                                    launchSingleTop = true
+                                }
+                            },
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
                             },
                             followersCount = followersCount,
                             followingCount = followingCount,
-                            followerIds = followerIds
+                            followerIds = followerIds,
+                            followsPairs = followsPairs,
+                            activeLiveStreams = activeLiveStreams,
+                            currentLiveStream = currentLiveStream,
+                            liveCoverRoom = feedPreviewRoom,
+                            liveCoverLiveId = feedPreviewLiveId,
+                            liveCoverVideoTrack = feedPreviewVideoTrack,
+                            onRequestLiveCoverPreview = { stream -> megaViewModel.requestLiveCoverPreview(stream) },
+                            onJoinLiveStream = { stream -> megaViewModel.joinLiveStream(stream) },
+                            onUploadCoverPhoto = { uri -> megaViewModel.uploadAndSaveCoverPhoto(context, uri) },
+                            onRemoveCoverPhoto = { megaViewModel.removeCoverPhoto() },
+                            onAddToStoryFromPost = { post -> megaViewModel.sharePostToStory(post) },
+                            onOpenGetVerifiedScreen = {
+                                navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                    launchSingleTop = true
+                                }
+                            }
                         )
                     }
 
@@ -1410,6 +3468,11 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenAppearanceScreen = {
+                                navController.navigate(MegaNavRoutes.ROUTE_APPEARANCE) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onOpenNotificationsScreen = {
                                 navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
                                     launchSingleTop = true
@@ -1438,6 +3501,35 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenVerificationInsightScreen = {
+                                navController.navigate(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenGetVerifiedScreen = {
+                                navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenProfile = { profileTarget ->
+                                val clean = profileTarget.removePrefix("@").trim()
+                                navController.navigate("profile/$clean") {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenOwnerInsightsScreen = {
+                                if (userProfile.isOwner) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_OWNER_INSIGHTS) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            isOwnerToolsVisible = isOwnerToolsAllowed,
+                            onUserUnbanned = { unbannedUserId ->
+                                maintScope.launch {
+                                    megaViewModel.restoreUnbannedUserToPeeps(unbannedUserId)
+                                }
+                            },
                             onOpenAuthScreen = navigateToAuth,
                             onLogout = {
                                 megaViewModel.logoutCurrentAccount()
@@ -1453,11 +3545,147 @@ fun MegaChatGoApp(
                         )
                     }
 
-                    // Account Settings View (Login and security: Passkeys, Email address, Two-step verification)
-                    composable(MegaNavRoutes.ROUTE_ACCOUNT_SETTINGS) {
-                        AccountSettingsScreen(
+                    composable(MegaNavRoutes.ROUTE_OWNER_INSIGHTS) {
+                        if (userProfile.isOwner) {
+                            com.example.ui.screens.OwnerInsightsScreen(
+                                ownerProfile = userProfile,
+                                onOpenProfile = { profileTarget ->
+                                    val clean = profileTarget.removePrefix("@").trim()
+                                    if (clean == userProfile.id) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                                            launchSingleTop = true
+                                        }
+                                    } else {
+                                        navController.navigate("profile/$clean") {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
+                                    }
+                                }
+                            )
+                        } else {
+                            LaunchedEffect(Unit) {
+                                navController.popBackStack()
+                            }
+                        }
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_USER_WARNINGS) {
+                        com.example.ui.screens.UserWarningsScreen(
+                            currentUserId = userProfile.id,
+                            onBack = {
+                                megaViewModel.refreshUserWarningCounts()
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            },
+                            onCountsChanged = {
+                                megaViewModel.refreshUserWarningCounts()
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_APPEARANCE) {
+                        val isCurrentPremium = remember(userProfile.verifiedUntil, userProfile.isOwner) {
+                            com.example.ui.theme.MegaPremiumHelper.isPremium(
+                                verifiedUntil = userProfile.verifiedUntil,
+                                isOwner = userProfile.isOwner
+                            )
+                        }
+                        com.example.ui.screens.FullScreenPeepChatThemeScreen(
+                            chatName = "Appearance",
+                            currentThemeId = userProfile.chatTheme,
+                            isDarkMode = userProfile.isDarkMode,
+                            onClose = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
+                                }
+                            },
+                            onSelectTheme = { chosenTheme ->
+                                megaViewModel.saveAppearanceTheme(chosenTheme)
+                            },
+                            currentChatBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerChatBubbleId(
+                                savedBubbleId = userProfile.chatBubble,
+                                isPremium = isCurrentPremium,
+                                isOwner = userProfile.isOwner
+                            ),
+                            currentCommentBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerCommentBubbleId(
+                                savedBubbleId = userProfile.commentBubble,
+                                isPremium = isCurrentPremium,
+                                isOwner = userProfile.isOwner
+                            ),
+                            isPremium = isCurrentPremium,
+                            isOwner = userProfile.isOwner,
+                            onSelectChatBubble = { bubbleId ->
+                                megaViewModel.saveAppearanceChatBubble(bubbleId)
+                            },
+                            onSelectCommentBubble = { bubbleId ->
+                                megaViewModel.saveAppearanceCommentBubble(bubbleId)
+                            },
+                            onOpenBenefits = {
+                                navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onApplyAll = { chosenTheme, chosenChatBubble, chosenCommentBubble ->
+                                megaViewModel.saveAppearance(
+                                    themeId = chosenTheme,
+                                    chatBubbleId = chosenChatBubble,
+                                    commentBubbleId = chosenCommentBubble
+                                )
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                        MegaChatPremiumBenefitsScreen(
+                            onContinueToPay = {
+                                navController.navigate(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PROFILE)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
+                        val p39State by megaViewModel.p39VerificationState.collectAsStateWithLifecycle()
+                        VerifyWithP39PaymentScreen(
+                            uiState = p39State,
+                            onLoadPendingState = { megaViewModel.loadPendingP39VerificationState() },
+                            onSavePhoneAndContinue = { rawPhone -> megaViewModel.saveMyZakaPhoneAndContinue(rawPhone) },
+                            onEditPhone = { megaViewModel.editMyZakaPhone() },
+                            onCheckPaymentNow = { megaViewModel.checkP39PaymentNow(userInitiated = true) },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS)
+                                }
+                            },
+                            onVerifiedAutoReturn = {
+                                navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                                    popUpTo(MegaNavRoutes.ROUTE_PROFILE) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                        VerificationInsightScreen(
                             profile = userProfile,
-                            onOpenAuthScreen = navigateToAuth,
+                            onOpenGetVerified = {
+                                navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
@@ -1466,13 +3694,38 @@ fun MegaChatGoApp(
                         )
                     }
 
-                    // Privacy Settings View (Read receipts, Chat lock, Profile picture, Story, Groups)
+                    // Account Settings View (Login and security: Passkeys, Email address, Two-step verification, Delete Account)
+                    composable(MegaNavRoutes.ROUTE_ACCOUNT_SETTINGS) {
+                        AccountSettingsScreen(
+                            profile = userProfile,
+                            onOpenAuthScreen = navigateToAuth,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
+                                }
+                            },
+                            onVerifyPassword = { password ->
+                                megaViewModel.verifyAccountPassword(password)
+                            },
+                            onDeleteAccount = { password ->
+                                megaViewModel.deleteCurrentUserAccount(password)
+                            },
+                            onAccountDeleted = {
+                                navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+
+                    // Privacy Settings View (Ghost Mode, Chat lock, Profile picture, Story, Groups)
                     composable(MegaNavRoutes.ROUTE_PRIVACY_SETTINGS) {
                         PrivacySettingsScreen(
                             profile = userProfile,
                             chats = mainChats,
                             peeps = peeps,
-                            onSetHideReadReceipts = { megaViewModel.setHideReadReceipts(it) },
+                            onSetHideReadReceipts = { megaViewModel.setGhostMode(it) },
+                            onSetGhostMode = { megaViewModel.setGhostMode(it) },
                             onSetChatLockPin = { chatId, pin -> megaViewModel.setChatLockPin(chatId, pin) },
                             onSetChatLockPinWithSecurity = { chatId, pin, question, answer ->
                                 megaViewModel.setChatLockPin(chatId, pin, question, answer)
@@ -1502,7 +3755,8 @@ fun MegaChatGoApp(
                             chats = mainChats,
                             peeps = peeps,
                             initialSubScreen = "STORY",
-                            onSetHideReadReceipts = { megaViewModel.setHideReadReceipts(it) },
+                            onSetHideReadReceipts = { megaViewModel.setGhostMode(it) },
+                            onSetGhostMode = { megaViewModel.setGhostMode(it) },
                             onSetChatLockPin = { chatId, pin -> megaViewModel.setChatLockPin(chatId, pin) },
                             onSetChatLockPinWithSecurity = { chatId, pin, question, answer ->
                                 megaViewModel.setChatLockPin(chatId, pin, question, answer)
@@ -1647,10 +3901,26 @@ fun MegaChatGoApp(
 
                     // Logged-in Accounts View (reached when tapping Log out in Settings)
                     composable(MegaNavRoutes.ROUTE_ACCOUNTS) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshSavedAccountBanStates()
+                        }
                         LoggedInAccountsScreen(
                             currentProfile = userProfile,
                             savedAccounts = savedAccounts,
+                            bannedAccountStates = savedAccountBanStates,
                             onSelectAccount = { account ->
+                                val cachedBan = savedAccountBanStates[account.id.trim().lowercase()]
+                                    ?: savedAccountBanStates["@${account.handle.trim().removePrefix("@").lowercase()}"]
+                                val stillBanned = !account.isOwner && cachedBan != null &&
+                                    com.example.security.ModerationConstants.isUserActivelyBanned(
+                                        isBanned = true,
+                                        bannedUntil = cachedBan.bannedUntil
+                                    )
+                                if (stillBanned) {
+                                    // Do NOT enter main app; verify fresh status in switchToAccount only if not known banned
+                                    megaViewModel.switchToAccount(account)
+                                    return@LoggedInAccountsScreen
+                                }
                                 megaViewModel.switchToAccount(account)
                                 megaViewModel.selectTab(MegaBottomTab.UPDATES)
                                 navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
@@ -1665,7 +3935,7 @@ fun MegaChatGoApp(
                             onCreateNewAccount = { name, handle, email, city, bio, avatarRes ->
                                 megaViewModel.createNewAccount(name, handle, email, city, bio, avatarRes)
                             },
-                            onWireSignupFinalStep = { ctx, emailState, passwordState, firstNameState, lastNameState, dobState, countryState, genderState, avatarUrl, onSuccess ->
+                            onWireSignupFinalStep = { ctx, emailState, passwordState, firstNameState, lastNameState, dobState, countryState, genderState, avatarUrl, onSuccess, onError ->
                                 megaViewModel.wireSignupFinalStep(
                                     context = ctx,
                                     email = emailState, // from Screen 1
@@ -1675,7 +3945,8 @@ fun MegaChatGoApp(
                                     dob_dd_mm_yyyy = dobState, // 15-08-2000
                                     country = countryState, // Botswana
                                     gender = genderState,
-                                    avatarUrl = avatarUrl // from immediate picture upload
+                                    avatarUrl = avatarUrl, // from immediate picture upload
+                                    onError = onError
                                 ) { generatedUsername ->
                                     // Navigate to Home -> will be @tebogo_seroke
                                     println(generatedUsername)
@@ -1723,12 +3994,24 @@ fun MegaChatGoApp(
 
                     // Individual Chat Room View ("chat/{chatId}" and "chat")
                     val renderChatRoom: @Composable (String?) -> Unit = { requestedChatId ->
-                        val resolvedChat = remember(mainChats, messageRequests, peeps, savedAccounts, requestedChatId, activeChatId) {
+                        val resolvedChat = remember(mainChats, messageRequests, peeps, savedAccounts, requestedChatId, activeChatId, userProfile.id) {
                             val idToFind = requestedChatId ?: activeChatId
-                            val rawChat = (mainChats + messageRequests).find { it.id == idToFind }
-                                ?: peeps.find { it.linkedChatId == idToFind || it.id == idToFind }?.let { peep ->
+                            val aliases = if (!idToFind.isNullOrBlank()) {
+                                megaViewModel.resolveChatIdAliases(idToFind, peeps, userProfile.id)
+                            } else emptyList()
+                            val rawChat = (mainChats + messageRequests).find { it.id == idToFind || it.id in aliases }
+                                ?: peeps.find { peep ->
+                                    val cleanHandle = peep.handle.removePrefix("@").trim()
+                                    peep.linkedChatId == idToFind ||
+                                        peep.id == idToFind ||
+                                        peep.linkedChatId in aliases ||
+                                        "chat_${peep.id}" == idToFind ||
+                                        (cleanHandle.isNotBlank() && "chat_$cleanHandle".equals(idToFind, ignoreCase = true)) ||
+                                        (userProfile.id.isNotBlank() && peep.id.isNotBlank() && megaViewModel.getChatId(userProfile.id, peep.id) == idToFind)
+                                }?.let { peep ->
                                     com.example.data.ChatThreadEntity(
                                         id = idToFind ?: peep.linkedChatId,
+                                        ownerUserId = userProfile.id.ifBlank { "local_default" },
                                         name = peep.name,
                                         handle = peep.handle,
                                         avatarResName = peep.avatarResName,
@@ -1743,12 +4026,58 @@ fun MegaChatGoApp(
                                         unreadCount = 0
                                     )
                                 }
-                                ?: mainChats.firstOrNull()
+                                ?: if (idToFind == "chat_mega_ai") {
+                                    com.example.data.ChatThreadEntity(
+                                        id = "chat_mega_ai",
+                                        ownerUserId = userProfile.id.ifBlank { "local_default" },
+                                        name = "MegaAI Copilot ✨",
+                                        handle = "@mega_ai",
+                                        avatarResName = "AI",
+                                        isGroup = false,
+                                        isOnline = false,
+                                        hasStory = false,
+                                        lastSeenText = "Online 24/7",
+                                        lastMessagePreview = "Ask me anything or tap for AI assistance!",
+                                        previewType = com.example.data.PreviewType.TEXT.name,
+                                        timestampText = "Now",
+                                        sortOrder = System.currentTimeMillis(),
+                                        unreadCount = 0,
+                                        isAiBot = true,
+                                        isVerified = true
+                                    )
+                                } else if (!idToFind.isNullOrBlank()) {
+                                    val fallbackTitle = idToFind.removePrefix("chat_")
+                                        .replace("_", " ")
+                                        .trim()
+                                        .takeIf { it.isNotBlank() && !it.contains("-") }
+                                        ?.replaceFirstChar { it.uppercaseChar() }
+                                        ?: "Chat"
+                                    com.example.data.ChatThreadEntity(
+                                        id = idToFind,
+                                        ownerUserId = userProfile.id.ifBlank { "local_default" },
+                                        name = fallbackTitle,
+                                        handle = "@${fallbackTitle.lowercase().replace(" ", "_")}",
+                                        avatarResName = "MC",
+                                        isGroup = false,
+                                        isOnline = false,
+                                        hasStory = false,
+                                        lastSeenText = "Left recently",
+                                        lastMessagePreview = "Tap to start chatting 💜",
+                                        previewType = com.example.data.PreviewType.TEXT.name,
+                                        timestampText = "Just now",
+                                        sortOrder = System.currentTimeMillis(),
+                                        unreadCount = 0
+                                    )
+                                } else {
+                                    mainChats.firstOrNull()
+                                }
 
                             if (rawChat != null && !rawChat.isGroup && !rawChat.isAiBot) {
                                 val matchedPeep = peeps.find {
                                     it.linkedChatId == rawChat.id ||
                                         it.id == rawChat.id ||
+                                        it.linkedChatId in aliases ||
+                                        (userProfile.id.isNotBlank() && it.id.isNotBlank() && megaViewModel.getChatId(userProfile.id, it.id) == rawChat.id) ||
                                         (rawChat.handle.isNotBlank() && it.handle.equals(rawChat.handle, ignoreCase = true)) ||
                                         it.name.equals(rawChat.name, ignoreCase = true)
                                 }
@@ -1779,6 +4108,36 @@ fun MegaChatGoApp(
                         }
 
                         if (resolvedChat != null) {
+                            val rememberedPeerId = remember(resolvedChat.id, peeps) {
+                                if (!resolvedChat.isGroup && !resolvedChat.isAiBot) {
+                                    val matched = peeps.find {
+                                        it.linkedChatId == resolvedChat.id ||
+                                            it.id == resolvedChat.id ||
+                                            (userProfile.id.isNotBlank() && it.id.isNotBlank() && megaViewModel.getChatId(userProfile.id, it.id) == resolvedChat.id) ||
+                                            (resolvedChat.handle.isNotBlank() && it.handle.equals(resolvedChat.handle, ignoreCase = true))
+                                    }
+                                    matched?.id?.removePrefix("peep_")?.trim().orEmpty()
+                                } else ""
+                            }
+                            LaunchedEffect(deletedAccountIds, resolvedChat.id, rememberedPeerId) {
+                                if (!resolvedChat.isGroup && !resolvedChat.isAiBot) {
+                                    val isPeerDeleted = deletedAccountIds.any { delId ->
+                                        val cleanDel = delId.removePrefix("peep_").trim()
+                                        cleanDel.isNotBlank() &&
+                                            !cleanDel.equals(userProfile.id, ignoreCase = true) &&
+                                            (cleanDel == rememberedPeerId || resolvedChat.id.contains(cleanDel, ignoreCase = true))
+                                    }
+                                    if (isPeerDeleted) {
+                                        android.widget.Toast.makeText(context, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
+                                        megaViewModel.closeChatRoom()
+                                        if (!navController.popBackStack()) {
+                                            navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             LaunchedEffect(resolvedChat.id) {
                                 if (activeChatId != resolvedChat.id) {
                                     megaViewModel.openChatRoom(resolvedChat.id)
@@ -1786,6 +4145,7 @@ fun MegaChatGoApp(
                             }
                             val effectiveChatBackgroundId = userProfile.peepChatThemes[resolvedChat.id]
                                 ?: userProfile.peepChatThemes[resolvedChat.handle]
+                                ?: userProfile.chatTheme.takeIf { it.isNotBlank() }
                                 ?: userProfile.chatBackgroundId
                             Box(
                                 modifier = Modifier.fillMaxSize()
@@ -1795,6 +4155,7 @@ fun MegaChatGoApp(
                                     viewModel = megaViewModel,
                                     allChats = mainChats,
                                     peeps = peeps,
+                                    stories = stories,
                                     messages = activeMessages,
                                     typingStatus = typingByChat[resolvedChat.id],
                                     smartReplies = smartReplies,
@@ -1806,6 +4167,7 @@ fun MegaChatGoApp(
                                     chatBackgroundId = effectiveChatBackgroundId,
                                     isDarkMode = userProfile.isDarkMode,
                                     currentUserProfile = userProfile,
+                                    megaAiQuota = megaAiQuota,
                                     aiSummaryText = aiSummaryText,
                                     onBack = {
                                         megaViewModel.closeChatRoom()
@@ -1814,38 +4176,76 @@ fun MegaChatGoApp(
                                         }
                                     },
                                     onSendMessage = { text, mediaType, mediaTitle, mediaSub, drawable ->
-                                        megaViewModel.sendMessage(
-                                            chatId = resolvedChat.id,
-                                            text = text,
-                                            mediaType = mediaType,
-                                            mediaTitle = mediaTitle,
-                                            mediaSubtitle = mediaSub,
-                                            mediaDrawableName = drawable
-                                        )
+                                        if (mediaType == MessageMediaType.IMAGE || mediaType == MessageMediaType.VIDEO || mediaType == MessageMediaType.CAROUSEL) {
+                                            val uris = drawable.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { s: String -> Uri.parse(s) }
+                                            val matchedPeep = peeps.find { it.linkedChatId == resolvedChat.id || it.id == resolvedChat.id }
+                                            val targetReceiverId = matchedPeep?.id ?: resolvedChat.id.removePrefix("chat_")
+                                            megaViewModel.sendChatMedia(
+                                                context = context,
+                                                receiverId = targetReceiverId,
+                                                caption = text,
+                                                fileUris = uris,
+                                                chatId = resolvedChat.id
+                                            )
+                                        } else {
+                                            megaViewModel.sendMessage(
+                                                chatId = resolvedChat.id,
+                                                text = text,
+                                                mediaType = mediaType,
+                                                mediaTitle = mediaTitle,
+                                                mediaSubtitle = mediaSub,
+                                                mediaDrawableName = drawable
+                                            )
+                                        }
                                     },
                                     onSelectReply = { megaViewModel.setReplyingTo(it) },
-                                    onReactMessage = { msgId, emoji -> megaViewModel.reactToMessage(msgId, emoji) },
+                                    onReactMessage = { msgId, emoji -> 
+                                        if (emoji.isEmpty()) megaViewModel.unlikeMessage(msgId)
+                                        else megaViewModel.reactToMessage(msgId, emoji)
+                                    },
                                     onDeleteMessage = { msgId -> megaViewModel.deleteMessage(msgId) },
                                     onForwardMessage = { msg, targetChatId -> megaViewModel.forwardMessage(msg, targetChatId) },
                                     onTogglePlayVoiceNote = { msgId -> megaViewModel.togglePlayVoiceNote(msgId) },
+                                    onSeekVoiceNote = { msgId, fraction -> megaViewModel.seekVoiceNote(msgId, fraction) },
                                     onToggleHighThinking = { megaViewModel.toggleHighThinking() },
                                     onSummarizeChat = { megaViewModel.summarizeActiveChatWithGemini() },
                                     onDismissAiSummary = { megaViewModel.dismissAiSummaryDialog() },
                                     onStartVoiceCall = {
-                                        megaViewModel.startCall(
-                                            chatName = resolvedChat.name,
-                                            avatarResName = resolvedChat.avatarResName,
+                                        megaViewModel.startOutgoingCall(
+                                            chat = resolvedChat,
                                             isVideo = false
                                         )
                                     },
                                     onStartVideoCall = {
-                                        megaViewModel.startCall(
-                                            chatName = resolvedChat.name,
-                                            avatarResName = resolvedChat.avatarResName,
+                                        megaViewModel.startOutgoingCall(
+                                            chat = resolvedChat,
                                             isVideo = true
                                         )
                                     },
-                                    onWaveOpen = { waveId -> megaViewModel.openWaveRoom(waveId) },
+                                    onWaveOpen = { waveId ->
+                                        megaViewModel.openWaveRoom(waveId)
+                                        megaViewModel.selectTab(MegaBottomTab.WAVES)
+                                        navController.navigate(MegaNavRoutes.ROUTE_CHANNELS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onSendVoiceNote = { filePath, durationSec, waveformCsv ->
+                                        megaViewModel.sendVoiceNoteMessage(
+                                            context = context,
+                                            chatId = resolvedChat.id,
+                                            filePath = filePath,
+                                            durationSeconds = durationSec,
+                                            waveformCsv = waveformCsv
+                                        )
+                                    },
+                                    onSendVideoNote = { filePath, durationSec ->
+                                        megaViewModel.sendVideoNoteMessage(
+                                            context = context,
+                                            chatId = resolvedChat.id,
+                                            filePath = filePath,
+                                            durationSeconds = durationSec
+                                        )
+                                    },
                                     onBlockUser = {
                                         megaViewModel.blockChatUser(resolvedChat.id)
                                     },
@@ -1865,9 +4265,12 @@ fun MegaChatGoApp(
                                         }
                                     },
                                     onOpenPeepStory = {
+                                        val nowMs = System.currentTimeMillis()
                                         val matchedStory = stories.find {
-                                            it.userHandle.equals(resolvedChat.handle, ignoreCase = true) ||
-                                                it.userName.equals(resolvedChat.name, ignoreCase = true)
+                                            it.isActive &&
+                                                !com.example.data.isStoryExpired(it.expiresAt, nowMs) &&
+                                                (it.userHandle.equals(resolvedChat.handle, ignoreCase = true) ||
+                                                    it.userName.equals(resolvedChat.name, ignoreCase = true))
                                         }?.copy(
                                             userName = resolvedChat.name,
                                             userHandle = resolvedChat.handle,
@@ -1887,11 +4290,7 @@ fun MegaChatGoApp(
                                         megaViewModel.openStory(matchedStory)
                                     },
                                     onSelectPeepChatTheme = { chosenTheme ->
-                                        megaViewModel.setPeepChatTheme(
-                                            peepOrChatId = resolvedChat.id,
-                                            themeOrImageUri = chosenTheme,
-                                            peepIdAlias = resolvedChat.handle
-                                        )
+                                        megaViewModel.savePerChatTheme(resolvedChat.id, chosenTheme)
                                     },
                                     onCreateGroupWithPeep = { groupName, membersHandles ->
                                         megaViewModel.createNewChatOrGroup(
@@ -1917,6 +4316,11 @@ fun MegaChatGoApp(
                                     },
                                     onUnmuteGroup = {
                                         megaViewModel.unmuteGroupNotifications(resolvedChat.id)
+                                    },
+                                    onOpenBenefits = {
+                                        navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                            launchSingleTop = true
+                                        }
                                     }
                                 )
                             }
@@ -1947,6 +4351,7 @@ fun MegaChatGoApp(
                             onCompleteAuth = { phone, name, bio, avatar ->
                                 megaViewModel.completePhoneAuth(phone, name, bio, avatar) { success ->
                                     if (success) {
+                                        SupabaseClient.savePushToken(context)
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)
                                         navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
                                             popUpTo(0) { inclusive = true }
@@ -1958,7 +4363,7 @@ fun MegaChatGoApp(
                             onCreateNewAccount = { name, handle, email, city, bio, avatarRes ->
                                 megaViewModel.createNewAccount(name, handle, email, city, bio, avatarRes)
                             },
-                            onWireSignupFinalStep = { ctx, emailState, passwordState, firstNameState, lastNameState, dobState, countryState, genderState, avatarUrl, onSuccess ->
+                            onWireSignupFinalStep = { ctx, emailState, passwordState, firstNameState, lastNameState, dobState, countryState, genderState, avatarUrl, onSuccess, onError ->
                                 megaViewModel.wireSignupFinalStep(
                                     context = ctx,
                                     email = emailState, // from Screen 1
@@ -1968,7 +4373,8 @@ fun MegaChatGoApp(
                                     dob_dd_mm_yyyy = dobState, // 15-08-2000
                                     country = countryState, // Botswana
                                     gender = genderState,
-                                    avatarUrl = avatarUrl // from immediate picture upload
+                                    avatarUrl = avatarUrl, // from immediate picture upload
+                                    onError = onError
                                 ) { generatedUsername ->
                                     // Navigate to Home -> will be @tebogo_seroke
                                     println(generatedUsername)
@@ -1987,6 +4393,7 @@ fun MegaChatGoApp(
                                     email = email,
                                     password = password,
                                     onSuccess = { profile ->
+                                        SupabaseClient.savePushToken(ctx, profile.id)
                                         android.widget.Toast.makeText(ctx, "Logged in as ${profile.full_name}", android.widget.Toast.LENGTH_LONG).show()
                                         onSuccess(profile)
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)
@@ -2008,8 +4415,25 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            ownerBypass = ownerBypassAuthMode,
+                            onCheckMaintenanceBeforeSignIn = {
+                                val blocked = megaViewModel.evaluateMaintenanceOnEntry(
+                                    allowBypassForOwnerLogin = true,
+                                    showToastIfBlocked = true
+                                )
+                                !blocked
+                            },
+                            onCheckMaintenanceBeforeSignUp = {
+                                val blocked = megaViewModel.evaluateMaintenanceOnEntry(
+                                    allowBypassForOwnerLogin = false,
+                                    showToastIfBlocked = true
+                                )
+                                !blocked
+                            },
                             onCancel = {
-                                if (userProfile.isAuthenticated) {
+                                if (ownerBypassAuthMode) {
+                                    megaViewModel.exitOwnerSignInToMaintenanceIfNeeded()
+                                } else if (userProfile.isAuthenticated) {
                                     megaViewModel.setShowAuthScreen(false)
                                     if (!navController.popBackStack()) {
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)
@@ -2022,61 +4446,243 @@ fun MegaChatGoApp(
                             }
                         )
                     }
+
+                    // Step 1 of Add Story Flow: Select photo / Recents / Videos / Camera 90s
+                    composable(MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA) {
+                        StoryMediaPickerScreen(
+                            initialSelection = storySelectedMedia,
+                            onMediaConfirmed = { selected ->
+                                megaViewModel.setStorySelectedMedia(selected)
+                                val uris = selected.map { it.first.toString() }
+                                val mediaType = when {
+                                    selected.isEmpty() -> "none"
+                                    selected.any { it.second } -> "video"
+                                    else -> "photo"
+                                }
+                                navController.navigate(MegaNavRoutes.liveSpectrumStoryRoute(uris, mediaType)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = {
+                                megaViewModel.clearStorySelectedMedia()
+                                if (!navController.popBackStack()) {
+                                    navigateToUpdatesWithoutRefresh()
+                                }
+                            }
+                        )
+                    }
+
+                    // Step 2 of Add Story Flow: Existing Live Spectrum Story Editor
+                    composable(
+                        route = MegaNavRoutes.ROUTE_LIVE_SPECTRUM_STORY,
+                        arguments = listOf(
+                            navArgument("mediaUris") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            },
+                            navArgument("mediaType") {
+                                type = NavType.StringType
+                                defaultValue = "none"
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val rawUris = Uri.decode(backStackEntry.arguments?.getString("mediaUris").orEmpty())
+                        val rawType = Uri.decode(backStackEntry.arguments?.getString("mediaType").orEmpty()).ifBlank { "none" }
+                        val parsedUris = rawUris.split(",").map { it.trim() }.filter { it.isNotBlank() }
+
+                        CreateStoryScreen(
+                            userProfile = userProfile,
+                            allPeeps = peeps,
+                            initialMediaUris = parsedUris,
+                            initialMediaType = rawType,
+                            onOpenMediaPicker = {
+                                val popped = navController.popBackStack(
+                                    MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA,
+                                    inclusive = false
+                                )
+                                if (!popped) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onPublishStory = { caption, location, imageResOrUri, audience, mentions ->
+                                megaViewModel.updateStoryPrivacy(option = audience)
+                                megaViewModel.addNewStory(
+                                    caption = caption,
+                                    location = location,
+                                    customImageResOrUri = imageResOrUri,
+                                    audience = audience,
+                                    mentionedPeepIds = mentions
+                                )
+                                megaViewModel.clearStorySelectedMedia()
+                                isBottomNavVisible = true
+                                isSubScreenFullScreen = false
+                                megaViewModel.selectTab(MegaBottomTab.UPDATES)
+                                if (!navController.popBackStack(MegaNavRoutes.ROUTE_UPDATES, inclusive = false)) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            },
+                            onPublishStoryFull = { caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData ->
+                                megaViewModel.updateStoryPrivacy(option = audience)
+                                megaViewModel.addNewStory(
+                                    caption = caption,
+                                    location = location,
+                                    customImageResOrUri = imageResOrUri,
+                                    audience = audience,
+                                    mentionedPeepIds = mentions,
+                                    filterName = filter,
+                                    drawingData = drawing,
+                                    stickersData = stickers,
+                                    mentionsData = mentionsData
+                                )
+                                megaViewModel.clearStorySelectedMedia()
+                                isBottomNavVisible = true
+                                isSubScreenFullScreen = false
+                                megaViewModel.selectTab(MegaBottomTab.UPDATES)
+                                if (!navController.popBackStack(MegaNavRoutes.ROUTE_UPDATES, inclusive = false)) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
+                                        popUpTo(navController.graph.findStartDestination().id) {
+                                            saveState = true
+                                        }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                }
+                            },
+                            onDeleteStory = {
+                                megaViewModel.clearStorySelectedMedia()
+                                if (!navController.popBackStack()) {
+                                    navigateToUpdatesWithoutRefresh()
+                                }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navigateToUpdatesWithoutRefresh()
+                                }
+                            }
+                        )
+                    }
                 }
+            }
             }
 
             // Full-screen Story Viewer Overlay
-            activeStory?.let { story ->
-                val simulatedStoryViews = remember { mutableStateMapOf<String, List<PeepEntity>>() }
-                val currentStoryForViews = activeStory ?: story
-                val currentStoryId = currentStoryForViews.id
+            var storyOverlayHiddenForProfileNav by remember { mutableStateOf(false) }
+            var storyReturnBackStackId by remember { mutableStateOf<String?>(null) }
+            var hasEnteredProfileFromStory by remember { mutableStateOf(false) }
 
-                val isInChatRoom = currentRoute == MegaNavRoutes.ROUTE_CHAT_ROOM ||
-                    currentRoute == MegaNavRoutes.ROUTE_CHAT ||
-                    activeChatId != null
-                val isSelf = story.userHandle.removePrefix("@").equals(userProfile.handle.removePrefix("@"), ignoreCase = true) ||
-                    story.userName.startsWith("You", ignoreCase = true)
-
-                LaunchedEffect(currentStoryId) {
-                    if (isSelf && !simulatedStoryViews.containsKey(currentStoryId)) {
-                        simulatedStoryViews[currentStoryId] = emptyList()
-                        delay(6000L)
-                        if (peeps.isNotEmpty()) {
-                            simulatedStoryViews[currentStoryId] = peeps.take(2)
+            LaunchedEffect(navBackStackEntry?.id, currentRoute, activeStory?.id) {
+                if (activeStory == null) {
+                    storyOverlayHiddenForProfileNav = false
+                    hasEnteredProfileFromStory = false
+                    storyReturnBackStackId = null
+                } else if (storyOverlayHiddenForProfileNav) {
+                    when {
+                        currentRoute == MegaNavRoutes.ROUTE_PEEP_PROFILE || currentRoute == MegaNavRoutes.ROUTE_PROFILE -> {
+                            hasEnteredProfileFromStory = true
+                        }
+                        hasEnteredProfileFromStory && navBackStackEntry?.id == storyReturnBackStackId -> {
+                            storyOverlayHiddenForProfileNav = false
+                            hasEnteredProfileFromStory = false
+                            storyReturnBackStackId = null
+                        }
+                        currentRoute == MegaNavRoutes.ROUTE_CHAT_ROOM -> {
+                            storyOverlayHiddenForProfileNav = false
+                            hasEnteredProfileFromStory = false
+                            storyReturnBackStackId = null
+                            megaViewModel.closeStory()
                         }
                     }
                 }
-                val authorStories = stories.filter {
-                    if (isSelf) {
-                        it.userHandle.equals(userProfile.handle, ignoreCase = true) ||
-                            it.userName.startsWith("You", ignoreCase = true)
-                    } else {
-                        it.userHandle.equals(story.userHandle, ignoreCase = true) ||
-                            it.userName.equals(story.userName, ignoreCase = true)
-                    }
-                }.map {
-                    if (!isSelf && story.avatarResName.isNotBlank()) {
-                        it.copy(
-                            userName = story.userName,
-                            userHandle = story.userHandle,
-                            avatarResName = story.avatarResName
-                        )
-                    } else {
-                        it
-                    }
-                }.ifEmpty { listOf(story) }
-                val initialIdx = authorStories.indexOfFirst { it.id == story.id }.coerceAtLeast(0)
+            }
+
+            activeStory?.let { story ->
+                val isInChatRoom = currentRoute == MegaNavRoutes.ROUTE_CHAT_ROOM ||
+                    currentRoute == MegaNavRoutes.ROUTE_CHAT ||
+                    activeChatId != null
+                val isSelf = com.example.data.isSelfStoryEntity(
+                    story = story,
+                    myUserId = userProfile.id,
+                    myHandle = userProfile.handle,
+                    myName = userProfile.name
+                )
+                val nowMs = System.currentTimeMillis()
+                val activeStoriesList = stories.filter {
+                    it.isActive && !com.example.data.isStoryExpired(it.expiresAt, nowMs)
+                }
                 val matchedPeep = peeps.find {
-                    it.handle.equals(story.userHandle, ignoreCase = true) ||
+                    (story.userId.isNotBlank() && (it.id == story.userId || it.id == "peep_${story.userId}")) ||
+                        it.handle.removePrefix("@").equals(story.userHandle.removePrefix("@"), ignoreCase = true) ||
                         it.name.equals(story.userName, ignoreCase = true)
                 }
+                val resolvedFullNameForAuthor = if (isSelf) {
+                    userProfile.fullName.ifBlank { userProfile.name }
+                } else {
+                    matchedPeep?.name?.ifBlank { story.userName } ?: story.userName
+                }
 
+                val selfStories = activeStoriesList.filter {
+                    com.example.data.isSelfStoryEntity(it, userProfile.id, userProfile.handle, userProfile.name)
+                }.let { com.example.data.sortStoriesAscending(it) }
+
+                val peepStoryGroups = com.example.data.groupAndOrderPeepStories(
+                    stories = activeStoriesList,
+                    myUserId = userProfile.id,
+                    myHandle = userProfile.handle,
+                    myName = userProfile.name,
+                    nowMs = nowMs
+                )
+
+                val orderedGroups: List<List<StoryEntity>> = if (isSelf && !isInChatRoom) {
+                    val myGroup = if (selfStories.isNotEmpty()) selfStories else listOf(story)
+                    listOf(myGroup) + peepStoryGroups
+                } else if (isSelf) {
+                    if (selfStories.isNotEmpty()) listOf(selfStories) else listOf(listOf(story))
+                } else if (isInChatRoom) {
+                    val key = com.example.data.storyAuthorKey(story)
+                    val thisAuthorStories = activeStoriesList.filter {
+                        com.example.data.storyAuthorKey(it) == key
+                    }.let { com.example.data.sortStoriesAscending(it) }
+                    if (thisAuthorStories.isNotEmpty()) listOf(thisAuthorStories) else listOf(listOf(story))
+                } else {
+                    peepStoryGroups.ifEmpty { listOf(listOf(story)) }
+                }
+
+                val startGroupIdx = if (isSelf || isInChatRoom) {
+                    0
+                } else {
+                    val key = com.example.data.storyAuthorKey(story)
+                    peepStoryGroups.indexOfFirst { group ->
+                        group.any { it.id == story.id || com.example.data.storyAuthorKey(it) == key }
+                    }.coerceAtLeast(0)
+                }
+
+                val currentGroup = orderedGroups.getOrElse(startGroupIdx) { listOf(story) }
+                val startStoryIdx = currentGroup.indexOfFirst { it.id == story.id }.let { idx ->
+                    if (idx >= 0) idx else 0
+                }
+
+                val mainContext = this
                 StoryViewerOverlay(
-                    story = story,
-                    allUserStories = authorStories,
-                    allStories = if (isInChatRoom) authorStories else stories,
-                    initialIndex = initialIdx,
+                    story = story.copy(userName = resolvedFullNameForAuthor.ifBlank { story.userName }),
+                    allUserStories = currentGroup,
+                    allStories = if (isInChatRoom) currentGroup else activeStoriesList,
+                    storyGroups = orderedGroups,
+                    startGroupIndex = startGroupIdx,
+                    initialIndex = startStoryIdx,
+                    viewModel = megaViewModel,
+                    isExternallyPaused = storyOverlayHiddenForProfileNav,
                     onClose = {
+                        storyOverlayHiddenForProfileNav = false
+                        hasEnteredProfileFromStory = false
+                        storyReturnBackStackId = null
                         megaViewModel.closeStory()
                         val isFromChats = activeTab == MegaBottomTab.CHATS || currentRoute == MegaNavRoutes.ROUTE_CHATS
                         if (!isInChatRoom && !isFromChats) {
@@ -2093,28 +4699,13 @@ fun MegaChatGoApp(
                     onLike = { megaViewModel.likeActiveStory() },
                     onReplyToStory = { replyText ->
                         val currentStory = activeStory ?: story
-                        val currentAuthorPeep = peeps.find {
-                            it.handle.equals(currentStory.userHandle, ignoreCase = true) ||
-                                it.name.equals(currentStory.userName, ignoreCase = true)
-                        } ?: matchedPeep
-                        val targetChat = currentAuthorPeep?.linkedChatId
-                            ?: "chat_${currentStory.userHandle.removePrefix("@").ifBlank { "lesego" }}"
-                        megaViewModel.sendMessage(
-                            chatId = targetChat,
-                            text = replyText,
-                            customReplyToId = "story_${currentStory.id}",
-                            customReplyToSender = "📸 Replied to ${currentStory.userName}'s story",
-                            customReplyToPreview = currentStory.caption.ifBlank { "24h Story • ${currentStory.locationTag}" }
-                        )
-                        megaViewModel.showToast("✓ Delivered • Replied to ${currentStory.userName}'s story 💬")
+                        megaViewModel.sendStoryReply(currentStory, replyText)
                     },
                     isSelfStory = isSelf,
                     currentUserHandle = userProfile.handle,
-                    storyViews = if (isSelf) {
-                        simulatedStoryViews[currentStoryId] ?: emptyList()
-                    } else {
-                        emptyList()
-                    },
+                    currentUserFullName = userProfile.fullName.ifBlank { userProfile.name },
+                    allPeeps = peeps,
+                    storyViews = emptyList(),
                     onOpenAuthorProfile = {
                         megaViewModel.closeStory()
                         if (isSelf) {
@@ -2124,6 +4715,23 @@ fun MegaChatGoApp(
                         } else if (matchedPeep != null) {
                             navController.navigate(MegaNavRoutes.peepProfileRoute(matchedPeep.id)) {
                                 launchSingleTop = true
+                            }
+                        }
+                    },
+                    onOpenViewerProfile = { viewerId ->
+                        val cleanViewerId = viewerId.trim().removePrefix("peep_")
+                        if (cleanViewerId.isNotBlank()) {
+                            storyReturnBackStackId = navController.currentBackStackEntry?.id
+                            hasEnteredProfileFromStory = false
+                            storyOverlayHiddenForProfileNav = true
+                            if (cleanViewerId == userProfile.id || viewerId == userProfile.id || viewerId == userProfile.handle) {
+                                navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                                    launchSingleTop = true
+                                }
+                            } else {
+                                navController.navigate(MegaNavRoutes.peepProfileRoute(cleanViewerId)) {
+                                    launchSingleTop = true
+                                }
                             }
                         }
                     },
@@ -2138,15 +4746,124 @@ fun MegaChatGoApp(
                         navController.navigate(MegaNavRoutes.ROUTE_PRIVACY_SETTINGS_STORY) {
                             launchSingleTop = true
                         }
+                    },
+                    onOpenSharedPost = { sharedPostId ->
+                        megaViewModel.closeStory()
+                        megaViewModel.openSharedPostFromStory(sharedPostId) { resolvedPostId ->
+                            navController.navigate("post_detail/$resolvedPostId") {
+                                launchSingleTop = true
+                            }
+                        }
                     }
                 )
             }
 
-            // Full-screen Voice / Video Call Overlay
-            activeCall?.let { callState ->
-                ActiveCallOverlay(
+            // Full-Screen Video Note Viewer (opened directly from push notification "Video note" action)
+            activeFullscreenVideoNote?.let { videoNoteState ->
+                FullScreenVideoNoteViewer(
+                    state = videoNoteState,
+                    onClose = { megaViewModel.closeFullscreenVideoNote() },
+                    onOpenChat = if (videoNoteState.chatId.isNotBlank()) {
+                        {
+                            val targetChat = videoNoteState.chatId
+                            megaViewModel.closeFullscreenVideoNote()
+                            megaViewModel.openChatRoom(targetChat)
+                            navController.navigate(MegaNavRoutes.chatRoomRoute(targetChat)) {
+                                launchSingleTop = true
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.zIndex(9500f)
+                )
+            }
+
+            // Dedicated Full-Screen Deep Purple Lives Screen
+            if (showWatchLivesSheet) {
+                LivesScreen(
+                    liveStreams = activeLiveStreams,
+                    isDarkMode = userProfile.isDarkMode,
+                    onClose = { megaViewModel.closeWatchLivesSheet() },
+                    onSelectLive = { stream -> megaViewModel.joinLiveStream(stream) }
+                )
+            }
+
+            // Go Live Screen (Camera preview + Title input + Start Live)
+            if (showGoLiveScreen) {
+                GoLiveScreen(
+                    onClose = { megaViewModel.closeGoLiveScreen() },
+                    onStartLive = { title, visibility -> megaViewModel.startGoLive(title, visibility) }
+                )
+            }
+
+            // Live Streaming Room Overlay (Host & Viewer)
+            currentLiveStream?.let { liveState ->
+                LiveRoomScreen(
+                    liveState = liveState,
+                    room = liveKitRoom,
+                    localVideoTrack = liveKitLocalVideoTrack,
+                    remoteVideoTrack = liveKitRemoteVideoTrack,
+                    remoteParticipantTiles = liveKitRemoteTiles,
+                    comments = liveComments,
+                    floatingHearts = floatingHearts,
+                    joinRequests = liveJoinRequests,
+                    isFrontCamera = liveKitFrontCamera,
+                    isMicMuted = liveKitMicMuted,
+                    onFlipCamera = { megaViewModel.flipLiveCamera() },
+                    onSendComment = { commentText -> megaViewModel.sendLiveComment(commentText) },
+                    onSendHeart = { megaViewModel.sendLiveHeart() },
+                    onDoubleTapHeart = { xFrac, yFrac ->
+                        megaViewModel.sendLiveHeart(tapXFraction = xFrac, tapYFraction = yFrac)
+                    },
+                    onRequestJoinLive = { megaViewModel.requestJoinLive() },
+                    onLeaveCoHost = { megaViewModel.leaveCoHostToViewer() },
+                    onToggleCoHostMicMute = { megaViewModel.toggleCoHostMicMute() },
+                    onRespondJoinRequest = { request, accept ->
+                        megaViewModel.respondToJoinRequest(request, accept)
+                    },
+                    onShareLive = { megaViewModel.shareCurrentLive() },
+                    onEndOrLeaveLive = { megaViewModel.endOrLeaveLiveStream() },
+                    onDismissEnded = { megaViewModel.dismissEndedLiveOverlay() }
+                )
+            }
+
+            // Floating Draggable + Resizable Video Call PiP when minimized
+            activeCall?.takeIf { it.isMinimized && it.isVideo }?.let { pipCallState ->
+                FloatingCallPiPVideo(
+                    callState = pipCallState,
+                    room = liveKitRoom,
+                    localVideoTrack = liveKitLocalVideoTrack,
+                    remoteVideoTrack = liveKitRemoteVideoTrack,
+                    onRestore = { megaViewModel.restoreActiveCall() },
+                    onEndCall = { megaViewModel.endCall() },
+                    modifier = Modifier.zIndex(8500f)
+                )
+            }
+
+            // Full-screen Voice / Video Call Overlay (LiveKit)
+            activeCall?.takeIf { !it.isMinimized }?.let { callState ->
+                ActiveCallScreenHost(
                     callState = callState,
-                    onEndCall = { megaViewModel.endCall() }
+                    room = liveKitRoom,
+                    localVideoTrack = liveKitLocalVideoTrack,
+                    remoteVideoTrack = liveKitRemoteVideoTrack,
+                    signalMetrics = liveKitCallSignalMetrics,
+                    onToggleMute = { megaViewModel.toggleCallMicMute() },
+                    onToggleSpeaker = { megaViewModel.toggleCallSpeaker() },
+                    onFlipCamera = { megaViewModel.flipCallCamera() },
+                    onSwitchToVideo = { megaViewModel.switchVoiceToVideoCall() },
+                    onEndCall = { megaViewModel.endCall() },
+                    onMinimize = { megaViewModel.minimizeActiveCall() },
+                    onAcceptVideoSwitch = { megaViewModel.acceptVideoSwitchRequest() },
+                    onDeclineVideoSwitch = { megaViewModel.declineVideoSwitchRequest() }
+                )
+            }
+
+            // Full-screen Incoming Call Overlay
+            incomingCall?.let { incoming ->
+                IncomingCallScreen(
+                    incomingCall = incoming,
+                    onDecline = { megaViewModel.declineIncomingCall() },
+                    onAccept = { megaViewModel.acceptIncomingCall() }
                 )
             }
 
@@ -2167,14 +4884,112 @@ fun MegaChatGoApp(
                 onReplyingStateChanged = { replying ->
                     isReplyingToHeadsUp = replying
                 },
+                onOpenProfile = { followerId, followerHandle ->
+                    val cleanHandle = followerHandle.removePrefix("@").trim()
+                    val matched = peeps.find {
+                        it.id == followerId ||
+                            (cleanHandle.isNotBlank() && it.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true))
+                    }
+                    if (matched != null) {
+                        navController.navigate(MegaNavRoutes.peepProfileRoute(matched.id)) {
+                            launchSingleTop = true
+                        }
+                    } else if (cleanHandle.isNotBlank()) {
+                        navController.navigate("profile/$cleanHandle") {
+                            launchSingleTop = true
+                        }
+                    } else if (followerId.isNotBlank()) {
+                        navController.navigate(MegaNavRoutes.peepProfileRoute(followerId)) {
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onFollowBack = { fId, fName, fHandle, fAvatar ->
+                    megaViewModel.followBackFromNotification(
+                        followerUserId = fId,
+                        followerName = fName,
+                        followerHandle = fHandle,
+                        followerAvatar = fAvatar
+                    )
+                },
+                onLikeMessage = { likeChatId, likeMessageId ->
+                    megaViewModel.likeLatestMessageFromNotification(likeChatId, likeMessageId)
+                },
+                onOpenNotificationSettings = {
+                    navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
+                        launchSingleTop = true
+                    }
+                },
+                onClearNotification = { notifId ->
+                    if (notifId != 0) {
+                        runCatching {
+                            androidx.core.app.NotificationManagerCompat.from(context).cancel(notifId)
+                        }
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
             )
 
-            // MegaChat Splash Screen on app launch — automatically transitions into the main app
+            // Global celebration popup when user verification activates anywhere in the app
+            val celebrationMessage by megaViewModel.verificationCelebrationEvent.collectAsStateWithLifecycle()
+            LaunchedEffect(celebrationMessage) {
+                if (!celebrationMessage.isNullOrBlank()) {
+                    kotlinx.coroutines.delay(5500L)
+                    megaViewModel.dismissVerificationCelebration()
+                }
+            }
             AnimatedVisibility(
-                visible = showSplashScreen,
+                visible = !showSplashScreen && !celebrationMessage.isNullOrBlank() && currentRoute != MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT,
+                enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically(initialOffsetY = { -it }),
+                exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically(targetOffsetY = { -it }),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(20.dp),
+                    shadowElevation = 10.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.2.dp,
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(Color(0xFF7C3AED), Color(0xFFFF6EC4))
+                        )
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 460.dp)
+                        .clickable { megaViewModel.dismissVerificationCelebration() }
+                        .testTag("global_verified_celebration_popup")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.Verified,
+                            contentDescription = "Verified",
+                            tint = Color(0xFF4A0E8A),
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = celebrationMessage.orEmpty(),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF4A0E8A),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // MegaChat Splash Screen on app launch — never covers active/incoming calls or Live Viewer
+            AnimatedVisibility(
+                visible = showSplashScreen && activeCall == null && incomingCall == null && currentLiveStream == null,
                 enter = fadeIn(animationSpec = tween(durationMillis = 150)),
                 exit = fadeOut(animationSpec = tween(durationMillis = 240))
             ) {
@@ -2513,7 +5328,7 @@ fun MegaSplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.White)
+            .background(Color(0xFF3B0582))
             .clickable(onClick = onDismiss)
             .windowInsetsPadding(WindowInsets.statusBars)
             .windowInsetsPadding(WindowInsets.navigationBars)
@@ -2523,21 +5338,21 @@ fun MegaSplashScreen(
             modifier = Modifier.align(Alignment.Center),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Centered exact MegaChat app icon (white bubble + purple bolt; transparent icon is used ONLY for notifications)
+            // Centered exact MegaChat app icon
             Image(
                 painter = painterResource(id = R.drawable.megachat_white_bubble_purple_bolt_icon_1790579095122),
                 contentDescription = "MegaChat Go App Icon",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(108.dp)
-                    .shadow(10.dp, RoundedCornerShape(26.dp))
+                    .shadow(12.dp, RoundedCornerShape(26.dp))
                     .clip(RoundedCornerShape(26.dp))
                     .testTag("mega_splash_center_icon")
             )
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // 3 deep purple loading dots below the centered icon similar to Facebook
+            // 3 crisp white loading dots on Deep Purple splash background
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2548,13 +5363,13 @@ fun MegaSplashScreen(
                     val dotAlpha = when {
                         isCurrentDot -> 1.0f
                         (dotIndex + 1) % 3 == activeLoadingDot -> 0.72f
-                        else -> 0.45f
+                        else -> 0.4f
                     }
                     Box(
                         modifier = Modifier
                             .size(if (isCurrentDot) 10.dp else 9.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF3B0582).copy(alpha = dotAlpha))
+                            .background(Color.White.copy(alpha = dotAlpha))
                             .testTag("mega_splash_dot_$dotIndex")
                     )
                 }
@@ -2574,7 +5389,7 @@ fun MegaSplashScreen(
                 fontFamily = InterFontFamily,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Normal,
-                color = Color(0xFF8E8E93),
+                color = Color.White.copy(alpha = 0.72f),
                 modifier = Modifier.testTag("mega_splash_from_text")
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -2585,8 +5400,8 @@ fun MegaSplashScreen(
             ) {
                 WhatsAppStyleBoltBubbleIcon(
                     size = 24.dp,
-                    strokeColor = Color(0xFF4B0D96),
-                    boltColor = Color(0xFFF59E0B),
+                    strokeColor = Color.White,
+                    boltColor = Color(0xFFFDE047),
                     modifier = Modifier.testTag("mega_splash_lyno_footer_icon")
                 )
                 Spacer(modifier = Modifier.width(7.dp))
@@ -2595,10 +5410,20 @@ fun MegaSplashScreen(
                     fontFamily = InterFontFamily,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF1A0B2E),
+                    color = Color.White,
                     modifier = Modifier.testTag("mega_splash_lyno_text")
                 )
             }
+        }
+    }
+}
+
+private suspend fun <T> com.google.android.gms.tasks.Task<T>.await(): T = kotlin.coroutines.suspendCoroutine { cont ->
+    addOnCompleteListener { task ->
+        if (task.isSuccessful) {
+            cont.resumeWith(Result.success(task.result))
+        } else {
+            cont.resumeWith(Result.failure(task.exception ?: RuntimeException("Task failed")))
         }
     }
 }

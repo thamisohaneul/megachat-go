@@ -26,10 +26,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,16 +45,21 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,17 +100,18 @@ fun EditProfileScreen(
         isPrivateAccount: Boolean,
         customAvatarUri: String
     ) -> Unit,
+    onImpersonationAttempt: ((attemptedName: String, attemptedUsername: String) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     // Populate directly from the currently logged-in user's profile state (Username is locked and non-editable)
-    var displayName by remember(profile.name) { mutableStateOf(profile.name) }
+    var displayName by remember(profile.id) { mutableStateOf(profile.name) }
     val username = profile.handle
-    var bio by remember(profile.bio) { mutableStateOf(profile.bio) }
-    var location by remember(profile.city) { mutableStateOf(profile.city) }
-    var isPrivateAccount by remember(profile.isPrivateAccount) {
+    var bio by remember(profile.id) { mutableStateOf(profile.bio) }
+    var location by remember(profile.id) { mutableStateOf(profile.city) }
+    var isPrivateAccount by remember(profile.id) {
         mutableStateOf(profile.isPrivateAccount)
     }
-    var customAvatarUri by remember(profile.customAvatarUri) {
+    var customAvatarUri by remember(profile.id) {
         mutableStateOf(profile.customAvatarUri)
     }
 
@@ -130,18 +140,83 @@ fun EditProfileScreen(
         }
     }
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var saveErrorMessage by remember(profile.id) { mutableStateOf<String?>(null) }
+    val errorScope = rememberCoroutineScope()
     // Saving updates the user profile in MegaViewModel and navigates straight back to ProfileScreen
     val performSaveAndExit: () -> Unit = {
-        onSaveProfile(
-            displayName.trim().ifBlank { profile.name },
-            profile.handle,
-            location.trim().ifBlank { profile.city },
-            bio.trim(),
-            profile.email,
-            isPrivateAccount,
-            customAvatarUri
-        )
-        onBack()
+        val finalName = displayName.trim().ifBlank { profile.name }
+        val finalBio = bio.trim()
+        val finalHandle = if (profile.isOwner) {
+            "@${com.example.security.OwnerAccountProtection.OWNER_USERNAME}"
+        } else {
+            profile.handle
+        }
+
+        val isBlockedExact = com.example.security.OwnerAccountProtection.isBlockedExactName(finalName, profile.isOwner)
+        val isBlockedBio = com.example.security.OwnerAccountProtection.isBlockedBioClaim(finalBio, profile.isOwner)
+        val usernameError = com.example.security.OwnerAccountProtection.validateUsername(finalHandle, profile.isOwner)
+
+        val currentReportedUid = profile.id.trim()
+            .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty().trim() }
+
+        if (usernameError != null) {
+            saveErrorMessage = usernameError
+            android.widget.Toast.makeText(context, usernameError, android.widget.Toast.LENGTH_SHORT).show()
+            if (!profile.isOwner) {
+                errorScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.network.SupabaseClient.submitImpersonationReport(
+                        reporterId = "system",
+                        reportedId = currentReportedUid,
+                        attemptedName = finalName,
+                        attemptedUsername = finalHandle,
+                        reason = "Tried name: $finalName / username: $finalHandle"
+                    )
+                }
+            }
+        } else if (isBlockedExact) {
+            val errMsg = "This name is reserved for the owner of MegaChat Go!"
+            saveErrorMessage = errMsg
+            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_LONG).show()
+            if (!profile.isOwner) {
+                errorScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.network.SupabaseClient.submitImpersonationReport(
+                        reporterId = "system",
+                        reportedId = currentReportedUid,
+                        attemptedName = finalName,
+                        attemptedUsername = finalHandle,
+                        reason = "Tried name: $finalName / username: $finalHandle"
+                    )
+                }
+            }
+        } else if (isBlockedBio) {
+            val errMsg = "This name + bio combination is reserved for the owner of MegaChat Go!"
+            saveErrorMessage = errMsg
+            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_LONG).show()
+            if (!profile.isOwner) {
+                errorScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.network.SupabaseClient.submitImpersonationReport(
+                        reporterId = "system",
+                        reportedId = currentReportedUid,
+                        attemptedName = finalName,
+                        attemptedUsername = finalHandle,
+                        reason = "Tried name: $finalName / username: $finalHandle"
+                    )
+                }
+            }
+        } else {
+            saveErrorMessage = null
+            onSaveProfile(
+                finalName,
+                finalHandle,
+                location.trim().ifBlank { profile.city },
+                finalBio,
+                profile.email,
+                isPrivateAccount,
+                customAvatarUri
+            )
+            onBack()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -177,7 +252,7 @@ fun EditProfileScreen(
                 }
 
                 Text(
-                    text = "Edit Profile",
+                    text = com.example.data.LocalAppLanguage.current.localizedStrings.editProfileLabel,
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
@@ -186,7 +261,7 @@ fun EditProfileScreen(
                 )
 
                 Text(
-                    text = "Save",
+                    text = com.example.data.LocalAppLanguage.current.localizedStrings.saveLabel,
                     fontFamily = InterFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 16.sp,
@@ -203,7 +278,10 @@ fun EditProfileScreen(
 
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -294,7 +372,23 @@ fun EditProfileScreen(
                         .testTag("tap_to_upload_photo_text")
                 )
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                com.example.ui.components.OwnerNameBadge(
+                    name = displayName.ifBlank { profile.name },
+                    isVerified = profile.isOwner || (profile.isVerified && !com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil)),
+                    isOwner = profile.isOwner,
+                    handle = profile.handle,
+                    userId = profile.id,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    badgeSize = 18.dp,
+                    horizontalArrangement = Arrangement.Center
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 // 3. FORM (grouped cards, 5.dp gap, bound to the logged-in user's exact fields)
                 Column(
@@ -305,12 +399,15 @@ fun EditProfileScreen(
                     AppFormCard(
                         label = "DISPLAY NAME",
                         value = displayName,
-                        onValueChange = { displayName = it },
+                        onValueChange = {
+                            displayName = it
+                            saveErrorMessage = null
+                        },
                         fontWeight = FontWeight.Medium,
                         testTag = "input_display_name"
                     )
 
-                    // USERNAME (locked / non-editable with green check circle on right)
+                    // USERNAME (locked / non-editable — cannot be changed)
                     AppFormCard(
                         label = "USERNAME",
                         value = username,
@@ -320,19 +417,31 @@ fun EditProfileScreen(
                         readOnly = true,
                         trailingContent = {
                             Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Verified Username",
-                                tint = OnlineGreen,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Username locked",
+                                tint = Color(0xFF9CA3AF),
+                                modifier = Modifier.size(16.dp)
                             )
                         }
+                    )
+                    Text(
+                        text = "Username can't be changed",
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.5.sp,
+                        color = Color(0xFF9CA3AF),
+                        modifier = Modifier.padding(start = 6.dp, top = 0.dp, bottom = 2.dp)
                     )
 
                     // BIO (textarea 60dp height, character counter bottom right)
                     AppBioCard(
                         label = "BIO",
                         value = bio,
-                        onValueChange = { if (it.length <= 150) bio = it },
+                        onValueChange = {
+                            if (it.length <= 150) {
+                                bio = it
+                                saveErrorMessage = null
+                            }
+                        },
                         charCounterText = "${bio.length}/150",
                         testTag = "input_bio"
                     )
@@ -401,7 +510,29 @@ fun EditProfileScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(22.dp))
+                if (!saveErrorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        color = Color(0xFFDC2626).copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_profile_error_banner")
+                    ) {
+                        Text(
+                            text = saveErrorMessage.orEmpty(),
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = Color(0xFFDC2626),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                } else {
+                    Spacer(modifier = Modifier.height(22.dp))
+                }
 
                 // 5. SAVE BUTTON: Full width, deep purple #4B0082, white text, 16sp semibold, rounded-2xl, saves and returns to Profile
                 val saveInteractionSource = remember { MutableInteractionSource() }
@@ -434,7 +565,7 @@ fun EditProfileScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Save Changes",
+                        text = com.example.data.LocalAppLanguage.current.localizedStrings.saveChangesLabel,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 16.sp,
@@ -465,6 +596,7 @@ fun EditProfileScreen(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun AppFormCard(
     label: String,
@@ -489,9 +621,19 @@ private fun AppFormCard(
         label = "cardRingColor"
     )
 
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringScope = rememberCoroutineScope()
+    LaunchedEffect(isFocused, value) {
+        if (isFocused && !readOnly) {
+            delay(80L)
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester)
             .border(
                 width = if (isFocused && !readOnly) 3.dp else 0.dp,
                 color = ringColor,
@@ -543,7 +685,15 @@ private fun AppFormCard(
                     cursorBrush = SolidColor(BrandDeepPurple),
                     modifier = Modifier
                         .weight(1f)
-                        .onFocusChanged { isFocused = it.isFocused }
+                        .onFocusChanged {
+                            isFocused = it.isFocused
+                            if (it.isFocused && !readOnly) {
+                                bringScope.launch {
+                                    delay(120L)
+                                    bringIntoViewRequester.bringIntoView()
+                                }
+                            }
+                        }
                         .testTag(testTag)
                 )
                 if (trailingContent != null) {
@@ -555,6 +705,7 @@ private fun AppFormCard(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun AppBioCard(
     label: String,
@@ -576,9 +727,19 @@ private fun AppBioCard(
         label = "bioRingColor"
     )
 
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val bringScope = rememberCoroutineScope()
+    LaunchedEffect(isFocused, value) {
+        if (isFocused) {
+            delay(80L)
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester)
             .border(
                 width = if (isFocused) 3.dp else 0.dp,
                 color = ringColor,
@@ -636,7 +797,15 @@ private fun AppBioCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 16.dp)
-                        .onFocusChanged { isFocused = it.isFocused }
+                        .onFocusChanged {
+                            isFocused = it.isFocused
+                            if (it.isFocused) {
+                                bringScope.launch {
+                                    delay(120L)
+                                    bringIntoViewRequester.bringIntoView()
+                                }
+                            }
+                        }
                         .testTag(testTag)
                 )
                 Text(

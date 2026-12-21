@@ -10,7 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.example.ui.theme.LocalIsDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,7 +65,7 @@ fun GroupInviteLinkAndQrModal(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
-    val isDarkMode = isSystemInDarkTheme()
+    val isDarkMode = LocalIsDarkTheme.current
 
     var inviteSalt by remember { mutableLongStateOf(0L) }
     val inviteCode = remember(chat.id, chat.name, inviteSalt) {
@@ -677,7 +677,7 @@ fun JoinGroupByLinkDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isJoining by remember { mutableStateOf(false) }
 
-    val isDarkMode = isSystemInDarkTheme()
+    val isDarkMode = LocalIsDarkTheme.current
     val bgColor = if (isDarkMode) Color(0xFF1C1335) else Color.White
     val textColor = if (isDarkMode) Color.White else Color(0xFF111827)
     val subtleColor = if (isDarkMode) Color(0xFFA59AB8) else Color(0xFF6B7280)

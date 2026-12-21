@@ -1,0 +1,644 @@
+package com.example.services
+
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationManagerCompat
+import com.example.ui.components.MegaNotificationHelper
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+
+class MegaFirebaseMessagingService : FirebaseMessagingService() {
+
+    override fun onNewToken(token: String) {
+        super.onNewToken(token)
+        Log.d(TAG, "New Firebase Messaging token received: $token")
+        val savedUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid")
+        com.example.network.SupabaseClient.savePushToken(applicationContext, savedUid)
+    }
+
+    override fun onMessageReceived(remoteMessage: RemoteMessage) {
+        super.onMessageReceived(remoteMessage)
+        Log.d(TAG, "From: ${remoteMessage.from}")
+        runCatching { com.example.network.SupabaseClient.initSessionContext(applicationContext) }
+
+        val fcmData = remoteMessage.data
+        val type = fcmData["type"]?.trim().orEmpty()
+        val msgType = (fcmData["msg_type"] ?: fcmData["message_type"])?.trim().orEmpty()
+        val action1 = fcmData["action_1"]?.trim().orEmpty()
+        val action2 = fcmData["action_2"]?.trim().orEmpty()
+        val action3 = fcmData["action_3"]?.trim().orEmpty()
+        val targetId = (fcmData["target_id"] ?: fcmData["targetId"])?.trim().orEmpty()
+        val postId = (fcmData["post_id"] ?: fcmData["postId"])?.trim().orEmpty()
+            .ifBlank {
+                val lowerType = type.lowercase()
+                if (lowerType == "post" || lowerType == "new_post" || lowerType.contains("repost") || lowerType.contains("like") || lowerType.contains("comment")) {
+                    targetId
+                } else ""
+            }
+        val isVerificationTypeEarly = type.equals("verified", ignoreCase = true) ||
+            type.equals("verification", ignoreCase = true) ||
+            type.equals("verify_reminder", ignoreCase = true)
+        val thumbUrl = if (!isVerificationTypeEarly) cleanAvatarValue(fcmData["image"]).orEmpty() else ""
+        val mediaUrl = (fcmData["media_url"]
+            ?: fcmData["video_url"]
+            ?: fcmData["audio_url"]
+            ?: thumbUrl.takeIf { it.isNotBlank() })?.trim().orEmpty()
+
+        val rawBody = (fcmData["body"]
+            ?: fcmData["message"]
+            ?: fcmData["text"])
+            ?.trim()
+            .orEmpty()
+        val lowerType = type.trim().lowercase()
+        if (com.example.maintenance.MaintenanceManager.isBroadcastPushType(lowerType)) {
+            com.example.ui.components.BroadcastNotificationHelper.handleBroadcastPush(
+                context = applicationContext,
+                fcmData = fcmData,
+                fallbackTitle = remoteMessage.notification?.title.orEmpty(),
+                fallbackBody = remoteMessage.notification?.body.orEmpty()
+            )
+            return
+        }
+        if (lowerType == "warning" || lowerType == "banned") {
+            val moderationBody = (fcmData["body"] ?: fcmData["message"] ?: fcmData["text"]).orEmpty().trim()
+            val modAvatar = cleanAvatarValue(fcmData["sender_avatar"])
+                ?: cleanAvatarValue(fcmData["senderAvatar"])
+                ?: cleanAvatarValue(fcmData["avatar_url"])
+                ?: cleanAvatarValue(fcmData["avatarUrl"])
+                ?: ""
+            val isOwnerSender = fcmData["is_owner"]?.trim()?.equals("true", ignoreCase = true) == true
+            val bannedUntil = fcmData["banned_until"]?.trim()
+            com.example.ui.components.ModerationNotificationHelper.showModerationPushNotification(
+                context = applicationContext,
+                type = lowerType,
+                body = moderationBody,
+                senderAvatar = modAvatar,
+                isOwnerSender = isOwnerSender,
+                bannedUntil = bannedUntil
+            )
+            return
+        }
+        val lowerMsgType = msgType.trim().lowercase()
+        val notificationBody = if (rawBody == "New message" || rawBody == "New activity" || rawBody.isBlank()) {
+            when {
+                lowerMsgType == "photo" || lowerMsgType == "image" -> "📷 Photo"
+                lowerMsgType == "video_note" -> "Video note"
+                lowerMsgType == "video" -> "🎥 Video"
+                lowerMsgType == "voice_note" || lowerMsgType == "voice" || lowerMsgType == "audio" -> "Voice message"
+                lowerType == "verify_reminder" || lowerType == "verified" || lowerType == "verification" -> ""
+                else -> "New message"
+            }
+        } else {
+            rawBody
+        }
+
+        val chatId = fcmData["chat_id"] ?: fcmData["chatId"]
+        val peerUserId = fcmData["caller_id"]
+            ?: fcmData["callerId"]
+            ?: fcmData["sender_id"]
+            ?: fcmData["senderId"]
+            ?: ""
+        val rawSenderName = (fcmData["sender_name"]
+            ?: fcmData["senderName"]
+            ?: fcmData["caller_name"]
+            ?: fcmData["callerName"]
+            ?: fcmData["title"])
+            ?.trim()
+            .orEmpty()
+        val notificationTitle = fcmData["title"]?.takeIf { it.isNotBlank() }
+            ?: rawSenderName.ifBlank { "MegaChat Go" }
+        val senderName = rawSenderName.ifBlank { notificationTitle }
+
+        Log.d("FCM", "Received: $notificationTitle $notificationBody (type=$type, msg_type=$msgType, thumb=$thumbUrl)")
+
+        val mode = fcmData["mode"]?.trim().orEmpty()
+        val isVerificationType = lowerType == "verified" || lowerType == "verification"
+        val isCallType = lowerType == "call" ||
+            lowerType == "video_call" ||
+            lowerType == "voice_call" ||
+            lowerType == "incoming_call" ||
+            lowerType == "missed_call" ||
+            lowerType == "call_missed" ||
+            mode.equals("incoming", ignoreCase = true) ||
+            mode.equals("missed", ignoreCase = true) ||
+            MegaNotificationHelper.isCallRelatedNotificationType(lowerType)
+        val isChatPush = !isVerificationType &&
+            !isCallType &&
+            lowerType != "wave" &&
+            lowerType != "wave_mention" &&
+            !MegaNotificationHelper.isLiveNotificationType(lowerType) &&
+            (lowerType in setOf("", "message", "chat", "chat_message", "direct_message", "group", "text", "voice_note", "video_note", "voice", "audio", "photo", "image", "video", "media") ||
+                !chatId.isNullOrBlank())
+        val rawSenderAvatar = when {
+            isVerificationType || isCallType -> {
+                cleanAvatarValue(fcmData["avatar_url"])
+                    ?: cleanAvatarValue(fcmData["avatarUrl"])
+                    ?: cleanAvatarValue(fcmData["sender_avatar"])
+                    ?: cleanAvatarValue(fcmData["senderAvatar"])
+                    ?: cleanAvatarValue(fcmData["caller_avatar"])
+                    ?: cleanAvatarValue(fcmData["callerAvatar"])
+                    ?: cleanAvatarValue(fcmData["notification_image"])
+                    ?: cleanAvatarValue(fcmData["image"])
+                    ?: ""
+            }
+            isChatPush -> {
+                cleanAvatarValue(fcmData["sender_avatar"])
+                    ?: cleanAvatarValue(fcmData["senderAvatar"])
+                    ?: ""
+            }
+            else -> {
+                cleanAvatarValue(fcmData["sender_avatar"])
+                    ?: cleanAvatarValue(fcmData["senderAvatar"])
+                    ?: cleanAvatarValue(fcmData["avatar_url"])
+                    ?: cleanAvatarValue(fcmData["avatarUrl"])
+                    ?: ""
+            }
+        }
+        val senderAvatar = rawSenderAvatar
+        val messageId = fcmData["message_id"] ?: fcmData["messageId"] ?: ""
+        val rawLinkUrl = fcmData["link_url"]
+            ?: fcmData["linkUrl"]
+            ?: when {
+                postId.isNotBlank() && chatId.isNullOrBlank() -> "/post/$postId"
+                !chatId.isNullOrBlank() -> "/chat/$chatId"
+                else -> "/"
+            }
+        val linkUrl = if (!rawLinkUrl.startsWith("/") && rawLinkUrl.isNotBlank() && !rawLinkUrl.startsWith("http")) "/$rawLinkUrl" else rawLinkUrl
+        val status = fcmData["status"] ?: ""
+        val callId = fcmData["call_id"] ?: fcmData["callId"] ?: ""
+        var roomName = (fcmData["room_name"] ?: fcmData["roomName"] ?: "").ifBlank { callId }
+        var callType = (fcmData["call_type"] ?: fcmData["callType"])
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: if (type.contains("video", ignoreCase = true) || notificationBody.contains("video", ignoreCase = true)) "video" else "voice"
+
+        if (lowerType == "wave" || lowerType == "wave_mention") {
+            val isWaveMention = lowerType == "wave_mention"
+            val waveId = (remoteMessage.data["wave_id"] ?: remoteMessage.data["target_id"] ?: targetId).trim()
+            val wavePostId = (remoteMessage.data["post_id"] ?: remoteMessage.data["postId"] ?: postId).trim()
+            val waveName: String
+            val waveText: String
+            val notificationTitleText: String
+            val waveAvatar: String
+            if (isWaveMention) {
+                val exactTitle = remoteMessage.data["title"].orEmpty()
+                val exactBody = remoteMessage.data["body"].orEmpty()
+                if (exactTitle.isBlank()) {
+                    Log.w(TAG, "wave_mention missing or empty data[\"title\"] (waveId=$waveId, postId=$wavePostId)")
+                }
+                if (exactBody.isBlank()) {
+                    Log.w(TAG, "wave_mention missing or empty data[\"body\"] (waveId=$waveId, postId=$wavePostId)")
+                }
+                waveName = exactTitle
+                waveText = exactBody
+                notificationTitleText = exactTitle
+                waveAvatar = cleanAvatarValue(remoteMessage.data["wave_avatar"])
+                    ?: cleanAvatarValue(remoteMessage.data["waveAvatar"])
+                    ?: cleanAvatarValue(remoteMessage.data["sender_avatar"])
+                    ?: cleanAvatarValue(remoteMessage.data["senderAvatar"])
+                    ?: cleanAvatarValue(remoteMessage.data["avatar"])
+                    ?: cleanAvatarValue(remoteMessage.data["image"])
+                    ?: ""
+            } else {
+                waveName = remoteMessage.data["wave_name"]?.takeIf { it.isNotBlank() }
+                    ?: remoteMessage.data["title"]?.takeIf { it.isNotBlank() }
+                    ?: notificationTitle.takeIf { it != "MegaChat Go" }
+                    ?: "Wave"
+                waveText = remoteMessage.data["wave_text"]?.takeIf { it.isNotBlank() }
+                    ?: remoteMessage.data["body"]?.takeIf { it.isNotBlank() }
+                    ?: notificationBody.ifBlank { "New wave broadcast" }
+                notificationTitleText = waveName.ifBlank { "Wave Broadcast" }
+                waveAvatar = (remoteMessage.data["wave_avatar"]
+                    ?: remoteMessage.data["waveAvatar"]
+                    ?: rawSenderAvatar).trim()
+            }
+            val waveUrl = (remoteMessage.data["wave_url"]
+                ?: remoteMessage.data["waveUrl"]
+                ?: remoteMessage.data["image"]
+                ?: remoteMessage.data["media_url"]
+                ?: "").trim()
+
+            val dedupeKey = if (isWaveMention) "mention_${wavePostId.ifBlank { waveId }}" else wavePostId
+            if (wavePostId.isNotBlank() && !shownWavePostIds.add(dedupeKey)) {
+                return
+            }
+
+            val notificationTag = if (wavePostId.isNotBlank()) {
+                if (isWaveMention) "wave_mention_$wavePostId" else "wave_post_$wavePostId"
+            } else {
+                "wave_post_${waveId.ifBlank { System.currentTimeMillis().toString() }}"
+            }
+            val notificationId = notificationTag.hashCode()
+
+            val channelId = "megachat_waves"
+            val defaultSoundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val audioAttrs = android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val channel = android.app.NotificationChannel(
+                    channelId,
+                    "Public Waves",
+                    android.app.NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "MegaChat Go public waves and broadcasts"
+                    enableLights(true)
+                    lightColor = android.graphics.Color.parseColor("#5B21B6")
+                    enableVibration(true)
+                    setSound(defaultSoundUri, audioAttrs)
+                }
+                val manager = applicationContext.getSystemService(android.app.NotificationManager::class.java)
+                manager?.createNotificationChannel(channel)
+            }
+
+            val waveImageBitmap = if (!isWaveMention && waveUrl.isNotBlank()) {
+                MegaNotificationHelper.downloadNotificationBitmap(waveUrl)
+            } else null
+            val waveAvatarBitmap = MegaNotificationHelper.createMessengerAvatarWithBadgeBitmap(
+                context = applicationContext,
+                senderName = waveName,
+                senderAvatar = waveAvatar,
+                sizePx = 144
+            )
+
+            val bodyDeepLink = if (isWaveMention && wavePostId.isNotBlank()) "/wave/$waveId#post=$wavePostId" else "/wave/$waveId"
+            val bodyUri = if (isWaveMention && wavePostId.isNotBlank()) {
+                android.net.Uri.parse("https://megachat.app/wave/$waveId?post_id=$wavePostId")
+            } else {
+                android.net.Uri.parse("https://megachat.app/wave/$waveId")
+            }
+            val bodyIntent = android.content.Intent(applicationContext, com.example.MainActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                data = bodyUri
+                putExtra("deep_link", bodyDeepLink)
+                putExtra("wave_id", waveId)
+                putExtra("post_id", wavePostId)
+                putExtra("notification_id", notificationId)
+                putExtra("notification_tag", notificationTag)
+                putExtra("notification_action", "view_wave_body")
+            }
+            val contentPendingIntent = android.app.PendingIntent.getActivity(
+                applicationContext,
+                notificationId + 10,
+                bodyIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+
+            val likeIntent = android.content.Intent(applicationContext, com.example.receiver.NotificationActionReceiver::class.java).apply {
+                action = com.example.receiver.NotificationActionReceiver.ACTION_LIKE_WAVE_POST
+                putExtra("post_id", wavePostId)
+                putExtra("wave_id", waveId)
+                putExtra("notification_id", notificationId)
+                putExtra("notification_tag", notificationTag)
+            }
+            val likePendingIntent = android.app.PendingIntent.getBroadcast(
+                applicationContext,
+                notificationId + 20,
+                likeIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+            val likeAction = androidx.core.app.NotificationCompat.Action.Builder(
+                com.example.R.drawable.ic_notification_heart,
+                "Like",
+                likePendingIntent
+            )
+                .setShowsUserInterface(false)
+                .build()
+
+            val viewWaveActionIntent = android.content.Intent(applicationContext, com.example.MainActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                data = android.net.Uri.parse("https://megachat.app/wave/$waveId?post_id=$wavePostId")
+                putExtra("deep_link", "/wave/$waveId#post=$wavePostId")
+                putExtra("wave_id", waveId)
+                putExtra("post_id", wavePostId)
+                putExtra("notification_id", notificationId)
+                putExtra("notification_tag", notificationTag)
+                putExtra("notification_action", "view_wave")
+            }
+            val viewWavePendingIntent = android.app.PendingIntent.getActivity(
+                applicationContext,
+                notificationId + 30,
+                viewWaveActionIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) android.app.PendingIntent.FLAG_IMMUTABLE else 0)
+            )
+            val viewWaveAction = androidx.core.app.NotificationCompat.Action.Builder(
+                com.example.R.drawable.ic_notification_bolt,
+                "View Wave",
+                viewWavePendingIntent
+            ).build()
+
+            val style = if (waveImageBitmap != null) {
+                androidx.core.app.NotificationCompat.BigPictureStyle()
+                    .bigPicture(waveImageBitmap)
+                    .setBigContentTitle(notificationTitleText)
+                    .setSummaryText(waveText)
+            } else {
+                androidx.core.app.NotificationCompat.BigTextStyle().bigText(waveText)
+            }
+
+            val builder = androidx.core.app.NotificationCompat.Builder(applicationContext, channelId)
+                .setSmallIcon(com.example.R.drawable.ic_notification_bolt)
+                .setColor(MegaNotificationHelper.DEEP_PURPLE_COLOR)
+                .setContentTitle(notificationTitleText)
+                .setContentText(waveText)
+                .apply {
+                    if (waveAvatarBitmap != null) {
+                        setLargeIcon(waveAvatarBitmap)
+                    } else if (waveImageBitmap != null) {
+                        setLargeIcon(waveImageBitmap)
+                    }
+                }
+                .setStyle(style)
+                .setPriority(androidx.core.app.NotificationCompat.PRIORITY_HIGH)
+                .setSound(defaultSoundUri)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(contentPendingIntent)
+                .addAction(likeAction)
+                .addAction(viewWaveAction)
+
+            try {
+                val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        this,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                } else true
+                if (hasPermission) {
+                    NotificationManagerCompat.from(this).notify(notificationTag, notificationId, builder.build())
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error posting wave notification: ${e.message}")
+            }
+            return
+        }
+
+        if (MegaNotificationHelper.isMissedCallNotificationType(type, status, mode)) {
+            com.example.audio.CallRingtoneController.stop()
+            com.example.telecom.IncomingCallTimeoutCoordinator.cancel(callId, roomName)
+            com.example.telecom.MegaCallTelecomManager.markCallEnded(callId, roomName)
+            com.example.ui.components.MegaCallNotificationHelper.cancelIncomingCallNotification(applicationContext, callId, roomName)
+            com.example.ui.components.CallActionEventBus.emit(
+                com.example.ui.components.CallIntentAction.DismissIncoming(callId = callId, roomName = roomName)
+            )
+            var resolvedName = rawSenderName.takeIf { !it.equals("MegaChat Go", ignoreCase = true) }.orEmpty()
+            var resolvedAvatar = rawSenderAvatar
+            if ((resolvedName.isBlank() || resolvedAvatar.isBlank()) && peerUserId.isNotBlank()) {
+                val fetchedProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        runCatching { com.example.network.SupabaseClient.fetchProfileById(peerUserId) }.getOrNull()
+                    }
+                }
+                if (fetchedProfile != null) {
+                    if (resolvedName.isBlank()) {
+                        resolvedName = fetchedProfile.full_name?.takeIf { it.isNotBlank() }
+                            ?: fetchedProfile.display_name?.takeIf { it.isNotBlank() }
+                            ?: fetchedProfile.username.orEmpty()
+                    }
+                    if (resolvedAvatar.isBlank()) {
+                        resolvedAvatar = fetchedProfile.avatar_url.orEmpty()
+                    }
+                }
+            }
+            val myUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
+                .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
+            val resolvedChatId = chatId.orEmpty().ifBlank {
+                if (myUid.isNotBlank() && peerUserId.isNotBlank()) {
+                    val s1 = com.example.network.SupabaseClient.ensureValidUuidString(myUid)
+                    val s2 = com.example.network.SupabaseClient.ensureValidUuidString(peerUserId)
+                    "chat_${listOf(s1, s2).sorted().joinToString("_")}"
+                } else ""
+            }
+            val missedCount = fcmData["missed_count"]?.toIntOrNull() ?: 1
+            com.example.ui.components.MegaCallNotificationHelper.showMissedCallNotification(
+                context = applicationContext,
+                callId = callId,
+                callerId = peerUserId,
+                callerName = resolvedName.ifBlank { "Missed Call" },
+                callerAvatar = resolvedAvatar,
+                isVideo = callType.contains("video", ignoreCase = true) || lowerType.contains("video", ignoreCase = true),
+                chatId = resolvedChatId,
+                action1 = action1.ifBlank { "Call Back" },
+                action2 = action2.ifBlank { "Message" },
+                missedCount = missedCount,
+                customBody = rawBody
+            )
+            return
+        }
+
+        if (type.equals("call_declined", true) || type.equals("call_cancelled", true)) {
+            com.example.audio.CallRingtoneController.stop()
+            com.example.telecom.IncomingCallTimeoutCoordinator.cancel(callId, roomName)
+            com.example.telecom.MegaCallTelecomManager.markCallEnded(callId, roomName)
+            com.example.ui.components.MegaCallNotificationHelper.cancelIncomingCallNotification(applicationContext, callId, roomName)
+            com.example.ui.components.CallActionEventBus.emit(
+                com.example.ui.components.CallIntentAction.DismissIncoming(callId = callId, roomName = roomName)
+            )
+            return
+        }
+
+        if (mode.equals("incoming", ignoreCase = true) ||
+            lowerType == "call" ||
+            lowerType == "video_call" ||
+            lowerType == "voice_call" ||
+            lowerType == "incoming_call" ||
+            type.contains("call", ignoreCase = true) ||
+            (callId.isNotBlank() && roomName.isNotBlank())
+        ) {
+            if (roomName.isBlank() && callId.isNotBlank()) {
+                val callRow = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        com.example.network.SupabaseClient.fetchCallById(callId)
+                    }
+                }
+                if (callRow != null) {
+                    if (roomName.isBlank()) roomName = callRow.room_name
+                    if (callRow.type.isNotBlank()) callType = callRow.type
+                }
+            }
+            val safeCallId = callId.ifBlank { "call_${System.currentTimeMillis()}" }
+            val resolvedRoom = roomName.ifBlank { safeCallId }
+            val resolvedCallType = if (callType.contains("video", ignoreCase = true) || lowerType.contains("video", ignoreCase = true)) "video" else "voice"
+            var resolvedName = rawSenderName.takeIf { !it.equals("MegaChat Go", ignoreCase = true) }.orEmpty()
+            var resolvedAvatar = rawSenderAvatar
+            if ((resolvedName.isBlank() || resolvedAvatar.isBlank()) && peerUserId.isNotBlank()) {
+                val fetchedProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        runCatching { com.example.network.SupabaseClient.fetchProfileById(peerUserId) }.getOrNull()
+                    }
+                }
+                if (fetchedProfile != null) {
+                    if (resolvedName.isBlank()) {
+                        resolvedName = fetchedProfile.full_name?.takeIf { it.isNotBlank() }
+                            ?: fetchedProfile.display_name?.takeIf { it.isNotBlank() }
+                            ?: fetchedProfile.username.orEmpty()
+                    }
+                    if (resolvedAvatar.isBlank()) {
+                        resolvedAvatar = fetchedProfile.avatar_url.orEmpty()
+                    }
+                }
+            }
+            Log.d("CALL_DEBUG", "MegaFCM incoming call received callId=$safeCallId room=$resolvedRoom caller=$peerUserId type=$resolvedCallType")
+            com.example.telecom.MegaCallTelecomManager.handleIncomingPushCall(
+                context = applicationContext,
+                callId = safeCallId,
+                callerId = peerUserId,
+                callerName = resolvedName.ifBlank { "Someone" },
+                callerAvatar = resolvedAvatar,
+                callType = resolvedCallType,
+                roomName = resolvedRoom,
+                action1 = action1.ifBlank { "Answer" },
+                action2 = action2.ifBlank { "Decline" }
+            )
+            return
+        }
+
+        val liveId = remoteMessage.data["live_id"]
+            ?: remoteMessage.data["liveId"]
+            ?: (if (type.equals("live", true) || type.equals("live_stream", true)) targetId else "")
+        if (type.equals("live", ignoreCase = true) ||
+            type.equals("live_stream", ignoreCase = true) ||
+            (liveId.isNotBlank() && type.contains("live", ignoreCase = true))
+        ) {
+            val hostId = remoteMessage.data["host_id"]
+                ?: remoteMessage.data["hostId"]
+                ?: peerUserId
+            var resolvedHostName = (remoteMessage.data["host_name"]
+                ?: remoteMessage.data["hostName"]
+                ?: rawSenderName)
+                .removeSuffix("is LIVE!")
+                .removeSuffix("is live!")
+                .trim()
+                .takeIf { !it.equals("MegaChat Go", ignoreCase = true) }
+                .orEmpty()
+            var resolvedHostAvatar = remoteMessage.data["host_avatar"]
+                ?: remoteMessage.data["hostAvatar"]
+                ?: rawSenderAvatar
+            if ((resolvedHostName.isBlank() || resolvedHostAvatar.isBlank()) && hostId.isNotBlank()) {
+                val fetchedProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        runCatching { com.example.network.SupabaseClient.fetchProfileById(hostId) }.getOrNull()
+                    }
+                }
+                if (fetchedProfile != null) {
+                    if (resolvedHostName.isBlank()) {
+                        resolvedHostName = fetchedProfile.full_name?.takeIf { it.isNotBlank() }
+                            ?: fetchedProfile.display_name?.takeIf { it.isNotBlank() }
+                            ?: fetchedProfile.username.orEmpty()
+                    }
+                    if (resolvedHostAvatar.isBlank()) {
+                        resolvedHostAvatar = fetchedProfile.avatar_url.orEmpty()
+                    }
+                }
+            }
+            val liveTitle = (remoteMessage.data["live_title"]
+                ?: remoteMessage.data["stream_title"]
+                ?: remoteMessage.data["body"]
+                ?: remoteMessage.data["title"]
+                ?: "Live now")
+                .takeIf { !it.equals("$resolvedHostName is LIVE!", ignoreCase = true) }
+                .orEmpty()
+                .ifBlank { "Live now" }
+
+            com.example.ui.components.MegaCallNotificationHelper.showLiveStreamNotification(
+                context = applicationContext,
+                liveId = liveId,
+                roomName = roomName,
+                hostId = hostId,
+                hostName = resolvedHostName.ifBlank { "Someone" },
+                hostAvatar = resolvedHostAvatar,
+                title = liveTitle
+            )
+            return
+        }
+
+        val isGroup = type.equals("group", ignoreCase = true) || remoteMessage.data["is_group"] == "true"
+        val isVerifiedPush = lowerType == "verified" || lowerType == "verification"
+        val isVerifyReminderPush = lowerType == "verify_reminder"
+        val parsedDataActions = MegaNotificationHelper.parsePushDataActions(remoteMessage.data["actions"])
+        val effectiveLinkUrl = when {
+            isVerifyReminderPush -> "/verification_insight"
+            isVerifiedPush -> "/profile"
+            else -> linkUrl
+        }
+        val effectiveTitle = when {
+            isVerifyReminderPush -> notificationTitle.takeIf { it.isNotBlank() && !it.equals("MegaChat Go", ignoreCase = true) }
+                ?: "Your Premium ends in 3 days! ⚠️"
+            isVerifiedPush -> notificationTitle
+            else -> senderName
+        }
+        val effectiveBody = when {
+            isVerifyReminderPush -> notificationBody.ifBlank { "Renew for P39 to keep your Deep Purple badge! 💜" }
+            isVerifiedPush -> notificationBody.ifBlank { notificationTitle }
+            else -> notificationBody
+        }
+        val isVerificationRelatedPush = isVerifiedPush || isVerifyReminderPush
+        val notificationId = when {
+            isVerifyReminderPush -> ("verify_reminder_${targetId.ifBlank { peerUserId }.ifBlank { "self" }}").hashCode()
+            isVerifiedPush -> ("verified_${targetId.ifBlank { peerUserId }.ifBlank { "self" }}").hashCode()
+            !chatId.isNullOrBlank() -> chatId.hashCode()
+            postId.isNotBlank() -> ("post_$postId").hashCode()
+            targetId.isNotBlank() -> ("target_$targetId").hashCode()
+            else -> System.currentTimeMillis().toInt()
+        }
+
+        if (effectiveBody.isNotBlank()) {
+            val builder = MegaNotificationHelper.buildFcmSystemMessageNotification(
+                context = applicationContext,
+                senderName = effectiveTitle,
+                messageText = effectiveBody,
+                chatId = if (isVerificationRelatedPush) null else chatId,
+                messageId = messageId,
+                senderAvatar = senderAvatar,
+                peerUserId = peerUserId,
+                linkUrl = effectiveLinkUrl,
+                type = type,
+                targetId = targetId,
+                msgType = msgType,
+                postId = postId,
+                action1 = action1,
+                action2 = action2,
+                action3 = action3,
+                mediaUrl = mediaUrl,
+                notificationId = notificationId,
+                isGroup = isGroup,
+                recordInHistory = !isVerificationRelatedPush,
+                dataActions = parsedDataActions,
+                chatThumbnail = thumbUrl
+            )
+
+            try {
+                val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        this,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                } else {
+                    true
+                }
+                if (hasPermission) {
+                    NotificationManagerCompat.from(this).notify(notificationId, builder.build())
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error posting notification: ${e.message}")
+            }
+        }
+    }
+
+    private fun cleanAvatarValue(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        return trimmed.takeIf {
+            it.isNotBlank() &&
+                !it.equals("null", ignoreCase = true) &&
+                !it.equals("none", ignoreCase = true) &&
+                !it.equals("undefined", ignoreCase = true) &&
+                !it.equals("MC", ignoreCase = true)
+        }
+    }
+
+    companion object {
+        private const val TAG = "MegaFCMService"
+        private val shownWavePostIds = java.util.Collections.synchronizedSet(java.util.LinkedHashSet<String>())
+    }
+}

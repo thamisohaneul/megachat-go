@@ -93,6 +93,9 @@ import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.OnlineGreen
 
+private const val TERMS_OF_SERVICE_URL = "https://sites.google.com/view/megachat-go/terms-of-service"
+private const val PRIVACY_POLICY_URL = "https://sites.google.com/view/megachat-go/privacy-policy"
+
 private enum class HelpSubScreen {
     MAIN,
     HELP_CENTRE,
@@ -125,7 +128,21 @@ fun HelpAndFeedbackSettingsScreen(
     onFeedbackSubmitted: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var currentSubScreen by remember { mutableStateOf(HelpSubScreen.MAIN) }
+    val openLegalUrlClean: (String, HelpSubScreen) -> Unit = { url, fallbackSubScreen ->
+        val cleanUrl = url.substringBefore("?authuser=").substringBefore("&authuser=").trim()
+        val launched = runCatching {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(cleanUrl)).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            currentSubScreen = fallbackSubScreen
+        }
+    }
 
     BackHandler {
         when (currentSubScreen) {
@@ -220,7 +237,7 @@ fun HelpAndFeedbackSettingsScreen(
             .testTag("help_and_feedback_screen")
     ) {
         HelpTopBar(
-            title = "Help and feedback",
+            title = com.example.data.LocalAppLanguage.current.localizedStrings.helpTitle,
             isDarkMode = profile.isDarkMode,
             backButtonTag = "help_settings_back_button",
             titleTag = "help_settings_header_title",
@@ -288,7 +305,7 @@ fun HelpAndFeedbackSettingsScreen(
                         primaryTextColor = primaryTextColor,
                         secondaryTextColor = secondaryTextColor,
                         testTag = "help_row_terms_of_service",
-                        onClick = { currentSubScreen = HelpSubScreen.TERMS_OF_SERVICE }
+                        onClick = { openLegalUrlClean(TERMS_OF_SERVICE_URL, HelpSubScreen.TERMS_OF_SERVICE) }
                     )
 
                     HorizontalDivider(
@@ -304,7 +321,7 @@ fun HelpAndFeedbackSettingsScreen(
                         primaryTextColor = primaryTextColor,
                         secondaryTextColor = secondaryTextColor,
                         testTag = "help_row_privacy_policy",
-                        onClick = { currentSubScreen = HelpSubScreen.PRIVACY_POLICY }
+                        onClick = { openLegalUrlClean(PRIVACY_POLICY_URL, HelpSubScreen.PRIVACY_POLICY) }
                     )
                 }
             }
@@ -736,7 +753,7 @@ private fun LynoAgentConversationScreen(
                 lower.contains("pin") || lower.contains("lock") ->
                     "To lock or unlock chats, head to Settings → Privacy → Chat lock. Once you create your PIN, you can search or pick any peep to protect that conversation."
                 lower.contains("data") || lower.contains("storage") || lower.contains("photo") ->
-                    "In Settings → Storage and data, you can toggle Data Saver ON to compress photos, check Network Usage (450.3 MB total), or set Media Upload & Auto-Download quality to Standard or HD."
+                    "In Settings → Storage and data, you can toggle Data Saver ON to compress photos, check Network Usage, or set Media Upload & Auto-Download quality to Standard or HD."
                 lower.contains("developer") || lower.contains("founder") || lower.contains("tebogo") || lower.contains("lyno") ->
                     "MegaChat Go and Lyno AI are developed by Tebogo Thamiso Seroke (born 14 May 2009 in Serowe, Botswana, age 17), Co-Founder & CEO of Lyno Platforms!"
                 else ->

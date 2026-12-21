@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -54,7 +55,8 @@ private enum class AccountSubScreen {
     PASSKEYS,
     EMAIL_ADDRESS,
     TWO_STEP_VERIFICATION,
-    PASSWORD_SECURITY_POLICY
+    PASSWORD_SECURITY_POLICY,
+    DELETE_ACCOUNT
 }
 
 /**
@@ -66,6 +68,9 @@ private enum class AccountSubScreen {
 fun AccountSettingsScreen(
     profile: UserProfileState,
     onOpenAuthScreen: () -> Unit,
+    onVerifyPassword: suspend (String) -> Boolean = { false },
+    onDeleteAccount: suspend (String) -> Result<Unit> = { Result.failure(Exception("Account deletion unavailable")) },
+    onAccountDeleted: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var currentSubScreen by remember { mutableStateOf(AccountSubScreen.MAIN) }
@@ -150,6 +155,17 @@ fun AccountSettingsScreen(
             return
         }
 
+        AccountSubScreen.DELETE_ACCOUNT -> {
+            DeleteAccountScreen(
+                profile = profile,
+                onVerifyPassword = onVerifyPassword,
+                onDeleteAccount = onDeleteAccount,
+                onAccountDeleted = onAccountDeleted,
+                onBack = { currentSubScreen = AccountSubScreen.MAIN }
+            )
+            return
+        }
+
         AccountSubScreen.MAIN -> Unit
     }
 
@@ -191,7 +207,7 @@ fun AccountSettingsScreen(
             Spacer(modifier = Modifier.width(8.dp))
 
             Text(
-                text = "Account",
+                text = com.example.data.LocalAppLanguage.current.localizedStrings.accountTitle,
                 fontFamily = InterFontFamily,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Medium,
@@ -281,6 +297,23 @@ fun AccountSettingsScreen(
             testTag = "account_row_two_step"
         )
 
+        // 4. Delete Account
+        AccountOptionRow(
+            title = "Delete Account",
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete Account",
+                    tint = Color(0xFFDC2626),
+                    modifier = Modifier.size(22.dp)
+                )
+            },
+            textColor = Color(0xFFDC2626),
+            iconBgColor = Color(0xFFDC2626).copy(alpha = 0.12f),
+            onClick = { currentSubScreen = AccountSubScreen.DELETE_ACCOUNT },
+            testTag = "account_row_delete_account"
+        )
+
         HorizontalDivider(thickness = 0.7.dp, color = dividerColor)
     }
 }
@@ -290,6 +323,7 @@ private fun AccountOptionRow(
     title: String,
     icon: @Composable () -> Unit,
     textColor: Color,
+    iconBgColor: Color = DeepPurplePrimary.copy(alpha = 0.14f),
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -305,7 +339,7 @@ private fun AccountOptionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(DeepPurplePrimary.copy(alpha = 0.14f)),
+                .background(iconBgColor),
             contentAlignment = Alignment.Center
         ) {
             icon()

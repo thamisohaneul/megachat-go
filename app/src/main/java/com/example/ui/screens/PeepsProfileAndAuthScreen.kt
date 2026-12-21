@@ -5,18 +5,40 @@ import com.example.ui.components.ProfileQrCodeHelper
 import com.example.ui.components.ProfileQrCameraScannerDialog
 import com.example.ui.components.GenuineProfileQrCanvas
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.BottomSheetDefaults
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.data.Profile
+import com.example.data.allMedia
 import com.megachatgo.data.Supabase
 import com.example.network.SupabaseClient
+import com.example.data.RepostEntity
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import com.example.ui.components.LiveHeartBubblesEffect
+import com.example.ui.components.CommentHeartLikeButton
+import com.example.ui.components.megaStyledCommentBubble
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Link
 import io.github.`jan-tennert`.supabase.auth.providers.builtin.Email
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import androidx.compose.foundation.Canvas
@@ -26,6 +48,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,9 +63,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -71,13 +98,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PeopleOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -88,7 +121,12 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.mutableStateListOf
@@ -100,6 +138,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.Email
@@ -134,8 +173,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.material.ExperimentalMaterialApi
+import androidx.compose.material.pullrefresh.pullRefresh
+import androidx.compose.material.pullrefresh.rememberPullRefreshState
+import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.shadow
@@ -145,6 +190,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -186,6 +232,8 @@ import com.example.data.PostCommentItem
 import com.example.data.StoryEntity
 import com.example.data.UpdatePostEntity
 import com.example.data.UserProfileState
+import com.example.network.ActiveLiveStreamState
+import com.example.network.LiveStreamRow
 import com.example.ui.components.ChatBackgroundSettingsSection
 import com.example.ui.components.FullScreenMediaViewerModal
 import com.example.ui.components.MegaAvatar
@@ -197,6 +245,10 @@ import com.example.ui.components.buildProfilePostsList
 import com.example.ui.components.resolveDrawableId
 import com.example.ui.components.resolveVisibleProfileAvatar
 import com.example.ui.components.saveMediaToGallery
+import io.livekit.android.compose.ui.ScaleType
+import io.livekit.android.compose.ui.VideoTrackView
+import io.livekit.android.room.Room
+import io.livekit.android.room.track.VideoTrack
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.DeepPurpleSecondary
 import com.example.ui.theme.InterFontFamily
@@ -217,11 +269,12 @@ fun PeepsScreen(
     onSearchQueryChange: (String) -> Unit,
     onToggleAddPeep: (PeepEntity) -> Unit,
     onAddCustomPeep: (String, String, String, String) -> Unit = { _, _, _, _ -> },
-    onMessagePeep: (String) -> Unit,
+    onMessagePeep: (PeepEntity) -> Unit,
     onPeepClick: (PeepEntity) -> Unit = {},
     onStoryClick: (StoryEntity) -> Unit = {},
     onAddStory: (String, String) -> Unit = { _, _ -> },
-    onOpenNotificationsScreen: (() -> Unit)? = null
+    onOpenNotificationsScreen: (() -> Unit)? = null,
+    followsPairs: List<Pair<String, String>> = emptyList()
 ) {
     val filteredPeeps = remember(peeps, searchQuery, userProfile) {
         val currHandle = userProfile.handle.removePrefix("@").lowercase(java.util.Locale.US)
@@ -268,7 +321,7 @@ fun PeepsScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Peeps",
+                    text = com.example.data.LocalAppLanguage.current.localizedStrings.peepsTab,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onBackground
@@ -281,6 +334,8 @@ fun PeepsScreen(
             }
 
         }
+
+        com.example.ui.components.ConnectivityBanner()
 
         // Search Bar
         Surface(
@@ -307,7 +362,7 @@ fun PeepsScreen(
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Search peeps to connect...",
+                            text = com.example.data.LocalAppLanguage.current.localizedStrings.searchPeepsPlaceholder,
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -389,28 +444,77 @@ fun PeepsScreen(
                     }
                 } else {
                     items(filteredPeeps, key = { it.id }) { peep ->
+                        val fCount = followsPairs.count { it.second == peep.id }.toLong()
+                        val fgCount = followsPairs.count { it.first == peep.id }.toLong()
+                        val nowMs = remember { System.currentTimeMillis() }
+                        val peepHandleNorm = remember(peep.handle) { peep.handle.trim().lowercase().removePrefix("@") }
+                        val peepNameNorm = remember(peep.name) { peep.name.trim().lowercase() }
+                        val myHandleNorm = remember(userProfile.handle) { userProfile.handle.trim().lowercase().removePrefix("@") }
+                        val isSelfRow = remember(peep, userProfile) {
+                            (myHandleNorm.isNotBlank() && (peepHandleNorm == myHandleNorm || peepHandleNorm.replace("_", "") == myHandleNorm.replace("_", ""))) ||
+                                peep.id == userProfile.id ||
+                                peep.linkedChatId.startsWith("chat_self")
+                        }
+                        val peepStories = remember(stories, peep.id, peepHandleNorm, peepNameNorm, isSelfRow, userProfile) {
+                            stories.filter { st ->
+                                st.isActive && !com.example.data.isStoryExpired(st.expiresAt, nowMs) && run {
+                                    if (isSelfRow) {
+                                        com.example.data.isSelfStoryEntity(st, userProfile.id, userProfile.handle, userProfile.name)
+                                    } else {
+                                        val stHandle = st.userHandle.removePrefix("@").trim().lowercase()
+                                        val stName = st.userName.replace("(You)", "").replace("Your Story", "").trim().lowercase()
+                                        val normStUid = st.userId.removePrefix("peep_")
+                                        val normPeepUid = peep.id.removePrefix("peep_")
+                                        (peepHandleNorm.isNotBlank() && stHandle == peepHandleNorm) ||
+                                            (normPeepUid.isNotBlank() && normStUid == normPeepUid) ||
+                                            (peepNameNorm.isNotBlank() && stName == peepNameNorm)
+                                    }
+                                }
+                            }
+                        }
+                        val peepHasStoryRing = peepStories.isNotEmpty() || peep.hasStory
+                        val peepIsStoryViewed = peepStories.isNotEmpty() && peepStories.all { it.isViewed }
+                        val cleanMyIdForFollow = userProfile.id.removePrefix("peep_").trim()
+                        val cleanPeepIdForFollow = peep.id.removePrefix("peep_").trim()
+                        val isFollowedByPairs = cleanMyIdForFollow.isNotBlank() && followsPairs.any {
+                            it.first.removePrefix("peep_").trim().equals(cleanMyIdForFollow, ignoreCase = true) &&
+                                it.second.removePrefix("peep_").trim().equals(cleanPeepIdForFollow, ignoreCase = true)
+                        }
+                        val effectivePeep = if (!peep.isAdded && isFollowedByPairs) {
+                            peep.copy(isAdded = true, isRequested = false)
+                        } else {
+                            peep
+                        }
                         PeepListItem(
-                            peep = peep,
+                            peep = effectivePeep,
                             userProfile = userProfile,
-                            onClick = { onPeepClick(peep) },
-                            onToggleAdd = { onToggleAddPeep(peep) },
+                            followersCount = fCount,
+                            followingCount = fgCount,
+                            hasStoryRing = peepHasStoryRing,
+                            isStoryViewed = peepIsStoryViewed,
+                            onAvatarClick = if (peepStories.isNotEmpty()) {
+                                {
+                                    val targetStory = peepStories.firstOrNull { !it.isViewed } ?: peepStories.first()
+                                    onStoryClick(targetStory)
+                                }
+                            } else null,
+                            onClick = { onPeepClick(effectivePeep) },
+                            onToggleAdd = { onToggleAddPeep(effectivePeep) },
                             onMessage = {
                                 val isSelf = run {
-                                    val peepHandleNorm = peep.handle.trim().lowercase().removePrefix("@")
-                                    val userHandleNorm = userProfile.handle.trim().lowercase().removePrefix("@")
-                                    val peepNameNorm = peep.name.trim().lowercase()
                                     val userNameNorm = userProfile.fullName.ifBlank { userProfile.name }.trim().lowercase()
                                     val emailPrefix = userProfile.email.substringBefore("@").trim().lowercase()
-                                    (userHandleNorm.isNotBlank() && (peepHandleNorm == userHandleNorm || peepHandleNorm.replace("_", "") == userHandleNorm.replace("_", ""))) ||
+                                    isSelfRow ||
                                     (userNameNorm.isNotBlank() && peepNameNorm == userNameNorm) ||
                                     (emailPrefix.isNotBlank() && (peepHandleNorm == emailPrefix || peepNameNorm == emailPrefix)) ||
-                                    peep.id == userProfile.id ||
-                                    peep.linkedChatId.startsWith("chat_self") ||
-                                    peep.id.removePrefix("peep_").equals(userHandleNorm, ignoreCase = true) ||
-                                    peep.id.removePrefix("peep_acc_").equals(userHandleNorm, ignoreCase = true)
+                                    peep.id.removePrefix("peep_").equals(myHandleNorm, ignoreCase = true) ||
+                                    peep.id.removePrefix("peep_acc_").equals(myHandleNorm, ignoreCase = true)
                                 }
-                                val targetChatId = if (isSelf) "chat_self" else peep.linkedChatId
-                                onMessagePeep(targetChatId)
+                                if (isSelf) {
+                                    onMessagePeep(effectivePeep.copy(linkedChatId = "chat_self"))
+                                } else {
+                                    onMessagePeep(effectivePeep)
+                                }
                             }
                         )
                     }
@@ -459,6 +563,11 @@ private fun PeepListItem(
     peep: PeepEntity,
     userProfile: UserProfileState = UserProfileState(),
     showFollowButton: Boolean = true,
+    followersCount: Long = 0L,
+    followingCount: Long = 0L,
+    hasStoryRing: Boolean = peep.hasStory,
+    isStoryViewed: Boolean = false,
+    onAvatarClick: (() -> Unit)? = null,
     onClick: () -> Unit = {},
     onToggleAdd: () -> Unit,
     onMessage: () -> Unit
@@ -504,6 +613,7 @@ private fun PeepListItem(
             Box(
                 modifier = Modifier
                     .size(52.dp)
+                    .then(if (onAvatarClick != null) Modifier.clickable(onClick = onAvatarClick) else Modifier)
                     .testTag("peep_avatar_box_${peep.id}"),
                 contentAlignment = Alignment.Center
             ) {
@@ -512,7 +622,8 @@ private fun PeepListItem(
                     name = peep.name,
                     size = 50.dp,
                     isOnline = peep.isOnline,
-                    hasStoryRing = false,
+                    hasStoryRing = hasStoryRing,
+                    isStoryViewed = isStoryViewed,
                     onlineDotSize = 13.dp
                 )
             }
@@ -520,31 +631,22 @@ private fun PeepListItem(
             Column(
                 modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = peep.name,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (peep.isVerified) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.Verified,
-                            contentDescription = "Verified Profile",
-                            tint = DeepPurplePrimary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-                val formattedFollowers = formatCompactFollowersCount(computePeepFollowersRawCount(peep))
+                com.example.ui.components.OwnerNameBadge(
+                    name = peep.name,
+                    isVerified = peep.isOwner || peep.isVerified,
+                    isOwner = peep.isOwner,
+                    handle = peep.handle,
+                    userId = peep.id,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    badgeSize = 16.dp
+                )
+                val formattedFollowers = formatCompactFollowersCount(followersCount)
+                val formattedFollowing = formatCompactFollowersCount(followingCount)
                 val cleanHandle = if (peep.handle.startsWith("@")) peep.handle else "@${peep.handle.ifBlank { "user" }}"
                 Text(
-                    text = "$cleanHandle • $formattedFollowers followers • ${peep.mutualCount} mutual peeps",
+                    text = "$cleanHandle • $formattedFollowers followers • $formattedFollowing following",
                     fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -594,11 +696,12 @@ private fun PeepListItem(
                             .height(34.dp)
                             .testTag("peep_follow_button_${peep.id}")
                     ) {
+                        val peepCardStrings = com.example.data.LocalAppLanguage.current.localizedStrings
                         Text(
                             text = when {
-                                peep.isAdded -> "Following"
-                                peep.isRequested -> "Requested"
-                                else -> "Follow"
+                                peep.isAdded -> peepCardStrings.followingLabel
+                                peep.isRequested -> peepCardStrings.requestsLabel
+                                else -> peepCardStrings.followLabel
                             },
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold
@@ -642,12 +745,86 @@ private fun drawableResIdToName(drawableResId: Int?): String = when (drawableRes
     else -> ""
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AnimatedLivePostsPlaceholder(
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "posts_live_anim")
+    val alphaAnim by infiniteTransition.animateFloat(
+        initialValue = 0.5f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "alpha"
+    )
+    val scaleAnim by infiniteTransition.animateFloat(
+        initialValue = 0.97f,
+        targetValue = 1.03f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scale"
+    )
+
+    Surface(
+        color = DeepPurplePrimary.copy(alpha = 0.08f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.5.dp, DeepPurplePrimary.copy(alpha = 0.45f * alphaAnim)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 20.dp)
+            .graphicsLayer {
+                scaleX = scaleAnim
+                scaleY = scaleAnim
+            }
+            .testTag("profile_posts_animated_placeholder")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 36.dp, horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(60.dp)
+                    .clip(CircleShape)
+                    .background(DeepPurplePrimary.copy(alpha = 0.15f * alphaAnim)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.GridView,
+                    contentDescription = null,
+                    tint = DeepPurplePrimary.copy(alpha = alphaAnim),
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "No posts yet",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = DeepPurplePrimary.copy(alpha = alphaAnim),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("profile_posts_empty_text")
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterialApi::class)
 @Composable
 fun ProfileScreen(
     profile: UserProfileState,
     posts: List<UpdatePostEntity>,
+    reposts: List<RepostEntity> = emptyList(),
     allPeeps: List<PeepEntity> = emptyList(),
+    stories: List<StoryEntity> = emptyList(),
+    onStoryClick: (StoryEntity) -> Unit = {},
     postComments: Map<String, List<PostCommentItem>> = emptyMap(),
     isRefreshing: Boolean = false,
     onRefresh: () -> Unit = {},
@@ -664,6 +841,8 @@ fun ProfileScreen(
     onSelectPeep: ((PeepEntity) -> Unit)? = null,
     onToggleLikePost: ((UpdatePostEntity) -> Unit)? = null,
     onAddCommentToPost: ((UpdatePostEntity, String) -> Unit)? = null,
+    onEditCommentOnPost: ((String, String, String) -> Unit)? = null,
+    onDeleteCommentOnPost: ((UpdatePostEntity, String) -> Unit)? = null,
     onDeletePost: ((String) -> Unit)? = null,
     onRepostPost: ((UpdatePostEntity) -> Unit)? = null,
     onAddToStoryFromPost: ((UpdatePostEntity) -> Unit)? = null,
@@ -672,6 +851,9 @@ fun ProfileScreen(
     onOpenCreatePostScreen: (() -> Unit)? = null,
     onOpenCreateStoryScreen: (() -> Unit)? = null,
     onCreatePostFull: ((String, String, Boolean, String, AudiencePrivacyOption) -> Unit)? = null,
+    onPublishCreatePost: (suspend (caption: String, mediaItems: List<Pair<Uri, Boolean>>, onProgressUpdate: (Int, Int) -> Unit) -> Result<UpdatePostEntity>)? = null,
+    onStartPublishCreatePost: ((caption: String, mediaItems: List<Pair<Uri, Boolean>>) -> Unit)? = null,
+    onNavigateToUpdates: () -> Unit = {},
     onAddStoryWithImage: ((String, String, String, AudiencePrivacyOption, List<String>) -> Unit)? = null,
     onAddStoryFull: ((String, String, String, AudiencePrivacyOption, List<String>, String, String, String, String) -> Unit)? = null,
     onClaimDailyLogin: (() -> Unit)? = null,
@@ -681,14 +863,37 @@ fun ProfileScreen(
     onBoostStory24h: (() -> Unit)? = null,
     onPurchaseVerifiedBadge: (() -> Unit)? = null,
     onSubScreenFullScreenChanged: ((Boolean) -> Unit)? = null,
-    followerIds: Set<String> = emptySet()
+    onOpenPostDetail: ((String) -> Unit)? = null,
+    followerIds: Set<String> = emptySet(),
+    followsPairs: List<Pair<String, String>> = emptyList(),
+    isViewedProfilePrivate: Boolean? = null,
+    activeLiveStreams: List<LiveStreamRow> = emptyList(),
+    currentLiveStream: ActiveLiveStreamState? = null,
+    liveCoverRoom: Room? = null,
+    liveCoverLiveId: String? = null,
+    liveCoverVideoTrack: VideoTrack? = null,
+    onRequestLiveCoverPreview: (LiveStreamRow) -> Unit = {},
+    onJoinLiveStream: (LiveStreamRow) -> Unit = {},
+    onUploadCoverPhoto: (Uri) -> Unit = {},
+    onRemoveCoverPhoto: () -> Unit = {},
+    onRefreshOrEnsureProfileQr: () -> Unit = {},
+    onOpenGetVerifiedScreen: () -> Unit = {},
+    activelyBannedUserIds: Set<String> = emptySet(),
+    bannedUntilByUserId: Map<String, String?> = emptyMap()
 ) {
     var internalSelectedPeep by remember(viewedPeep?.id) { mutableStateOf<PeepEntity?>(null) }
-    val activePeep = internalSelectedPeep ?: viewedPeep
+    val rawActivePeep = internalSelectedPeep ?: viewedPeep
+    val activePeep = remember(rawActivePeep, allPeeps) {
+        rawActivePeep?.let { target ->
+            allPeeps.find { it.id == target.id } ?: target
+        }
+    }
     var showEditDialog by remember { mutableStateOf(false) }
     var showProfilePlusMenu by remember { mutableStateOf(false) }
     var showProfileCreatePostScreen by remember { mutableStateOf(false) }
+    var showProfileStoryMediaPicker by remember { mutableStateOf(false) }
     var showProfileCreateStoryScreen by remember { mutableStateOf(false) }
+    var profileStorySelection by remember { mutableStateOf<List<Pair<Uri, Boolean>>>(emptyList()) }
     var selectedSection by remember(activePeep?.id) { mutableStateOf(ProfileTabSection.POSTS) }
     var activeViewedMediaItem by remember { mutableStateOf<ViewableMediaItem?>(null) }
     var activeCommentPostId by remember { mutableStateOf<String?>(null) }
@@ -700,20 +905,78 @@ fun ProfileScreen(
     val isViewingPeep = activePeep != null
     var editedPeepNameOverride by remember(activePeep?.id) { mutableStateOf<String?>(null) }
     var showPeepMoreMenu by remember { mutableStateOf(false) }
+    var showReportProfileSheetLocal by remember { mutableStateOf(false) }
+    var showOwnerWarnProfileSheetLocal by remember { mutableStateOf(false) }
+    var showBlockProfileConfirmLocal by remember { mutableStateOf(false) }
+    var showUnblockProfileConfirmLocal by remember { mutableStateOf(false) }
+    var isProfileBlockedByMeLocal by remember(activePeep?.id) { mutableStateOf(false) }
     var showEditPeepNameDialog by remember { mutableStateOf(false) }
     var showSharePeepFullScreen by remember { mutableStateOf(false) }
     var showShareProfileSheet by remember { mutableStateOf(false) }
     var showCameraScannerDialog by remember { mutableStateOf(false) }
-    var showGroupsInCommonDialog by remember { mutableStateOf(false) }
+    var showAllFollowersList by remember { mutableStateOf(false) }
+    var showAllFollowingList by remember { mutableStateOf(false) }
+    var showCoverOptionsDialog by remember { mutableStateOf(false) }
+    var pendingCoverCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var localCoverOverrideUrl by remember(profile.coverUrl, activePeep?.id) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val coverGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            localCoverOverrideUrl = uri.toString()
+            onUploadCoverPhoto(uri)
+        }
+    }
+
+    val coverCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val capturedUri = pendingCoverCameraUri
+        if (success && capturedUri != null) {
+            localCoverOverrideUrl = capturedUri.toString()
+            onUploadCoverPhoto(capturedUri)
+        }
+    }
+
+    val launchCoverCamera = {
+        runCatching {
+            val file = java.io.File(context.cacheDir, "cover_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingCoverCameraUri = uri
+            coverCameraLauncher.launch(uri)
+        }.onFailure {
+            Toast.makeText(context, "Unable to open camera", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val coverCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean ->
+        if (granted) {
+            launchCoverCamera()
+        } else {
+            Toast.makeText(context, "Camera permission required to take cover photo", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val profileScrollState = rememberScrollState()
+    val pullRefreshState = rememberPullRefreshState(
+        refreshing = isRefreshing,
+        onRefresh = onRefresh
+    )
 
     val isProfileSubScreenFullScreen = showProfileCreatePostScreen ||
+        showProfileStoryMediaPicker ||
         showProfileCreateStoryScreen ||
         showSharePeepFullScreen ||
         showShareProfileSheet ||
         showCameraScannerDialog ||
         activeCommentPostId != null ||
+        showAllFollowersList ||
+        showAllFollowingList ||
         (activeViewedMediaItem != null && activeViewedMediaItem?.isProfilePicture == false)
 
     androidx.compose.runtime.LaunchedEffect(isProfileSubScreenFullScreen) {
@@ -875,6 +1138,9 @@ fun ProfileScreen(
     if (showProfileCreatePostScreen) {
         CreatePostScreen(
             userProfile = profile,
+            peeps = allPeeps,
+            onPublishMediaPost = onPublishCreatePost,
+            onStartBackgroundPublish = onStartPublishCreatePost,
             onPublishPost = { content, location, includePhoto, imageResOrUri, audience ->
                 onCreatePostFull?.invoke(content, location, includePhoto, imageResOrUri, audience)
                 showProfileCreatePostScreen = false
@@ -884,6 +1150,11 @@ fun ProfileScreen(
                 showProfileCreatePostScreen = false
                 onSubScreenFullScreenChanged?.invoke(false)
             },
+            onNavigateToUpdates = {
+                showProfileCreatePostScreen = false
+                onSubScreenFullScreenChanged?.invoke(false)
+                onNavigateToUpdates()
+            },
             onBack = {
                 showProfileCreatePostScreen = false
                 onSubScreenFullScreenChanged?.invoke(false)
@@ -892,26 +1163,59 @@ fun ProfileScreen(
         return
     }
 
+    if (showProfileStoryMediaPicker) {
+        StoryMediaPickerScreen(
+            initialSelection = profileStorySelection,
+            onMediaConfirmed = { selected ->
+                profileStorySelection = selected
+                showProfileStoryMediaPicker = false
+                showProfileCreateStoryScreen = true
+            },
+            onBack = {
+                profileStorySelection = emptyList()
+                showProfileStoryMediaPicker = false
+                onSubScreenFullScreenChanged?.invoke(false)
+            }
+        )
+        return
+    }
+
     if (showProfileCreateStoryScreen) {
+        val chosenUris = profileStorySelection.map { it.first.toString() }
+        val chosenType = when {
+            profileStorySelection.isEmpty() -> "none"
+            profileStorySelection.any { it.second } -> "video"
+            else -> "photo"
+        }
         CreateStoryScreen(
             userProfile = profile,
             allPeeps = allPeeps,
+            initialMediaUris = chosenUris,
+            initialMediaType = chosenType,
+            onOpenMediaPicker = {
+                showProfileCreateStoryScreen = false
+                showProfileStoryMediaPicker = true
+            },
             onPublishStory = { caption, location, imageResOrUri, audience, mentions ->
                 onAddStoryWithImage?.invoke(caption, location, imageResOrUri, audience, mentions)
+                profileStorySelection = emptyList()
                 showProfileCreateStoryScreen = false
                 onSubScreenFullScreenChanged?.invoke(false)
             },
             onPublishStoryFull = { caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData ->
                 onAddStoryFull?.invoke(caption, location, imageResOrUri, audience, mentions, filter, drawing, stickers, mentionsData)
                     ?: onAddStoryWithImage?.invoke(caption, location, imageResOrUri, audience, mentions)
+                profileStorySelection = emptyList()
                 showProfileCreateStoryScreen = false
                 onSubScreenFullScreenChanged?.invoke(false)
             },
             onDeleteStory = {
+                profileStorySelection = emptyList()
                 showProfileCreateStoryScreen = false
                 onSubScreenFullScreenChanged?.invoke(false)
             },
             onBack = {
+                profileStorySelection = emptyList()
                 showProfileCreateStoryScreen = false
                 onSubScreenFullScreenChanged?.invoke(false)
             }
@@ -1052,38 +1356,292 @@ fun ProfileScreen(
         )
     }
 
-    // Users who followed this profile
-    val followersForProfile = remember(sourcePeeps, activePeep?.id, activePeep?.isAdded, followerIds, currentUserAsPeep, profile) {
-        val rawList = if (activePeep != null) {
-            val others = sourcePeeps.filter { it.id != activePeep.id }
-            val shift = (activePeep.id.hashCode().let { kotlin.math.abs(it) }) % others.size.coerceAtLeast(1)
-            val baseList = others.drop(shift) + others.take(shift)
-            if (activePeep.isAdded) {
-                listOf(currentUserAsPeep) + baseList.filter { it.id != currentUserAsPeep.id }
-            } else {
-                baseList.filter { it.id != currentUserAsPeep.id }
-            }
+    // Users who followed this profile & users this profile is following
+    val currentUserId = profile.id.trim()
+    val targetUserId = (activePeep?.id ?: profile.id).trim()
+    val profileUserId = targetUserId
+    val isOwnProfile = remember(activePeep, currentUserId, profileUserId, profile.handle) {
+        if (activePeep == null) {
+            true
         } else {
-            // For self, use actual followerIds
-            sourcePeeps.filter { it.id in followerIds }
+            val idsMatch = currentUserId.isNotBlank() && profileUserId.equals(currentUserId, ignoreCase = true)
+            val myH = profile.handle.trim().lowercase().removePrefix("@")
+            val peepH = activePeep.handle.trim().lowercase().removePrefix("@")
+            idsMatch || (myH.isNotBlank() && peepH == myH && currentUserId.isBlank())
         }
-        rawList.distinctBy { it.id }
-            .filterNot { it.id == profile.id || it.handle.equals(profile.handle, ignoreCase = true) || it.name.equals(profile.name, ignoreCase = true) }
+    }
+    val isFollowingTarget = remember(currentUserId, profileUserId, activePeep?.isAdded, allPeeps, followsPairs) {
+        (activePeep?.isAdded == true) ||
+            (profileUserId.isNotBlank() && allPeeps.any { it.id == profileUserId && it.isAdded }) ||
+            (currentUserId.isNotBlank() && profileUserId.isNotBlank() && followsPairs.any {
+                it.first.equals(currentUserId, ignoreCase = true) && it.second.equals(profileUserId, ignoreCase = true)
+            })
+    }
+    var remoteTargetIsPrivate by remember(targetUserId, isViewedProfilePrivate, profile.isPrivateAccount, isOwnProfile) {
+        mutableStateOf(
+            when {
+                isViewedProfilePrivate != null -> isViewedProfilePrivate
+                isOwnProfile -> profile.isPrivateAccount
+                else -> SupabaseClient.getCachedProfileIsPrivate(targetUserId) ?: false
+            }
+        )
+    }
+    var remoteTargetCoverUrl by remember(targetUserId, activePeep?.coverUrl, profile.coverUrl, isOwnProfile) {
+        mutableStateOf(
+            if (isOwnProfile) profile.coverUrl
+            else activePeep?.coverUrl.orEmpty()
+        )
+    }
+    val cleanTargetUserId = targetUserId.removePrefix("peep_").trim()
+    val knownBannedLocally = !isOwnProfile && cleanTargetUserId.isNotBlank() && cleanTargetUserId in activelyBannedUserIds
+    var remoteTargetIsBanned by remember(targetUserId, isOwnProfile, knownBannedLocally) {
+        mutableStateOf(knownBannedLocally)
+    }
+    var remoteTargetBannedUntil by remember(targetUserId, isOwnProfile, knownBannedLocally) {
+        mutableStateOf(if (knownBannedLocally) bannedUntilByUserId[cleanTargetUserId] else null)
+    }
+    LaunchedEffect(targetUserId, activePeep?.handle, isOwnProfile, isViewedProfilePrivate, profile.isPrivateAccount, profile.coverUrl, knownBannedLocally) {
+        if (isViewedProfilePrivate != null) {
+            remoteTargetIsPrivate = isViewedProfilePrivate
+            if (isOwnProfile) {
+                remoteTargetCoverUrl = profile.coverUrl
+                remoteTargetIsBanned = false
+                remoteTargetBannedUntil = null
+                return@LaunchedEffect
+            }
+        } else if (isOwnProfile) {
+            remoteTargetIsPrivate = profile.isPrivateAccount
+            remoteTargetCoverUrl = profile.coverUrl
+            remoteTargetIsBanned = false
+            remoteTargetBannedUntil = null
+            return@LaunchedEffect
+        }
+        if (targetUserId.isBlank()) return@LaunchedEffect
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val remoteProf = if (SupabaseClient.isValidUuid(targetUserId)) {
+                    SupabaseClient.fetchProfileById(targetUserId)
+                } else {
+                    val cleanHandle = activePeep?.handle?.removePrefix("@")?.trim().orEmpty()
+                    if (cleanHandle.isNotBlank()) SupabaseClient.fetchProfileByUsername(cleanHandle) else null
+                }
+                if (remoteProf != null) {
+                    val priv = (remoteProf.is_private == true) || (remoteProf.is_private_account == true)
+                    val cov = remoteProf.cover_url?.trim().orEmpty()
+                    val bannedActive = remoteProf.is_owner != true &&
+                        com.example.security.ModerationConstants.isUserActivelyBanned(
+                            isBanned = remoteProf.is_banned,
+                            bannedUntil = remoteProf.banned_until
+                        )
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (isViewedProfilePrivate == null) {
+                            remoteTargetIsPrivate = priv
+                        }
+                        if (cov.isNotBlank()) {
+                            remoteTargetCoverUrl = cov
+                        }
+                        remoteTargetIsBanned = bannedActive
+                        remoteTargetBannedUntil = remoteProf.banned_until
+                    }
+                }
+            }
+            // Check own block status for this profile
+            if (!isOwnProfile && SupabaseClient.isValidUuid(profile.id) && SupabaseClient.isValidUuid(targetUserId)) {
+                val blocked = com.example.network.BlockedUsersApi.isBlockedByMe(profile.id, targetUserId).getOrDefault(false)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    isProfileBlockedByMeLocal = blocked
+                }
+            }
+        }
+    }
+    val isTargetAccountPrivate = if (isOwnProfile) profile.isPrivateAccount else remoteTargetIsPrivate
+    val shouldHidePrivatePostsGrid = isTargetAccountPrivate && !isFollowingTarget && !isOwnProfile
+
+    val allKnownAccounts = remember(sourcePeeps, currentUserAsPeep, profile.id) {
+        (sourcePeeps + currentUserAsPeep).distinctBy { it.id }
+    }
+    var fetchedFollowerAccounts by remember(targetUserId) {
+        mutableStateOf(
+            com.example.data.LikesAndCommentsCache.getFollowAccountsCache(context, targetUserId, "followers")
+        )
+    }
+    var fetchedFollowingAccounts by remember(targetUserId) {
+        mutableStateOf(
+            com.example.data.LikesAndCommentsCache.getFollowAccountsCache(context, targetUserId, "following")
+        )
     }
 
-    // Users this profile is following
-    val followingForProfile = remember(sourcePeeps, activePeep?.id, profile) {
-        val rawList = if (activePeep != null) {
-            // Fallback for others
-            val others = sourcePeeps.filter { it.id != activePeep.id }.reversed()
-            val shift = ((activePeep.id.hashCode().let { kotlin.math.abs(it) }) + 2) % others.size.coerceAtLeast(1)
-            others.drop(shift) + others.take(shift)
-        } else {
-            // For self, show all peeps that the user is currently following
-            sourcePeeps.filter { it.isAdded }
+    val followersForProfile = remember(allKnownAccounts, targetUserId, followsPairs, followerIds, fetchedFollowerAccounts) {
+        val fIds = followsPairs.filter { it.second == targetUserId }.map { it.first }.toSet()
+        val combinedIds = if (targetUserId == profile.id) (fIds + followerIds) else fIds
+        val matchedPeeps = allKnownAccounts.filter { it.id in combinedIds && it.id != targetUserId }
+        val merged = (matchedPeeps + fetchedFollowerAccounts)
+            .filter { it.id != targetUserId }
+            .distinctBy { it.id }
+        if (merged.isNotEmpty() && combinedIds.isEmpty()) merged
+        else if (matchedPeeps.isNotEmpty()) (matchedPeeps + fetchedFollowerAccounts.filter { it.id in combinedIds }).distinctBy { it.id }
+        else fetchedFollowerAccounts.filter { it.id != targetUserId }
+    }
+
+    val followingForProfile = remember(allKnownAccounts, targetUserId, followsPairs, fetchedFollowingAccounts) {
+        val fIds = followsPairs.filter { it.first == targetUserId }.map { it.second }.toSet()
+        val combinedIds = if (targetUserId == profile.id && fIds.isEmpty()) {
+            allKnownAccounts.filter { it.isAdded && it.id != targetUserId }.map { it.id }.toSet()
+        } else fIds
+        val matchedPeeps = allKnownAccounts.filter { it.id in combinedIds && it.id != targetUserId }
+        val merged = (matchedPeeps + fetchedFollowingAccounts)
+            .filter { it.id != targetUserId }
+            .distinctBy { it.id }
+        if (merged.isNotEmpty() && combinedIds.isEmpty()) merged
+        else if (matchedPeeps.isNotEmpty()) (matchedPeeps + fetchedFollowingAccounts.filter { it.id in combinedIds }).distinctBy { it.id }
+        else fetchedFollowingAccounts.filter { it.id != targetUserId }
+    }
+
+    LaunchedEffect(targetUserId, followersForProfile) {
+        if (followersForProfile.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.data.LikesAndCommentsCache.saveFollowAccountsCache(
+                    context,
+                    targetUserId,
+                    "followers",
+                    followersForProfile
+                )
+            }
         }
-        rawList.distinctBy { it.id }
-            .filterNot { it.id == profile.id || it.handle.equals(profile.handle, ignoreCase = true) || it.name.equals(profile.name, ignoreCase = true) }
+    }
+    LaunchedEffect(targetUserId, followingForProfile) {
+        if (followingForProfile.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.example.data.LikesAndCommentsCache.saveFollowAccountsCache(
+                    context,
+                    targetUserId,
+                    "following",
+                    followingForProfile
+                )
+            }
+        }
+    }
+
+    var dynamicFollowersCount by remember(targetUserId) {
+        val cached = com.example.data.FollowCache.get(context, targetUserId)?.followers
+        val initialFromParam = if (activePeep?.id == viewedPeep?.id) followersCount else null
+        val fromPairs = followsPairs.count { it.second == targetUserId }.takeIf { it > 0 }?.toLong()
+        val fromAccounts = fetchedFollowerAccounts.size.takeIf { it > 0 }?.toLong()
+        mutableStateOf<Long?>(cached ?: initialFromParam ?: fromPairs ?: fromAccounts)
+    }
+    var dynamicFollowingCount by remember(targetUserId) {
+        val cached = com.example.data.FollowCache.get(context, targetUserId)?.following
+        val initialFromParam = if (activePeep?.id == viewedPeep?.id) followingCount else null
+        val fromPairs = followsPairs.count { it.first == targetUserId }.takeIf { it > 0 }?.toLong()
+        val fromAccounts = fetchedFollowingAccounts.size.takeIf { it > 0 }?.toLong()
+        mutableStateOf<Long?>(cached ?: initialFromParam ?: fromPairs ?: fromAccounts)
+    }
+
+    LaunchedEffect(targetUserId, activePeep?.handle, activePeep?.isAdded) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                var effectiveTargetId = targetUserId
+                var fCount = SupabaseClient.from("follows").countOrNull {
+                    filter { eq("following_id", effectiveTargetId) }
+                }
+                var fgCount = SupabaseClient.from("follows").countOrNull {
+                    filter { eq("follower_id", effectiveTargetId) }
+                }
+
+                if ((fCount == null || fCount == 0L) && (fgCount == null || fgCount == 0L) && activePeep != null) {
+                    val handleClean = activePeep.handle.removePrefix("@").trim()
+                    val profileRow = SupabaseClient.fetchProfileByUsername(handleClean)
+                    if (profileRow != null && profileRow.id != targetUserId) {
+                        val resolvedId = profileRow.id
+                        val fCount2 = SupabaseClient.from("follows").countOrNull {
+                            filter { eq("following_id", resolvedId) }
+                        }
+                        val fgCount2 = SupabaseClient.from("follows").countOrNull {
+                            filter { eq("follower_id", resolvedId) }
+                        }
+                        if (fCount2 != null && fgCount2 != null && (fCount2 > 0L || fgCount2 > 0L)) {
+                            effectiveTargetId = resolvedId
+                            fCount = fCount2
+                            fgCount = fgCount2
+                            com.example.data.FollowCache.set(context, resolvedId, fCount2, fgCount2)
+                        }
+                    }
+                }
+
+                // Fetch actual follower & following IDs and resolve their profiles so the account lists never show empty
+                val remoteFollowerIds = runCatching {
+                    SupabaseClient.from("follows").select("follower_id") {
+                        filter { eq("following_id", effectiveTargetId) }
+                    }.decodeList<kotlinx.serialization.json.JsonObject>()
+                        .mapNotNull { it["follower_id"]?.let { el -> if (el is kotlinx.serialization.json.JsonPrimitive) el.content else null } }
+                        .distinct()
+                }.getOrNull()
+
+                val remoteFollowingIds = runCatching {
+                    SupabaseClient.from("follows").select("following_id") {
+                        filter { eq("follower_id", effectiveTargetId) }
+                    }.decodeList<kotlinx.serialization.json.JsonObject>()
+                        .mapNotNull { it["following_id"]?.let { el -> if (el is kotlinx.serialization.json.JsonPrimitive) el.content else null } }
+                        .distinct()
+                }.getOrNull()
+
+                suspend fun resolveAccountsForIds(ids: List<String>, markAdded: Boolean): List<PeepEntity> {
+                    val resolved = mutableListOf<PeepEntity>()
+                    for (uid in ids) {
+                        if (uid == effectiveTargetId || uid == targetUserId) continue
+                        val existing = allKnownAccounts.find { it.id == uid }
+                        if (existing != null) {
+                            resolved.add(existing)
+                        } else {
+                            val prof = SupabaseClient.fetchProfileById(uid)
+                            if (prof != null) {
+                                val rawHandle = prof.username?.takeIf { it.isNotBlank() } ?: "user_${uid.take(5)}"
+                                val handle = if (rawHandle.startsWith("@")) rawHandle else "@$rawHandle"
+                                resolved.add(
+                                    PeepEntity(
+                                        id = prof.id,
+                                        name = prof.display_name?.takeIf { it.isNotBlank() } ?: prof.full_name ?: handle.removePrefix("@"),
+                                        handle = handle,
+                                        city = prof.location?.takeIf { it.isNotBlank() } ?: prof.country ?: "Botswana 🇧🇼",
+                                        roleBio = prof.bio?.takeIf { it.isNotBlank() } ?: "Lyno Member",
+                                        avatarResName = prof.avatar_url ?: "MC",
+                                        coverUrl = prof.cover_url?.trim().orEmpty(),
+                                        isOnline = prof.is_online,
+                                        hasStory = false,
+                                        mutualCount = 0,
+                                        isAdded = markAdded || allKnownAccounts.any { it.id == prof.id && it.isAdded },
+                                        linkedChatId = "chat_${prof.id}",
+                                        isVerified = prof.is_verified ?: false
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    return resolved.distinctBy { it.id }
+                }
+
+                val resolvedFollowers = remoteFollowerIds?.let { resolveAccountsForIds(it, false) }
+                val resolvedFollowing = remoteFollowingIds?.let { resolveAccountsForIds(it, targetUserId == profile.id) }
+
+                if (resolvedFollowers != null) {
+                    com.example.data.LikesAndCommentsCache.saveFollowAccountsCache(context, targetUserId, "followers", resolvedFollowers)
+                }
+                if (resolvedFollowing != null) {
+                    com.example.data.LikesAndCommentsCache.saveFollowAccountsCache(context, targetUserId, "following", resolvedFollowing)
+                }
+
+                if (fCount != null && fgCount != null) {
+                    com.example.data.FollowCache.set(context, targetUserId, fCount, fgCount)
+                }
+
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (resolvedFollowers != null) fetchedFollowerAccounts = resolvedFollowers
+                    if (resolvedFollowing != null) fetchedFollowingAccounts = resolvedFollowing
+                    if (fCount != null) dynamicFollowersCount = fCount
+                    if (fgCount != null) dynamicFollowingCount = fgCount
+                }
+            }
+        }
     }
 
     val ownerKey = activePeep?.id ?: "self_user"
@@ -1091,14 +1649,157 @@ fun ProfileScreen(
     var deletedProfilePostIds by remember { mutableStateOf(setOf<String>()) }
 
     // Combine any user-published posts for this profile with the 18 rich profile posts (6 rows of 3)
-    val profilePostsList = remember(ownerKey, displayedName, displayedHandle, effectiveAvatarForPosts, displayedCountry, posts, deletedProfilePostIds) {
-        val authoredFeedItems = posts.filter {
-            it.channelId.isBlank() &&
-                !it.contentText.startsWith("POLL|") &&
-                (it.authorHandle.equals(displayedHandle, ignoreCase = true) ||
-                    it.authorName.equals(displayedName, ignoreCase = true))
-        }.map { feedPost ->
-            val firstSource = feedPost.imageResName.substringBefore(",").trim()
+    // When private & not owner & not following: do NOT load post data.
+    val profilePostsList = remember(ownerKey, profileUserId, displayedName, displayedHandle, effectiveAvatarForPosts, displayedCountry, posts, deletedProfilePostIds, activePeep?.id, shouldHidePrivatePostsGrid) {
+        if (shouldHidePrivatePostsGrid) {
+            emptyList()
+        } else {
+            val normDisplayedHandle = displayedHandle.removePrefix("@").trim()
+            val authoredFeedItems = posts.filter {
+                !it.isDeleted &&
+                    it.channelId.isBlank() &&
+                    !it.isRepostPointer() &&
+                    it.repostedByName.isBlank() &&
+                    it.originalPostId.isNullOrBlank() &&
+                    it.repostedByUserId.isBlank() &&
+                    !it.contentText.startsWith("POLL|") &&
+                    (it.authorHandle.removePrefix("@").trim().equals(normDisplayedHandle, ignoreCase = true) ||
+                        it.authorName.equals(displayedName, ignoreCase = true) ||
+                        it.adminId.equals(profileUserId, ignoreCase = true) ||
+                        (activePeep != null && activePeep.id.isNotBlank() && it.adminId == activePeep.id))
+            }.distinctBy {
+                UpdatePostEntity.normalizeOriginalPostId(it.effectiveOriginalId())
+            }.map { feedPost ->
+                val canonicalId = UpdatePostEntity.normalizeOriginalPostId(feedPost.effectiveOriginalId())
+                val firstSource = feedPost.imageResName.substringBefore(",").trim()
+                val resolvedDrawable = resolveDrawableId(firstSource)
+                val isCustomUri = firstSource.startsWith("content://") ||
+                    firstSource.startsWith("file://") ||
+                    firstSource.startsWith("http://") ||
+                    firstSource.startsWith("https://") ||
+                    firstSource.startsWith("drawable://")
+                ViewableMediaItem(
+                    id = canonicalId,
+                    title = "",
+                    caption = feedPost.contentText,
+                    authorName = displayedName,
+                    authorHandle = displayedHandle,
+                    authorAvatarResName = effectiveAvatarForPosts,
+                    locationOrSubtitle = "${feedPost.location} • ${SupabaseClient.formatSupabasePostTime(feedPost.createdAt).ifBlank { feedPost.timeAgo }}",
+                    drawableResId = resolvedDrawable,
+                    imageUri = if (isCustomUri || feedPost.imageResName.contains(",")) feedPost.imageResName else "",
+                    initialLikesCount = feedPost.likesCount,
+                    isProfilePicture = false,
+                    isCommented = feedPost.isCommented
+                )
+            }
+            val baseItems = buildProfilePostsList(
+                ownerId = ownerKey,
+                ownerName = displayedName,
+                ownerHandle = displayedHandle,
+                ownerAvatar = effectiveAvatarForPosts,
+                ownerCity = displayedCountry
+            )
+            (authoredFeedItems + baseItems)
+                .distinctBy { UpdatePostEntity.normalizeOriginalPostId(it.id) }
+                .filterNot {
+                    val normId = UpdatePostEntity.normalizeOriginalPostId(it.id)
+                    it.id in deletedProfilePostIds || normId in deletedProfilePostIds
+                }
+        }
+    }
+
+    var selectedMediaSubTab by remember(profileUserId) { mutableIntStateOf(0) }
+    var remoteUserReposts by remember(profileUserId) { mutableStateOf<List<RepostEntity>>(emptyList()) }
+    var fetchedOriginalPostsById by remember(profileUserId) { mutableStateOf<Map<String, UpdatePostEntity>>(emptyMap()) }
+
+    LaunchedEffect(profileUserId) {
+        remoteUserReposts = emptyList()
+        fetchedOriginalPostsById = emptyMap()
+        if (profileUserId.isBlank()) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanUuid = SupabaseClient.ensureValidUuidString(profileUserId)
+                val queryUserId = if (SupabaseClient.isValidUuid(cleanUuid)) cleanUuid else profileUserId
+                val rows = SupabaseClient.from("reposts")
+                    .select("user_id,post_id,created_at,profiles:user_id(full_name,username,avatar_url)") {
+                        filter { eq("user_id", queryUserId) }
+                        order("created_at", ascending = false)
+                        limit(150)
+                    }.decodeList<JsonObject>()
+
+                val parsed = rows.mapNotNull { row ->
+                    val uId = row["user_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val pId = row["post_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (uId.isBlank() || pId.isBlank()) return@mapNotNull null
+                    val prof = row["profiles"]?.runCatching { jsonObject }?.getOrNull()
+                    val name = prof?.get("full_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: prof?.get("username")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: displayedName
+                    val avatar = prof?.get("avatar_url")?.jsonPrimitive?.contentOrNull.takeIf { !it.isNullOrBlank() }
+                        ?: effectiveAvatarForPosts
+                    val createdAt = row["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    RepostEntity(uId, pId, name, avatar, createdAt)
+                }
+                withContext(Dispatchers.Main) {
+                    remoteUserReposts = parsed
+                }
+            }.onFailure { err ->
+                Log.e("PeepsProfile", "Failed to fetch profile reposts for $profileUserId", err)
+            }
+        }
+    }
+
+    val matchedUserReposts = remember(remoteUserReposts, profileUserId) {
+        val cleanProfileId = profileUserId.lowercase()
+        val cleanUuid = SupabaseClient.ensureValidUuidString(profileUserId).lowercase()
+        remoteUserReposts.filter { r ->
+            val uid = r.userId.trim().lowercase()
+            uid.isBlank() || uid == cleanProfileId || (cleanUuid.isNotBlank() && uid == cleanUuid) || r.reposterName.equals(displayedName, ignoreCase = true)
+        }.distinctBy { it.postId }.sortedByDescending { it.createdAt }
+    }
+
+    LaunchedEffect(matchedUserReposts) {
+        val missingIds = matchedUserReposts.map { it.postId }.distinct().filter { pId ->
+            posts.none { it.id == pId || it.effectiveOriginalId() == pId } && !fetchedOriginalPostsById.containsKey(pId)
+        }
+        if (missingIds.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val fetched = SupabaseClient.from("posts")
+                        .select("*,profiles:author_id(full_name,username,avatar_url,is_verified)") {
+                            filter { inList("id", missingIds) }
+                        }.decodeList<JsonObject>()
+                    val mapped = fetched.associate { json ->
+                        val post = SupabaseClient.mapJsonToUpdatePostEntity(json)
+                        post.id to post
+                    }
+                    if (mapped.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            fetchedOriginalPostsById = fetchedOriginalPostsById + mapped
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val profileRepostsList = remember(matchedUserReposts, posts, fetchedOriginalPostsById, deletedProfilePostIds) {
+        matchedUserReposts.mapNotNull { repost ->
+            val cleanRepostPostId = UpdatePostEntity.normalizeOriginalPostId(repost.postId)
+            val origPost = posts.find {
+                !it.isDeleted && !it.isRepostPointer() &&
+                    (it.id == cleanRepostPostId || it.effectiveOriginalId() == cleanRepostPostId)
+            }
+                ?: posts.find { !it.isDeleted && (it.id == cleanRepostPostId || it.effectiveOriginalId() == cleanRepostPostId) }
+                ?: fetchedOriginalPostsById[cleanRepostPostId]
+                ?: fetchedOriginalPostsById[repost.postId]
+                ?: return@mapNotNull null
+
+            val canonicalId = UpdatePostEntity.normalizeOriginalPostId(origPost.effectiveOriginalId())
+            if (origPost.id in deletedProfilePostIds || canonicalId in deletedProfilePostIds) return@mapNotNull null
+
+            val firstSource = origPost.imageResName.substringBefore(",").trim().ifBlank { origPost.mediaUrl.orEmpty() }
             val resolvedDrawable = resolveDrawableId(firstSource)
             val isCustomUri = firstSource.startsWith("content://") ||
                 firstSource.startsWith("file://") ||
@@ -1106,29 +1807,20 @@ fun ProfileScreen(
                 firstSource.startsWith("https://") ||
                 firstSource.startsWith("drawable://")
             ViewableMediaItem(
-                id = feedPost.id,
+                id = canonicalId,
                 title = "",
-                caption = feedPost.contentText,
-                authorName = displayedName,
-                authorHandle = displayedHandle,
-                authorAvatarResName = effectiveAvatarForPosts,
-                locationOrSubtitle = "${feedPost.location} • ${feedPost.timeAgo}",
+                caption = origPost.contentText,
+                authorName = origPost.authorName,
+                authorHandle = origPost.authorHandle,
+                authorAvatarResName = origPost.authorAvatarResName,
+                locationOrSubtitle = "${origPost.location} • ${SupabaseClient.formatSupabasePostTime(origPost.createdAt).ifBlank { origPost.timeAgo }}",
                 drawableResId = resolvedDrawable,
-                imageUri = if (isCustomUri || feedPost.imageResName.contains(",")) feedPost.imageResName else "",
-                initialLikesCount = feedPost.likesCount,
-                isProfilePicture = false
+                imageUri = if (isCustomUri || origPost.imageResName.contains(",")) origPost.imageResName else firstSource,
+                initialLikesCount = origPost.likesCount,
+                isProfilePicture = false,
+                isCommented = origPost.isCommented
             )
-        }
-        val baseItems = buildProfilePostsList(
-            ownerId = ownerKey,
-            ownerName = displayedName,
-            ownerHandle = displayedHandle,
-            ownerAvatar = effectiveAvatarForPosts,
-            ownerCity = displayedCountry
-        )
-        (authoredFeedItems + baseItems)
-            .distinctBy { it.id }
-            .filterNot { it.id in deletedProfilePostIds }
+        }.distinctBy { UpdatePostEntity.normalizeOriginalPostId(it.id) }
     }
 
     val openProfilePictureViewer: () -> Unit = open@{
@@ -1163,12 +1855,12 @@ fun ProfileScreen(
             locationOrSubtitle = displayedCountry,
             drawableResId = resolvedDrawable,
             imageUri = uriToView,
-            initialLikesCount = 0,
+            initialLikesCount = customLikeCounts["avatar_${ownerKey}"] ?: 0,
             isProfilePicture = true
         )
     }
 
-    if (activeCommentPostId != null) {
+    if (!shouldHidePrivatePostsGrid && activeCommentPostId != null) {
         val targetId = activeCommentPostId!!
         val allProfileAndFollowerMedia = remember(profilePostsList, followersForProfile) {
             profilePostsList + followersForProfile.mapNotNull { fp ->
@@ -1213,7 +1905,8 @@ fun ProfileScreen(
                 imageResName = media.imageUri.ifBlank { drawableResIdToName(media.drawableResId) },
                 likesCount = itemLikes,
                 commentsCount = mergedComments.size,
-                isLiked = itemLiked
+                isLiked = itemLiked,
+                isCommented = media.isCommented
             )
         }
 
@@ -1241,11 +1934,16 @@ fun ProfileScreen(
                             val newComment = PostCommentItem(
                                 id = "profile_comment_${System.currentTimeMillis()}_$commentCounter",
                                 postId = targetId,
-                                authorName = profile.name,
+                                authorName = profile.fullName.ifBlank { profile.name },
                                 authorHandle = profile.handle,
                                 authorAvatarResName = profile.effectiveUploadedAvatar(),
                                 text = trimmed,
-                                timeAgo = "Just now"
+                                timeAgo = "Just now",
+                                bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingCommentBubbleId(
+                                    savedBubbleId = profile.commentBubble,
+                                    isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
+                                    isOwner = profile.isOwner
+                                )
                             )
                             val existing = localPostComments[targetId].orEmpty()
                             localPostComments = localPostComments + (targetId to (existing + newComment))
@@ -1277,11 +1975,56 @@ fun ProfileScreen(
         }
     }
 
+    if (showAllFollowersList) {
+        BackHandler {
+            showAllFollowersList = false
+            onSubScreenFullScreenChanged?.invoke(false)
+        }
+        FollowersListScreen(
+            title = if (isViewingPeep) "Followers of $displayedName" else "Your Followers",
+            users = followersForProfile,
+            onUserClick = { clickedPeep ->
+                showAllFollowersList = false
+                onSubScreenFullScreenChanged?.invoke(false)
+                internalSelectedPeep = clickedPeep
+                onSelectPeep?.invoke(clickedPeep)
+            },
+            onBack = {
+                showAllFollowersList = false
+                onSubScreenFullScreenChanged?.invoke(false)
+            }
+        )
+        return
+    }
+
+    if (showAllFollowingList) {
+        BackHandler {
+            showAllFollowingList = false
+            onSubScreenFullScreenChanged?.invoke(false)
+        }
+        FollowersListScreen(
+            title = if (isViewingPeep) "$displayedName is Following" else "People You Follow",
+            users = followingForProfile,
+            onUserClick = { clickedPeep ->
+                showAllFollowingList = false
+                onSubScreenFullScreenChanged?.invoke(false)
+                internalSelectedPeep = clickedPeep
+                onSelectPeep?.invoke(clickedPeep)
+            },
+            onBack = {
+                showAllFollowingList = false
+                onSubScreenFullScreenChanged?.invoke(false)
+            }
+        )
+        return
+    }
+
     if (activeViewedMediaItem != null && activeViewedMediaItem?.isProfilePicture == false) {
         val currentMedia = activeViewedMediaItem!!
-        val initialIdx = profilePostsList.indexOfFirst { it.id == currentMedia.id }.coerceAtLeast(0)
+        val activeMediaList = if (profileRepostsList.any { it.id == currentMedia.id }) profileRepostsList else profilePostsList
+        val initialIdx = activeMediaList.indexOfFirst { it.id == currentMedia.id }.coerceAtLeast(0)
         ProfilePostFormatStyleModal(
-            items = profilePostsList,
+            items = activeMediaList,
             initialIndex = initialIdx,
             peeps = sourcePeeps,
             userProfile = profile,
@@ -1323,7 +2066,8 @@ fun ProfileScreen(
                     imageResName = item.imageUri.ifBlank { drawableResIdToName(item.drawableResId) },
                     likesCount = newLikes,
                     commentsCount = currentItemCommentsCount,
-                    isLiked = itemLikedNow
+                    isLiked = itemLikedNow,
+                    isCommented = item.isCommented
                 )
                 onToggleLikePost?.invoke(postEntity)
             },
@@ -1346,7 +2090,8 @@ fun ProfileScreen(
                         imageResName = item.imageUri.ifBlank { drawableResIdToName(item.drawableResId) },
                         likesCount = customLikeCounts[item.id] ?: item.initialLikesCount,
                         commentsCount = (postComments[item.id].orEmpty().size + existing.size + 1),
-                        isLiked = item.id in likedMediaIds
+                        isLiked = item.id in likedMediaIds,
+                        isCommented = item.isCommented
                     )
                     if (onAddCommentToPost != null) {
                         onAddCommentToPost.invoke(postEntity, trimmed)
@@ -1355,18 +2100,48 @@ fun ProfileScreen(
                         val newComment = PostCommentItem(
                             id = "profile_comment_${System.currentTimeMillis()}_$commentCounter",
                             postId = item.id,
-                            authorName = profile.name,
+                            authorName = profile.fullName.ifBlank { profile.name },
                             authorHandle = profile.handle,
                             authorAvatarResName = profile.effectiveUploadedAvatar(),
                             text = trimmed,
-                            timeAgo = "Just now"
+                            timeAgo = "Just now",
+                            bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingCommentBubbleId(
+                                savedBubbleId = profile.commentBubble,
+                                isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
+                                isOwner = profile.isOwner
+                            )
                         )
                         localPostComments = localPostComments + (item.id to (existing + newComment))
                     }
                 }
             },
+            onEditCommentFromItem = { item, commentId, newText ->
+                onEditCommentOnPost?.invoke(item.id, commentId, newText)
+            },
             onDeleteCommentFromItem = { item, commentId ->
                 deletedCommentIds = deletedCommentIds + commentId
+                val postEntity = UpdatePostEntity(
+                    id = item.id,
+                    authorName = item.authorName,
+                    authorHandle = item.authorHandle,
+                    authorAvatarResName = item.authorAvatarResName,
+                    location = item.locationOrSubtitle.substringBefore(" • ").ifBlank { displayedCountry },
+                    timeAgo = item.locationOrSubtitle.substringAfter(" • ", "1d ago"),
+                    contentText = when {
+                        item.title.isNotBlank() && item.caption.isNotBlank() -> "${item.title.trim().removePrefix("—").removePrefix("-").trim()} — ${item.caption.trim().removePrefix("—").removePrefix("-").trim()}"
+                        item.title.isNotBlank() -> item.title.trim().removePrefix("—").removePrefix("-").trim()
+                        else -> item.caption.trim().removePrefix("—").removePrefix("-").trim()
+                    },
+                    imageResName = item.imageUri.ifBlank { drawableResIdToName(item.drawableResId) },
+                    likesCount = customLikeCounts[item.id] ?: item.initialLikesCount,
+                    commentsCount = mergeRemoteAndLocalComments(
+                        remote = postComments[item.id].orEmpty(),
+                        local = localPostComments[item.id].orEmpty()
+                    ).filterNot { it.id in deletedCommentIds }.size,
+                    isLiked = item.id in likedMediaIds,
+                    isCommented = item.isCommented
+                )
+                onDeleteCommentOnPost?.invoke(postEntity, commentId)
                 val existing = localPostComments[item.id].orEmpty()
                 localPostComments = localPostComments + (item.id to existing.filterNot { it.id == commentId })
             },
@@ -1480,7 +2255,8 @@ fun ProfileScreen(
                                     if (onOpenCreateStoryScreen != null) {
                                         onOpenCreateStoryScreen()
                                     } else {
-                                        showProfileCreateStoryScreen = true
+                                        profileStorySelection = emptyList()
+                                        showProfileStoryMediaPicker = true
                                     }
                                 },
                                 modifier = Modifier.testTag("profile_plus_option_add_story")
@@ -1502,7 +2278,323 @@ fun ProfileScreen(
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { showPeepMoreMenu = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("peep_profile_more_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More profile options",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showPeepMoreMenu,
+                        onDismissRequest = { showPeepMoreMenu = false },
+                        modifier = Modifier.testTag("peep_profile_dropdown_menu")
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Link,
+                                        contentDescription = null,
+                                        tint = DeepPurplePrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Copy profile link",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                            },
+                            onClick = {
+                                showPeepMoreMenu = false
+                                val handleStr = activePeep?.handle ?: profile.handle
+                                val profileLink = ProfileQrCodeHelper.buildProfileQrLink(handleStr)
+                                copyPostTextToClipboard(context, profileLink)
+                                android.widget.Toast.makeText(context, "Profile link copied to clipboard 🔗", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.testTag("peep_profile_copy_link_item")
+                        )
+
+                        if (activePeep != null && activePeep.id.isNotBlank() && activePeep.id != profile.id) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Security,
+                                            contentDescription = null,
+                                            tint = Color(0xFFDC2626),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Report Impersonation 🛡️",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = Color(0xFFDC2626)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showPeepMoreMenu = false
+                                    val reporterUid = profile.id.trim().ifBlank { SupabaseClient.currentAuthUserId().orEmpty().trim() }.ifBlank { "system" }
+                                    val reportedUid = activePeep.id.trim().removePrefix("peep_")
+                                    val realName = activePeep.name.trim().ifBlank { "unknown" }
+                                    val realUsername = activePeep.handle.trim().ifBlank { "unknown" }
+                                    coroutineScope.launch {
+                                        val isTargetPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(activePeep)
+                                        SupabaseClient.submitImpersonationReport(
+                                            reporterId = reporterUid,
+                                            reportedId = reportedUid,
+                                            attemptedName = realName,
+                                            attemptedUsername = realUsername,
+                                            reason = "Tried name: $realName / username: $realUsername",
+                                            priority = isTargetPremium
+                                        )
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Report submitted to Owner for review 🛡️",
+                                            android.widget.Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.testTag("peep_profile_report_impersonation_item")
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Flag,
+                                            contentDescription = null,
+                                            tint = Color(0xFFEF4444),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Report profile",
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = Color(0xFFEF4444)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showPeepMoreMenu = false
+                                    showReportProfileSheetLocal = true
+                                },
+                                modifier = Modifier.testTag("peep_profile_report_profile_item")
+                            )
+                            if (profile.isOwner && !activePeep.isOwner) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Warning,
+                                                contentDescription = null,
+                                                tint = Color(0xFFD97706),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Send warning",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                color = Color(0xFFD97706)
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showPeepMoreMenu = false
+                                        showOwnerWarnProfileSheetLocal = true
+                                    },
+                                    modifier = Modifier.testTag("peep_profile_owner_warn_item")
+                                )
+                            }
+                            if (!isOwnProfile && activePeep.id.isNotBlank() && SupabaseClient.isValidUuid(activePeep.id.removePrefix("peep_"))) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Block,
+                                                contentDescription = null,
+                                                tint = Color(0xFFEF4444),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isProfileBlockedByMeLocal) "Unblock" else "Block",
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                color = Color(0xFFEF4444)
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showPeepMoreMenu = false
+                                        if (isProfileBlockedByMeLocal) {
+                                            showUnblockProfileConfirmLocal = true
+                                        } else {
+                                            showBlockProfileConfirmLocal = true
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("peep_profile_block_item")
+                                )
+                            }
+                        }
+                    }
+                }
             }
+        }
+
+        if (showBlockProfileConfirmLocal && activePeep != null) {
+            val targetHandle = activePeep.handle.trim().let { if (it.startsWith("@")) it else "@${it.ifBlank { activePeep.name }}" }
+            val targetUuid = activePeep.id.removePrefix("peep_").trim()
+            AlertDialog(
+                onDismissRequest = { showBlockProfileConfirmLocal = false },
+                title = { Text("Block $targetHandle?") },
+                text = { Text("Block $targetHandle? They won't be able to message or call you.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showBlockProfileConfirmLocal = false
+                            coroutineScope.launch {
+                                val res = com.example.network.BlockedUsersApi.blockUser(profile.id.trim(), targetUuid)
+                                res.onSuccess {
+                                    isProfileBlockedByMeLocal = true
+                                    android.widget.Toast.makeText(context, "Blocked $targetHandle", android.widget.Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    android.widget.Toast.makeText(context, "Failed to block: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("confirm_profile_block_button")
+                    ) {
+                        Text("Block", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showBlockProfileConfirmLocal = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (showUnblockProfileConfirmLocal && activePeep != null) {
+            val targetHandle = activePeep.handle.trim().let { if (it.startsWith("@")) it else "@${it.ifBlank { activePeep.name }}" }
+            val targetUuid = activePeep.id.removePrefix("peep_").trim()
+            AlertDialog(
+                onDismissRequest = { showUnblockProfileConfirmLocal = false },
+                title = { Text("Unblock $targetHandle?") },
+                text = { Text("Unblock $targetHandle? They will be able to message and call you again.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showUnblockProfileConfirmLocal = false
+                            coroutineScope.launch {
+                                val res = com.example.network.BlockedUsersApi.unblockUser(profile.id.trim(), targetUuid)
+                                res.onSuccess {
+                                    isProfileBlockedByMeLocal = false
+                                    android.widget.Toast.makeText(context, "Unblocked $targetHandle", android.widget.Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    android.widget.Toast.makeText(context, "Failed to unblock: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("confirm_profile_unblock_button")
+                    ) {
+                        Text("Unblock", color = DeepPurplePrimary, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showUnblockProfileConfirmLocal = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (showReportProfileSheetLocal && activePeep != null && activePeep.id.isNotBlank() && activePeep.id != profile.id) {
+            val profEv = remember(activePeep.id, activePeep.name, activePeep.handle) {
+                kotlinx.serialization.json.buildJsonObject {
+                    put("name", kotlinx.serialization.json.JsonPrimitive(activePeep.name))
+                    put("username", kotlinx.serialization.json.JsonPrimitive(activePeep.handle))
+                    put("city", kotlinx.serialization.json.JsonPrimitive(activePeep.city))
+                }
+            }
+            com.example.ui.components.UniversalReportBottomSheet(
+                headerLabel = "Report Profile",
+                questionText = "Why are you reporting ${activePeep.name}?",
+                reportType = "profile",
+                reporterId = profile.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() },
+                reportedUserId = activePeep.id.removePrefix("peep_"),
+                evidence = profEv,
+                onDismiss = { showReportProfileSheetLocal = false }
+            )
+        }
+
+        if (showOwnerWarnProfileSheetLocal && profile.isOwner && activePeep != null && !activePeep.isOwner) {
+            com.example.ui.components.OwnerSendWarningSheet(
+                ownerUserId = profile.id,
+                targetUserId = activePeep.id.removePrefix("peep_"),
+                targetName = activePeep.name,
+                targetUsername = activePeep.handle,
+                targetAvatarUrl = activePeep.avatarResName,
+                targetDob = null,
+                targetIsVerified = activePeep.isVerified,
+                targetIsOwner = activePeep.isOwner,
+                contextType = "profile",
+                contextLabel = "User profile",
+                contextId = activePeep.id.removePrefix("peep_"),
+                onDismiss = { showOwnerWarnProfileSheetLocal = false },
+                onWarningSent = { showOwnerWarnProfileSheetLocal = false }
+            )
+        }
+
+        com.example.ui.components.ConnectivityBanner()
+
+        if (!isOwnProfile && (remoteTargetIsBanned || knownBannedLocally)) {
+            val effectiveUntil = remoteTargetBannedUntil ?: bannedUntilByUserId[cleanTargetUserId]
+            val shortSuspended = com.example.security.ModerationConstants.formatShortSuspendedStatus(
+                isBanned = true,
+                bannedUntil = effectiveUntil
+            ) ?: "Suspended"
+            val suspendedDetailText = com.example.security.ModerationConstants.formatAccountSuspendedMessage(effectiveUntil)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp)
+                    .testTag("banned_profile_unavailable"),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = shortSuspended,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color(0xFFEF4444),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("profile_suspended_status_label")
+                    )
+                    Text(
+                        text = suspendedDetailText,
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            return@Column
         }
 
         SkeletonPullToRefreshBox(
@@ -1512,74 +2604,460 @@ fun ProfileScreen(
             modifier = Modifier.fillMaxSize(),
             skeletonContent = { ProfileLoadingSkeletonList() }
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(profileScrollState)
-                    .padding(bottom = 96.dp)
-                    .testTag("profile_lazy_column"),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .pullRefresh(pullRefreshState)
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(profileScrollState)
+                        .padding(bottom = 96.dp)
+                        .testTag("profile_lazy_column"),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                 run {
+                    val displayedCoverUrl = if (isOwnProfile) {
+                        (localCoverOverrideUrl ?: profile.coverUrl).trim()
+                    } else {
+                        remoteTargetCoverUrl.ifBlank { activePeep?.coverUrl.orEmpty() }.trim()
+                    }
+                    val profileMediaCtx = LocalContext.current
+                    LaunchedEffect(isOwnProfile, displayedAvatarRes, displayedCoverUrl) {
+                        if (isOwnProfile) {
+                            com.example.cache.SmartMediaCacheManager.registerOwnMedia(
+                                context = profileMediaCtx,
+                                avatarUrl = displayedAvatarRes,
+                                coverUrl = displayedCoverUrl
+                            )
+                        }
+                    }
+                    val normProfileUid = profileUserId.removePrefix("peep_").trim()
+                    val normProfileHandle = displayedHandle.removePrefix("@").trim().lowercase()
+                    val activeProfileLiveStream = remember(activeLiveStreams, currentLiveStream, normProfileUid, normProfileHandle) {
+                        activeLiveStreams.firstOrNull { stream ->
+                            stream.status.equals("live", ignoreCase = true) &&
+                                !(currentLiveStream != null && currentLiveStream.isEnded && currentLiveStream.liveId == stream.id) &&
+                                (
+                                    (normProfileUid.isNotBlank() && stream.host_id.removePrefix("peep_").equals(normProfileUid, ignoreCase = true)) ||
+                                        (normProfileHandle.isNotBlank() && stream.host_username?.removePrefix("@")?.trim()?.lowercase() == normProfileHandle)
+                                    )
+                        }
+                    }
+                    val isProfileLive = activeProfileLiveStream != null
+                    LaunchedEffect(activeProfileLiveStream?.id, activeProfileLiveStream?.status) {
+                        val live = activeProfileLiveStream
+                        if (live != null && live.status.equals("live", ignoreCase = true)) {
+                            onRequestLiveCoverPreview(live)
+                        }
+                    }
+
+                    val hasUploadedPic = isUploadedAvatarSource(rawDisplayedAvatar) ||
+                        isUploadedAvatarSource(displayedAvatarRes) ||
+                        resolveDrawableId(displayedAvatarRes) != null
+                    val profileActiveStories = remember(stories, isViewingPeep, activePeep, profile) {
+                        val nowMs = System.currentTimeMillis()
+                        stories.filter { st ->
+                            st.isActive && !com.example.data.isStoryExpired(st.expiresAt, nowMs) && run {
+                                if (!isViewingPeep) {
+                                    com.example.data.isSelfStoryEntity(st, profile.id, profile.handle, profile.name)
+                                } else {
+                                    val target = activePeep
+                                    val targetHandle = target?.handle?.removePrefix("@")?.trim()?.lowercase().orEmpty()
+                                    val targetName = target?.name?.trim()?.lowercase().orEmpty()
+                                    val stHandle = st.userHandle.removePrefix("@").trim().lowercase()
+                                    val stName = st.userName.replace("(You)", "").replace("Your Story", "").trim().lowercase()
+                                    val normStUid = st.userId.removePrefix("peep_")
+                                    val normTargetUid = target?.id?.removePrefix("peep_").orEmpty()
+                                    (targetHandle.isNotBlank() && stHandle == targetHandle) ||
+                                        (normTargetUid.isNotBlank() && normStUid == normTargetUid) ||
+                                        (targetName.isNotBlank() && stName == targetName)
+                                }
+                            }
+                        }
+                    }
+                    val profileHasStoryRing = profileActiveStories.isNotEmpty() || (isViewingPeep && activePeep?.hasStory == true)
+                    val profileIsStoryViewed = profileActiveStories.isNotEmpty() && profileActiveStories.all { it.isViewed }
+
+                    // Full-width edge-to-edge 16:6 Cover + Centered 120.dp Avatar overlapping bottom edge by 60.dp
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val coverHeight = maxWidth * (6f / 16f)
+                        val avatarOverlapTop = (coverHeight - 60.dp).coerceAtLeast(0.dp)
+                        val liveRed = Color(0xFFEF4444)
+                        val coverStream = activeProfileLiveStream
+                        val previewMatchesCover = coverStream != null &&
+                            liveCoverLiveId != null &&
+                            (liveCoverLiveId == coverStream.id || liveCoverLiveId == coverStream.room_name)
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(coverHeight)
+                                .clip(RectangleShape)
+                                .then(
+                                    if (isProfileLive) {
+                                        Modifier.border(3.dp, liveRed, RectangleShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable(
+                                    enabled = isProfileLive || isOwnProfile
+                                ) {
+                                    if (isProfileLive && coverStream != null) {
+                                        onJoinLiveStream(coverStream)
+                                    } else if (isOwnProfile) {
+                                        showCoverOptionsDialog = true
+                                    }
+                                }
+                                .testTag("profile_cover_container"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isProfileLive && coverStream != null) {
+                                if (previewMatchesCover && liveCoverVideoTrack != null) {
+                                    VideoTrackView(
+                                        videoTrack = liveCoverVideoTrack,
+                                        passedRoom = liveCoverRoom,
+                                        mirror = false,
+                                        scaleType = ScaleType.Fill,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("profile_live_cover_video")
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(Color(0xFF281748), DeepPurplePrimary, Color(0xFF100B1C))
+                                                )
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (displayedCoverUrl.isNotBlank()) {
+                                            val liveCoverModel = remember(displayedCoverUrl, isOwnProfile, profileMediaCtx) {
+                                                com.example.cache.SmartMediaCacheManager.buildImageRequest(
+                                                    context = profileMediaCtx,
+                                                    rawUrl = displayedCoverUrl,
+                                                    mediaCategory = if (isOwnProfile) com.example.cache.CachedMediaCategory.OWN_COVER else com.example.cache.CachedMediaCategory.COVER,
+                                                    isOwnProfileMedia = isOwnProfile
+                                                )
+                                            }
+                                            AsyncImage(
+                                                model = liveCoverModel,
+                                                contentDescription = "Live cover backdrop",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .blur(18.dp)
+                                                    .alpha(0.55f)
+                                            )
+                                        } else {
+                                            Box(modifier = Modifier.blur(20.dp).alpha(0.55f)) {
+                                                MegaAvatar(
+                                                    avatarResName = displayedAvatarRes,
+                                                    name = displayedName,
+                                                    size = 180.dp,
+                                                    isOnline = false,
+                                                    hasStoryRing = false
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.28f))
+                                        )
+                                    }
+                                }
+
+                                // Top-left LIVE badge: 80.dp x 28.dp
+                                Surface(
+                                    color = liveRed,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(10.dp)
+                                        .size(width = 80.dp, height = 28.dp)
+                                        .testTag("profile_live_cover_badge")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Text(
+                                            text = "LIVE",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+
+                                // Top-right viewer count
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.58f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(10.dp)
+                                        .testTag("profile_live_cover_viewers")
+                                ) {
+                                    Text(
+                                        text = "${coverStream.viewer_count} watching",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+
+                                // Tap to watch LIVE prompt
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.62f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 10.dp)
+                                        .testTag("profile_live_cover_tap_prompt")
+                                ) {
+                                    Text(
+                                        text = "Tap to watch LIVE",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    DeepPurplePrimary,
+                                                    Color(0xFF7C3AED),
+                                                    LightPurpleAccent
+                                                )
+                                            )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (displayedCoverUrl.isBlank() && isOwnProfile) {
+                                        Text(
+                                            text = "Add Cover Photo",
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp,
+                                            modifier = Modifier
+                                                .padding(bottom = 26.dp)
+                                                .testTag("profile_add_cover_prompt")
+                                        )
+                                    }
+                                    if (displayedCoverUrl.isNotBlank()) {
+                                        val coverImageModel = remember(displayedCoverUrl, isOwnProfile, profileMediaCtx) {
+                                            com.example.cache.SmartMediaCacheManager.buildImageRequest(
+                                                context = profileMediaCtx,
+                                                rawUrl = displayedCoverUrl,
+                                                mediaCategory = if (isOwnProfile) com.example.cache.CachedMediaCategory.OWN_COVER else com.example.cache.CachedMediaCategory.COVER,
+                                                isOwnProfileMedia = isOwnProfile
+                                            )
+                                        }
+                                        AsyncImage(
+                                            model = coverImageModel,
+                                            contentDescription = "Profile cover photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .testTag("profile_cover_image")
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isOwnProfile && !isProfileLive) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.58f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 12.dp, bottom = 12.dp)
+                                        .size(36.dp)
+                                        .clickable { showCoverOptionsDialog = true }
+                                        .testTag("profile_edit_cover_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PhotoCamera,
+                                            contentDescription = "Edit Cover Photo",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val isOwner = profile.isOwner
+                        val isProfileVerificationExpired = com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil)
+                        val isOwnActivelyVerified = isOwner || (profile.isVerified && !isProfileVerificationExpired)
+                        val daysLeftOnProfile = com.example.viewmodel.MegaViewModel.daysUntilVerificationExpiry(profile.verifiedUntil)
+                        val isRenewDueOnProfile = !isViewingPeep && !isOwner && isOwnActivelyVerified && daysLeftOnProfile != null && daysLeftOnProfile in 0L..3L
+                        val showGetVerifiedPill = !isViewingPeep && !isOwner && !isOwnActivelyVerified
+                        val showVerificationAvatarPill = showGetVerifiedPill || isRenewDueOnProfile
+
+                        // Centered 120.dp Avatar overlapping Cover bottom edge by 60.dp (60.dp inside, 60.dp below)
+                        var showProfileAvatarStoryMenu by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = avatarOverlapTop)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(120.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.background)
+                                    .padding(3.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (profileActiveStories.isNotEmpty()) {
+                                            Modifier.clickable { showProfileAvatarStoryMenu = true }
+                                        } else if (hasUploadedPic) {
+                                            Modifier.clickable(onClick = openProfilePictureViewer)
+                                        } else Modifier
+                                    )
+                                    .testTag("profile_avatar_box"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                MegaAvatar(
+                                    avatarResName = displayedAvatarRes,
+                                    name = displayedName,
+                                    size = 114.dp,
+                                    isOnline = false,
+                                    hasStoryRing = profileHasStoryRing,
+                                    isStoryViewed = profileIsStoryViewed,
+                                    storyRingWidth = 3.5.dp,
+                                    storyRingPadding = 3.5.dp,
+                                    isOwnProfileMedia = isOwnProfile
+                                )
+                            }
+
+                            if (showVerificationAvatarPill) {
+                                val pillGradient = if (isRenewDueOnProfile) {
+                                    MegaRenewOrangeGradientColors
+                                } else {
+                                    MegaPremiumGradientColors
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .offset(y = 14.dp)
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = onOpenGetVerifiedScreen
+                                        )
+                                        .testTag(if (isRenewDueOnProfile) "profile_renew_pill_button" else "profile_get_verified_pill_button")
+                                ) {
+                                    Surface(
+                                        color = Color.Transparent,
+                                        shape = RoundedCornerShape(999.dp),
+                                        shadowElevation = 3.dp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Brush.linearGradient(pillGradient))
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            if (!isRenewDueOnProfile) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Verified,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                            }
+                                            Text(
+                                                text = if (isRenewDueOnProfile) "Renew" else "Get verified ✅",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            DropdownMenu(
+                                expanded = showProfileAvatarStoryMenu,
+                                onDismissRequest = { showProfileAvatarStoryMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("View story") },
+                                    onClick = {
+                                        showProfileAvatarStoryMenu = false
+                                        val targetStory = profileActiveStories.firstOrNull { !it.isViewed }
+                                            ?: profileActiveStories.firstOrNull()
+                                        if (targetStory != null) {
+                                            onStoryClick(targetStory)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("profile_avatar_menu_view_story")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("View profile picture") },
+                                    onClick = {
+                                        showProfileAvatarStoryMenu = false
+                                        openProfilePictureViewer()
+                                    },
+                                    modifier = Modifier.testTag("profile_avatar_menu_view_photo")
+                                )
+                            }
+                        }
+                    }
+
+                    val showAvatarBottomPill = !isViewingPeep && !profile.isOwner && (!profile.isVerified || com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil) || (com.example.viewmodel.MegaViewModel.daysUntilVerificationExpiry(profile.verifiedUntil)?.let { it in 0L..3L } == true))
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 6.dp)
+                            .padding(
+                                start = 20.dp,
+                                end = 20.dp,
+                                top = if (showAvatarBottomPill) 16.dp else 8.dp,
+                                bottom = 6.dp
+                            )
                     ) {
-                        // Centered Profile Picture with Deep Purple ring (viewable when tapped with like count & download to gallery)
-                        val hasUploadedPic = isUploadedAvatarSource(rawDisplayedAvatar) ||
-                            isUploadedAvatarSource(displayedAvatarRes) ||
-                            resolveDrawableId(displayedAvatarRes) != null
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .then(
-                                    if (hasUploadedPic) Modifier.clickable(onClick = openProfilePictureViewer) else Modifier
-                                )
-                                .testTag("profile_avatar_box"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            MegaAvatar(
-                                avatarResName = displayedAvatarRes,
-                                name = displayedName,
-                                size = 76.dp,
-                                isOnline = activePeep?.isOnline ?: false,
-                                hasStoryRing = true
-                            )
-                        }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = displayedName,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            val isActuallyVerified = if (isViewingPeep) {
-                                activePeep?.isVerified == true || 
-                                activePeep?.handle?.removePrefix("@")?.equals("kabelo_bw", ignoreCase = true) == true ||
-                                activePeep?.name?.contains("Thabo Beats", ignoreCase = true) == true
-                            } else {
-                                localHasVerifiedBadge || 
-                                profile.hasPurchasedVerifiedBadge || 
-                                profile.name.contains("Thabo Beats", ignoreCase = true) || 
-                                profile.handle.contains("thabo_beats", ignoreCase = true)
-                            }
-                            if (isActuallyVerified) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.Filled.Verified,
-                                    contentDescription = "Verified",
-                                    tint = DeepPurplePrimary,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .testTag("profile_verified_badge_icon")
-                                )
-                            }
+                        val peepIsOwner = activePeep?.isOwner == true
+                        val isOwnerBadge = if (isViewingPeep) peepIsOwner else profile.isOwner
+                        val isActuallyVerified = if (isViewingPeep) {
+                            activePeep?.isVerified == true || peepIsOwner
+                        } else {
+                            profile.isOwner || (profile.isVerified && !com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil))
                         }
+                        com.example.ui.components.OwnerNameBadge(
+                            name = displayedName,
+                            isVerified = isActuallyVerified,
+                            isOwner = isOwnerBadge,
+                            handle = displayedHandle,
+                            userId = if (isViewingPeep) activePeep?.id else profile.id,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            badgeSize = 18.dp,
+                            badgeLeadingSpacing = 6.dp,
+                            horizontalArrangement = Arrangement.Center,
+                            verifiedTestTag = "profile_verified_badge_icon"
+                        )
 
                         Text(
                             text = displayedHandle,
@@ -1588,7 +3066,7 @@ fun ProfileScreen(
                             fontWeight = FontWeight.Medium
                         )
 
-                        if (!isViewingPeep && (activeExclusiveTheme != ExclusiveProfileTheme.DEFAULT || localStoryBoosted || localHasVerifiedBadge)) {
+                        if (!isViewingPeep && (activeExclusiveTheme != ExclusiveProfileTheme.DEFAULT || localStoryBoosted)) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1647,7 +3125,7 @@ fun ProfileScreen(
                         // Bio: Only displayed if non-blank (when account is first created, user has no Bio until they add it)
                         if (displayedBio.isNotBlank()) {
                             Spacer(modifier = Modifier.height(10.dp))
-                            Text(
+                            com.example.ui.components.LinkifiedText(
                                 text = displayedBio,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,
@@ -1662,16 +3140,17 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         // Interactive Stats Row: Posts | Followers | Following
-                        val followersStatValue = when {
-                            followersCount != null -> followersCount.toString()
-                            activePeep != null -> followersForProfile.size.toString()
-                            else -> maxOf(profile.followersCount.toIntOrNull() ?: 0, followersForProfile.size).toString()
-                        }
-                        val followingStatValue = when {
-                            followingCount != null -> followingCount.toString()
-                            activePeep != null -> followingForProfile.size.toString()
-                            else -> maxOf(profile.followingCount.toIntOrNull() ?: 0, followingForProfile.size).toString()
-                        }
+                        val followersStatValue = (dynamicFollowersCount
+                            ?: (if (activePeep?.id == viewedPeep?.id) followersCount else null)
+                            ?: com.example.data.FollowCache.get(context, targetUserId)?.followers
+                            ?: followsPairs.count { it.second == targetUserId }.takeIf { it > 0 }?.toLong()
+                            ?: followersForProfile.size.toLong()).toString()
+
+                        val followingStatValue = (dynamicFollowingCount
+                            ?: (if (activePeep?.id == viewedPeep?.id) followingCount else null)
+                            ?: com.example.data.FollowCache.get(context, targetUserId)?.following
+                            ?: followsPairs.count { it.first == targetUserId }.takeIf { it > 0 }?.toLong()
+                            ?: followingForProfile.size.toLong()).toString()
 
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1731,6 +3210,7 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val profileStrings = com.example.data.LocalAppLanguage.current.localizedStrings
                                 if (!isViewingSelf) {
                                     Button(
                                         onClick = {
@@ -1757,9 +3237,9 @@ fun ProfileScreen(
                                     ) {
                                         Text(
                                             text = when {
-                                                activePeep.isAdded -> "Unfollow"
-                                                activePeep.isRequested -> "Requested"
-                                                else -> "Follow"
+                                                activePeep.isAdded -> profileStrings.followingLabel
+                                                activePeep.isRequested -> profileStrings.requestsLabel
+                                                else -> profileStrings.followLabel
                                             },
                                             color = when {
                                                 activePeep.isAdded -> DeepPurplePrimary
@@ -1791,59 +3271,15 @@ fun ProfileScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Message",
+                                        text = profileStrings.messageLabel,
                                         color = DeepPurplePrimary,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Surface(
-                                onClick = { showGroupsInCommonDialog = true },
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("peep_profile_groups_in_common_button")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Filled.GroupAdd,
-                                            contentDescription = "Groups in common",
-                                            tint = DeepPurplePrimary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column {
-                                            Text(
-                                                text = "Groups in common",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.5.sp,
-                                                color = MaterialTheme.colorScheme.onBackground
-                                            )
-                                            Text(
-                                                text = "No groups in common with $displayedName",
-                                                fontSize = 11.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = DeepPurplePrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
                         } else {
                             // Own Profile: Edit Profile Button
+                            val ownProfileStrings = com.example.data.LocalAppLanguage.current.localizedStrings
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1860,7 +3296,7 @@ fun ProfileScreen(
                                 ) {
                                     Icon(Icons.Filled.Edit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Edit Profile", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(ownProfileStrings.editProfileLabel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                                 Button(
                                     onClick = { showShareProfileSheet = true },
@@ -1873,7 +3309,7 @@ fun ProfileScreen(
                                 ) {
                                     Icon(Icons.Filled.Share, contentDescription = null, tint = DeepPurplePrimary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Share profile", color = DeepPurplePrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(ownProfileStrings.shareLabel, color = DeepPurplePrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 }
                             }
                         }
@@ -1882,160 +3318,365 @@ fun ProfileScreen(
 
                 when (selectedSection) {
                     ProfileTabSection.POSTS -> {
-                        if (profilePostsList.isEmpty()) {
-                            AnimatedLivePostsPlaceholder()
+                        if (shouldHidePrivatePostsGrid) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 48.dp)
+                                    .testTag("private_account_posts_placeholder"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "This account is private",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("private_account_title")
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Follow this account to see their posts.",
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.testTag("private_account_subtitle")
+                                )
+                            }
                         } else {
-                            // Posts & Media Grid Header (3-column media grid; tapping any tile opens Post Format Style where user can like & comment)
+                            // TikTok-style Tab Bar (Tab 1: Grid icon, Tab 2: Repost icon)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .padding(top = 2.dp)
+                                    .testTag("profile_tiktok_tab_bar"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Posts & Media Grid",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.testTag("profile_posts_grid_header")
-                                )
-                                Text(
-                                    text = "Tap any post to like & comment",
-                                    fontSize = 11.5.sp,
-                                    color = DeepPurplePrimary,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-
-                            // 3-Column Posts & Media Grid on Profile screen
-                            val chunkedGridRows = profilePostsList.chunked(3)
-                            chunkedGridRows.forEach { rowItems ->
-                                Row(
+                                // Tab 1: Grid icon (4 squares)
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .clickable { selectedMediaSubTab = 0 }
+                                        .testTag("profile_tab_grid"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    rowItems.forEach { postItem ->
-                                        val globalIndex = profilePostsList.indexOf(postItem)
-                                        val itemLikes = customLikeCounts[postItem.id] ?: postItem.initialLikesCount
-                                        val itemLiked = postItem.id in likedMediaIds
-                                        val mergedComments = mergeRemoteAndLocalComments(
-                                            remote = postComments[postItem.id].orEmpty(),
-                                            local = localPostComments[postItem.id].orEmpty()
-                                        )
-                                        val commentsCount = mergedComments.size
-
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .aspectRatio(1f)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                .clickable {
-                                                    activeCommentPostId = postItem.id
-                                                }
-                                                .testTag("profile_post_item_$globalIndex")
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            val firstGridSource = postItem.imageUri.substringBefore(",").trim()
-                                            val cleanCustomUri = firstGridSource.removePrefix("drawable://")
-                                            val uriDrawableId = resolveDrawableId(cleanCustomUri)
-                                            val effectiveDrawableId = uriDrawableId ?: postItem.drawableResId
-
-                                            if (firstGridSource.isNotBlank() && uriDrawableId == null) {
-                                                AsyncImage(
-                                                    model = Uri.parse(firstGridSource),
-                                                    contentDescription = postItem.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else if (effectiveDrawableId != null && effectiveDrawableId != 0) {
-                                                Image(
-                                                    painter = painterResource(id = effectiveDrawableId),
-                                                    contentDescription = postItem.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                listOf(DeepPurplePrimary, DeepPurpleSecondary)
-                                                            )
-                                                        )
-                                                        .padding(8.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = postItem.caption,
-                                                        color = Color.White,
-                                                        fontSize = 11.sp,
-                                                        maxLines = 4,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        textAlign = TextAlign.Center
-                                                    )
-                                                }
-                                            }
-
-                                            // Subtle bottom gradient with Like & Comment counts badge
+                                            Icon(
+                                                imageVector = Icons.Filled.GridView,
+                                                contentDescription = "Posts Grid",
+                                                tint = if (selectedMediaSubTab == 0) DeepPurplePrimary else Color.Gray,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        if (selectedMediaSubTab == 0) {
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .align(Alignment.BottomCenter)
-                                                    .background(
-                                                        Brush.verticalGradient(
-                                                            listOf(
-                                                                Color.Transparent,
-                                                                Color.Black.copy(alpha = 0.68f)
-                                                            )
-                                                        )
-                                                    )
-                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                    .fillMaxWidth(0.45f)
+                                                    .height(2.5.dp)
+                                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                                    .background(DeepPurplePrimary)
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.height(2.5.dp))
+                                        }
+                                    }
+                                }
+
+                                // Tab 2: Repost icon (2 arrows loop)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                        .clickable { selectedMediaSubTab = 1 }
+                                        .testTag("profile_tab_reposts"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Repeat,
+                                                contentDescription = "Reposts Grid",
+                                                tint = if (selectedMediaSubTab == 1) DeepPurplePrimary else Color.Gray,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        if (selectedMediaSubTab == 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.45f)
+                                                    .height(2.5.dp)
+                                                    .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                                                    .background(DeepPurplePrimary)
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.height(2.5.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.fillMaxWidth(),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            val currentDisplayItems = if (selectedMediaSubTab == 0) profilePostsList else profileRepostsList
+                            val isRepostTab = selectedMediaSubTab == 1
+
+                            if (selectedMediaSubTab == 0 && profilePostsList.isEmpty()) {
+                                AnimatedLivePostsPlaceholder()
+                            } else if (selectedMediaSubTab == 1 && profileRepostsList.isEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp, horizontal = 24.dp)
+                                        .testTag("profile_no_reposts_container"),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Repeat,
+                                            contentDescription = "No reposts yet",
+                                            tint = Color.Gray,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Text(
+                                        text = "No reposts yet",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                // 3-Column Posts or Reposts Grid on Profile screen
+                                val chunkedGridRows = currentDisplayItems.chunked(3)
+                                chunkedGridRows.forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        rowItems.forEach { postItem ->
+                                            val globalIndex = currentDisplayItems.indexOf(postItem)
+                                            val itemLikes = customLikeCounts[postItem.id] ?: postItem.initialLikesCount
+                                            val itemLiked = postItem.id in likedMediaIds
+                                            val mergedComments = mergeRemoteAndLocalComments(
+                                                remote = postComments[postItem.id].orEmpty(),
+                                                local = localPostComments[postItem.id].orEmpty()
+                                            )
+                                            val commentsCount = if (mergedComments.isNotEmpty()) mergedComments.size else {
+                                                posts.find { it.id == postItem.id }?.commentsCount ?: fetchedOriginalPostsById[postItem.id]?.commentsCount ?: 0
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .aspectRatio(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                    .clickable {
+                                                        if (onOpenPostDetail != null && (posts.any { it.id == postItem.id } || fetchedOriginalPostsById.containsKey(postItem.id))) {
+                                                            onOpenPostDetail(postItem.id)
+                                                        } else {
+                                                            activeViewedMediaItem = postItem
+                                                        }
+                                                    }
+                                                    .testTag(if (isRepostTab) "profile_repost_item_$globalIndex" else "profile_post_item_$globalIndex")
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                val firstGridSource = postItem.imageUri.substringBefore(",").trim()
+                                                val cleanCustomUri = firstGridSource.removePrefix("drawable://")
+                                                val uriDrawableId = resolveDrawableId(cleanCustomUri)
+                                                val effectiveDrawableId = uriDrawableId ?: postItem.drawableResId
+
+                                                val matchingPost = posts.find { it.id == postItem.id } ?: fetchedOriginalPostsById[postItem.id]
+                                                val postMedia = matchingPost?.allMedia()?.firstOrNull()
+                                                val isVideoPost = postMedia?.type == "video" || firstGridSource.endsWith(".mp4", ignoreCase = true) || firstGridSource.contains("megachat_videos", ignoreCase = true)
+                                                val videoThumb = postMedia?.thumbnail ?: (if (isVideoPost) {
+                                                    val src = postMedia?.url ?: firstGridSource
+                                                    if (src.endsWith(".mp4", ignoreCase = true) || src.contains("megachat_videos")) src.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else src
+                                                } else null)
+
+                                                if (videoThumb != null && videoThumb.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = videoThumb,
+                                                        contentDescription = postItem.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(32.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = 0.4f))
+                                                            .align(Alignment.Center),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
                                                         Icon(
-                                                            imageVector = Icons.Filled.Favorite,
-                                                            contentDescription = null,
-                                                            tint = if (itemLiked) Color(0xFFEC4899) else Color.White,
-                                                            modifier = Modifier.size(11.dp)
+                                                            imageVector = Icons.Filled.PlayArrow,
+                                                            contentDescription = "Play video",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(24.dp)
                                                         )
-                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .padding(6.dp)
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .background(Color.Black.copy(alpha = 0.5f))
+                                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    ) {
                                                         Text(
-                                                            text = "$itemLikes",
+                                                            text = (if ((matchingPost?.duration ?: 0) > 0) String.format("%d:%02d", (matchingPost?.duration ?: 0) / 60, (matchingPost?.duration ?: 0) % 60) else "0:12"),
                                                             color = Color.White,
                                                             fontSize = 10.sp,
                                                             fontWeight = FontWeight.Bold
                                                         )
                                                     }
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.ChatBubbleOutline,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(11.dp)
-                                                        )
-                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                } else if (firstGridSource.isNotBlank() && uriDrawableId == null) {
+                                                    AsyncImage(
+                                                        model = Uri.parse(firstGridSource),
+                                                        contentDescription = postItem.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else if (effectiveDrawableId != null && effectiveDrawableId != 0) {
+                                                    Image(
+                                                        painter = painterResource(id = effectiveDrawableId),
+                                                        contentDescription = postItem.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                Brush.linearGradient(
+                                                                    listOf(DeepPurplePrimary, DeepPurpleSecondary)
+                                                                )
+                                                            )
+                                                            .padding(8.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
                                                         Text(
-                                                            text = "$commentsCount",
+                                                            text = postItem.caption,
                                                             color = Color.White,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold
+                                                            fontSize = 11.sp,
+                                                            maxLines = 4,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            textAlign = TextAlign.Center
                                                         )
+                                                    }
+                                                }
+
+                                                // Small Repost icon badge on each repost thumbnail (top-right)
+                                                if (isRepostTab) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(6.dp)
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = 0.6f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Repeat,
+                                                            contentDescription = "Reposted",
+                                                            tint = Color.White,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                    }
+                                                }
+
+                                                // Subtle bottom gradient with Like & Comment counts badge
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .align(Alignment.BottomCenter)
+                                                        .background(
+                                                            Brush.verticalGradient(
+                                                                listOf(
+                                                                    Color.Transparent,
+                                                                    Color.Black.copy(alpha = 0.68f)
+                                                                )
+                                                            )
+                                                        )
+                                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Favorite,
+                                                                contentDescription = null,
+                                                                tint = if (itemLiked) Color(0xFFEF4444) else Color.White,
+                                                                modifier = Modifier.size(11.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(3.dp))
+                                                            Text(
+                                                                text = "$itemLikes",
+                                                                color = Color.White,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.ChatBubbleOutline,
+                                                                contentDescription = null,
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(11.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(3.dp))
+                                                            Text(
+                                                                text = "$commentsCount",
+                                                                color = Color.White,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                    repeat(3 - rowItems.size) {
-                                        Spacer(modifier = Modifier.weight(1f))
+                                        repeat(3 - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
                                 }
                             }
@@ -2066,11 +3707,16 @@ fun ProfileScreen(
                                 fontSize = 12.sp,
                                 color = DeepPurplePrimary,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.testTag("profile_followers_see_all")
+                                modifier = Modifier
+                                    .testTag("profile_followers_see_all")
+                                    .clickable {
+                                        showAllFollowersList = true
+                                        onSubScreenFullScreenChanged?.invoke(true)
+                                    }
                             )
                         }
 
-                        if (followersForProfile.isEmpty() && (viewedPeep == null || !viewedPeep.isAdded)) {
+                        if (followersForProfile.isEmpty()) {
                             Surface(
                                 color = DeepPurplePrimary.copy(alpha = 0.08f),
                                 shape = RoundedCornerShape(18.dp),
@@ -2105,12 +3751,21 @@ fun ProfileScreen(
                             }
                         } else {
                             followersForProfile.forEach { followerPeep ->
+                                val fCount = followsPairs.count { it.second == followerPeep.id }.takeIf { it > 0 }?.toLong()
+                                    ?: com.example.data.FollowCache.get(context, followerPeep.id)?.followers ?: 0L
+                                val fgCount = followsPairs.count { it.first == followerPeep.id }.takeIf { it > 0 }?.toLong()
+                                    ?: com.example.data.FollowCache.get(context, followerPeep.id)?.following ?: 0L
                                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                                     PeepListItem(
                                         peep = followerPeep,
                                         userProfile = profile,
+                                        followersCount = fCount,
+                                        followingCount = fgCount,
                                         showFollowButton = true,
-                                        onClick = { onSelectPeep?.invoke(followerPeep) },
+                                        onClick = {
+                                            internalSelectedPeep = followerPeep
+                                            onSelectPeep?.invoke(followerPeep)
+                                        },
                                         onToggleAdd = { onToggleFollowPeep?.invoke(followerPeep) },
                                         onMessage = { onMessagePeep?.invoke(followerPeep) }
                                     )
@@ -2173,8 +3828,14 @@ fun ProfileScreen(
                                             imageResName = drawableResIdToName(followerPostItem.drawableResId),
                                             likesCount = fLikes,
                                             commentsCount = fComments.size,
-                                            isLiked = fLiked
+                                            isLiked = fLiked,
+                                            isCommented = followerPostItem.isCommented
                                         )
+                                        val followerPostStoryShareCount = stories.count {
+                                            it.isActive &&
+                                                it.sharedPostId.isNotBlank() &&
+                                                UpdatePostEntity.normalizeOriginalPostId(it.sharedPostId.trim()) == followerPostEntity.effectiveOriginalId()
+                                        }
                                         MegaPostCard(
                                             post = followerPostEntity,
                                             commentsCountOverride = fComments.size,
@@ -2189,6 +3850,9 @@ fun ProfileScreen(
                                                 )
                                                 onToggleLikePost?.invoke(followerPostEntity)
                                             },
+                                            onRepost = onRepostPost,
+                                            onAddToStory = onAddToStoryFromPost,
+                                            storyShareCount = followerPostStoryShareCount,
                                             cardTestTag = "follower_post_card_${followerPeep.id}"
                                         )
                                     }
@@ -2217,7 +3881,12 @@ fun ProfileScreen(
                                 fontSize = 12.sp,
                                 color = DeepPurplePrimary,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.testTag("profile_following_see_all")
+                                modifier = Modifier
+                                    .testTag("profile_following_see_all")
+                                    .clickable {
+                                        showAllFollowingList = true
+                                        onSubScreenFullScreenChanged?.invoke(true)
+                                    }
                             )
                         }
 
@@ -2256,12 +3925,21 @@ fun ProfileScreen(
                             }
                         } else {
                             followingForProfile.forEach { followingPeep ->
+                                val fCount = followsPairs.count { it.second == followingPeep.id }.takeIf { it > 0 }?.toLong()
+                                    ?: com.example.data.FollowCache.get(context, followingPeep.id)?.followers ?: 0L
+                                val fgCount = followsPairs.count { it.first == followingPeep.id }.takeIf { it > 0 }?.toLong()
+                                    ?: com.example.data.FollowCache.get(context, followingPeep.id)?.following ?: 0L
                                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                                     PeepListItem(
                                         peep = followingPeep,
                                         userProfile = profile,
+                                        followersCount = fCount,
+                                        followingCount = fgCount,
                                         showFollowButton = true,
-                                        onClick = { onSelectPeep?.invoke(followingPeep) },
+                                        onClick = {
+                                            internalSelectedPeep = followingPeep
+                                            onSelectPeep?.invoke(followingPeep)
+                                        },
                                         onToggleAdd = { onToggleFollowPeep?.invoke(followingPeep) },
                                         onMessage = { onMessagePeep?.invoke(followingPeep) }
                                     )
@@ -2277,8 +3955,9 @@ fun ProfileScreen(
     activeViewedMediaItem?.let { currentMedia ->
         val isLiked = currentMedia.id in likedMediaIds
         val currentLikesCount = customLikeCounts[currentMedia.id] ?: currentMedia.initialLikesCount
-        val mediaList = if (currentMedia.isProfilePicture) listOf(currentMedia) else profilePostsList
-        val initialIdx = if (currentMedia.isProfilePicture) 0 else profilePostsList.indexOf(currentMedia).coerceAtLeast(0)
+        val activeMediaList = if (profileRepostsList.any { it.id == currentMedia.id }) profileRepostsList else profilePostsList
+        val mediaList = if (currentMedia.isProfilePicture) listOf(currentMedia) else activeMediaList
+        val initialIdx = if (currentMedia.isProfilePicture) 0 else activeMediaList.indexOf(currentMedia).coerceAtLeast(0)
         FullScreenMediaViewerModal(
             item = currentMedia,
             items = mediaList,
@@ -2344,69 +4023,6 @@ fun ProfileScreen(
                 }
             },
             modifier = Modifier.testTag("edit_peep_name_dialog")
-        )
-    }
-
-    if (showGroupsInCommonDialog && activePeep != null) {
-        val commonGroups = remember(activePeep.id) {
-            emptyList<Pair<String, String>>()
-        }
-        AlertDialog(
-            onDismissRequest = { showGroupsInCommonDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.GroupAdd, contentDescription = null, tint = DeepPurplePrimary, modifier = Modifier.size(22.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Groups in Common", fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (commonGroups.isEmpty()) {
-                        Text(
-                            text = "You and $displayedName have no groups in common yet.",
-                            fontSize = 13.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text("You and $displayedName are both members of these groups:", fontSize = 13.sp)
-                        commonGroups.forEach { (gTitle, gSub) ->
-                            Surface(
-                                color = SoftPurpleTint,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                ) {
-                                    MegaAvatar(
-                                        avatarResName = "GROUP",
-                                        name = gTitle,
-                                        size = 38.dp,
-                                        isGroup = true
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(text = gTitle, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = DeepPurplePrimary)
-                                        Text(text = gSub, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { showGroupsInCommonDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-                    modifier = Modifier.testTag("groups_in_common_close_button")
-                ) {
-                    Text("Close", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            modifier = Modifier.testTag("groups_in_common_dialog")
         )
     }
 
@@ -2510,6 +4126,7 @@ fun ProfileScreen(
         var handle by remember { mutableStateOf(profile.handle) }
         var city by remember { mutableStateOf(profile.city) }
         var bio by remember { mutableStateOf(profile.bio) }
+        var editErrorText by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
             title = { Text("Edit Profile 💜", fontWeight = FontWeight.Bold) },
@@ -2517,7 +4134,10 @@ fun ProfileScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { name = it },
+                        onValueChange = {
+                            name = it
+                            editErrorText = null
+                        },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Words
                         ),
@@ -2526,7 +4146,10 @@ fun ProfileScreen(
                     )
                     OutlinedTextField(
                         value = handle,
-                        onValueChange = { handle = it },
+                        onValueChange = {
+                            handle = it
+                            editErrorText = null
+                        },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Words
                         ),
@@ -2544,19 +4167,77 @@ fun ProfileScreen(
                     )
                     OutlinedTextField(
                         value = bio,
-                        onValueChange = { bio = it },
+                        onValueChange = {
+                            bio = it
+                            editErrorText = null
+                        },
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.Sentences
                         ),
                         label = { Text("Bio") },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (!editErrorText.isNullOrBlank()) {
+                        Text(
+                            text = editErrorText.orEmpty(),
+                            color = Color(0xFFDC2626),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.testTag("profile_dialog_edit_error")
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onUpdateProfile(name, handle, city, bio)
+                        val effectiveHandle = if (profile.isOwner) {
+                            "@${com.example.security.OwnerAccountProtection.OWNER_USERNAME}"
+                        } else handle
+                        val currentReportedUid = profile.id.trim()
+                            .ifBlank { SupabaseClient.currentAuthUserId().orEmpty().trim() }
+                        val isBlockedExact = com.example.security.OwnerAccountProtection.isBlockedExactName(name, profile.isOwner)
+                        val isBlockedBio = com.example.security.OwnerAccountProtection.isBlockedBioClaim(bio, profile.isOwner)
+                        val usernameError = com.example.security.OwnerAccountProtection.validateUsername(effectiveHandle, profile.isOwner)
+                        if (usernameError != null) {
+                            editErrorText = usernameError
+                            android.widget.Toast.makeText(context, usernameError, android.widget.Toast.LENGTH_SHORT).show()
+                            if (!profile.isOwner) {
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    com.example.network.SupabaseClient.submitImpersonationReport(
+                                        reporterId = "system",
+                                        reportedId = currentReportedUid,
+                                        attemptedName = name,
+                                        attemptedUsername = effectiveHandle,
+                                        reason = "Tried name: $name / username: $effectiveHandle"
+                                    )
+                                }
+                            }
+                            return@Button
+                        }
+                        if (isBlockedExact || isBlockedBio || com.example.security.OwnerAccountProtection.isFakeOwnerClaim(name, bio, profile.isOwner)) {
+                            val errMsg = if (isBlockedExact) {
+                                "This name is reserved for the owner of MegaChat Go!"
+                            } else {
+                                "This name + bio combination is reserved for the owner of MegaChat Go!"
+                            }
+                            editErrorText = errMsg
+                            android.widget.Toast.makeText(context, errMsg, android.widget.Toast.LENGTH_LONG).show()
+                            if (!profile.isOwner) {
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                                    com.example.network.SupabaseClient.submitImpersonationReport(
+                                        reporterId = "system",
+                                        reportedId = currentReportedUid,
+                                        attemptedName = name,
+                                        attemptedUsername = effectiveHandle,
+                                        reason = "Tried name: $name / username: $effectiveHandle"
+                                    )
+                                }
+                            }
+                            return@Button
+                        }
+                        editErrorText = null
+                        onUpdateProfile(name, effectiveHandle, city, bio)
                         showEditDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
@@ -2572,100 +4253,203 @@ fun ProfileScreen(
         )
     }
 
-    if (showShareProfileSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showShareProfileSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.testTag("share_profile_bottom_sheet")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                var selectedStyle by remember { mutableStateOf(QrCardStyle.SUNSET) }
-                val cleanHandle = profile.handle.removePrefix("@").ifBlank { "user" }.lowercase()
-                val profileLink = "https://megachat.app/@$cleanHandle"
-                val context = LocalContext.current
-
-                InstagramStyleProfileQrCard(
-                    profile = profile,
-                    displayedName = displayedName,
-                    profileLink = profileLink,
-                    style = selectedStyle,
-                    onStyleSelected = { selectedStyle = it }
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            val clip = android.content.ClipData.newPlainText("MegaChat Profile Link", profileLink)
-                            clipboard.setPrimaryClip(clip)
-                            Toast.makeText(context, "Profile link copied! 📋", Toast.LENGTH_SHORT).show()
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    if (showCoverOptionsDialog && isOwnProfile) {
+        val hasCurrentCoverForDialog = (localCoverOverrideUrl ?: profile.coverUrl).trim().isNotBlank()
+        AlertDialog(
+            onDismissRequest = { showCoverOptionsDialog = false },
+            title = { Text("Cover Photo", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("copy_profile_link_button")
-                    ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = DeepPurplePrimary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Copy", color = DeepPurplePrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                    }
-
-                    Button(
-                        onClick = {
-                            val shareIntent = android.content.Intent().apply {
-                                action = android.content.Intent.ACTION_SEND
-                                type = "text/plain"
-                                putExtra(android.content.Intent.EXTRA_TEXT, "Scan my QR or view my profile on MegaChat Go: $profileLink")
+                            .fillMaxWidth()
+                            .clickable {
+                                showCoverOptionsDialog = false
+                                coverGalleryLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
                             }
-                            context.startActivity(android.content.Intent.createChooser(shareIntent, "Share profile via"))
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = selectedStyle.primaryColor),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .testTag("share_profile_external_button")
+                            .testTag("profile_cover_option_gallery")
                     ) {
-                        Icon(Icons.Filled.Share, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Share", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PhotoLibrary,
+                                contentDescription = "Gallery",
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Gallery", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        }
                     }
 
-                    Button(
-                        onClick = {
-                            showShareProfileSheet = false
-                            showCameraScannerDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1.15f)
-                            .height(44.dp)
-                            .testTag("scan_qr_camera_button")
+                            .fillMaxWidth()
+                            .clickable {
+                                showCoverOptionsDialog = false
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    launchCoverCamera()
+                                } else {
+                                    coverCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
+                            .testTag("profile_cover_option_camera")
                     ) {
-                        Icon(Icons.Filled.QrCodeScanner, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Scan QR", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PhotoCamera,
+                                contentDescription = "Camera",
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text("Camera", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                        }
+                    }
+
+                    if (hasCurrentCoverForDialog) {
+                        Surface(
+                            color = Color(0xFFEF4444).copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showCoverOptionsDialog = false
+                                    localCoverOverrideUrl = ""
+                                    onRemoveCoverPhoto()
+                                }
+                                .testTag("profile_cover_option_remove")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = "Remove Cover",
+                                    tint = Color(0xFFEF4444),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    "Remove Cover",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    color = Color(0xFFEF4444)
+                                )
+                            }
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
-            }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCoverOptionsDialog = false }) {
+                    Text("Close")
+                }
+            },
+            modifier = Modifier.testTag("profile_cover_options_dialog")
+        )
+    }
+
+    if (showShareProfileSheet) {
+        val context = LocalContext.current
+        LaunchedEffect(showShareProfileSheet, profile.id, profile.handle) {
+            onRefreshOrEnsureProfileQr()
+        }
+        val atUsername = ProfileQrCodeHelper.normalizeSingleAtHandle(profile.handle)
+        val profileLink = ProfileQrCodeHelper.normalizeProfileQrLink(
+            dbLink = profile.profileQrLink,
+            fallbackUsername = atUsername
+        )
+        ModalBottomSheet(
+            onDismissRequest = { showShareProfileSheet = false },
+            containerColor = Color.Black,
+            contentColor = Color.White,
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.35f))
+            },
+            modifier = Modifier.testTag("share_profile_bottom_sheet")
+        ) {
+            ThreadsStyleProfileQrBottomSheetContent(
+                profile = profile,
+                displayedName = displayedName,
+                atUsername = atUsername,
+                profileLink = profileLink,
+                onDownloadQr = {
+                    coroutineScope.launch {
+                        val qrBitmap = ProfileQrCodeHelper.generateThreadsStyleQrPngBitmap(
+                            context = context,
+                            qrLink = profileLink,
+                            username = atUsername,
+                            avatarSource = profile.effectiveUploadedAvatar(),
+                            displayName = displayedName
+                        )
+                        val savedUri = ProfileQrCodeHelper.saveQrBitmapToGallery(
+                            context = context,
+                            bitmap = qrBitmap,
+                            username = atUsername
+                        )
+                        if (savedUri != null) {
+                            Toast.makeText(context, "QR code saved to Gallery", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Could not save QR code image", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onScanQr = {
+                    showShareProfileSheet = false
+                    showCameraScannerDialog = true
+                },
+                onCopyLink = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val clip = android.content.ClipData.newPlainText("MegaChat Profile Link", profileLink)
+                    clipboard.setPrimaryClip(clip)
+                    Toast.makeText(context, "Profile link copied", Toast.LENGTH_SHORT).show()
+                },
+                onShareTo = {
+                    coroutineScope.launch {
+                        val qrBitmap = ProfileQrCodeHelper.generateThreadsStyleQrPngBitmap(
+                            context = context,
+                            qrLink = profileLink,
+                            username = atUsername,
+                            avatarSource = profile.effectiveUploadedAvatar(),
+                            displayName = displayedName
+                        )
+                        val shareUri = ProfileQrCodeHelper.createShareableQrPngUri(
+                            context = context,
+                            bitmap = qrBitmap,
+                            username = atUsername
+                        )
+                        val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            if (shareUri != null) {
+                                type = "image/png"
+                                putExtra(android.content.Intent.EXTRA_STREAM, shareUri)
+                                clipData = android.content.ClipData.newRawUri("MegaChat Profile QR", shareUri)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            } else {
+                                type = "text/plain"
+                            }
+                            putExtra(android.content.Intent.EXTRA_TEXT, profileLink)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(shareIntent, "Share profile via"))
+                    }
+                }
+            )
         }
     }
 
@@ -2674,33 +4458,94 @@ fun ProfileScreen(
         ProfileQrCameraScannerDialog(
             availablePeeps = allPeeps,
             onDismiss = { showCameraScannerDialog = false },
-            onScannedUser = { scannedUserRaw ->
+            onScannedUser = { scannedQrRaw ->
                 showCameraScannerDialog = false
-                val targetClean = scannedUserRaw.removePrefix("@").lowercase().trim()
-                val matched = allPeeps.firstOrNull {
-                    it.handle.removePrefix("@").equals(targetClean, ignoreCase = true) ||
-                        it.name.equals(targetClean, ignoreCase = true) ||
-                        it.id.equals(targetClean, ignoreCase = true)
-                } ?: PeepEntity(
-                    id = "scanned_${System.currentTimeMillis()}",
-                    name = targetClean.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.getDefault()) else it.toString() },
-                    handle = "@$targetClean",
-                    city = "Botswana",
-                    roleBio = "MegaChat Go user • Connected via QR Code ⚡",
-                    avatarResName = "img_avatar_thabo_1790436058384",
-                    isOnline = false,
-                    hasStory = false,
-                    mutualCount = 1,
-                    isAdded = true,
-                    linkedChatId = "chat_scanned_$targetClean",
-                    isVerified = true
-                )
-                internalSelectedPeep = matched
-                onSelectPeep?.invoke(matched)
-                Toast.makeText(context, "Scanned @$targetClean's profile! ⚡", Toast.LENGTH_SHORT).show()
+                val scannedTarget = ProfileQrCodeHelper.parseScannedProfileTarget(scannedQrRaw)
+                val targetUsername = scannedTarget.username?.trimStart('@')?.trim().orEmpty()
+                val targetUserId = scannedTarget.userId?.trim().orEmpty()
+
+                if (targetUsername.isBlank() && targetUserId.isBlank()) {
+                    Toast.makeText(context, "No profile found related to that qr code", Toast.LENGTH_SHORT).show()
+                    return@ProfileQrCameraScannerDialog
+                }
+
+                val myUsername = profile.handle.trim().trimStart('@').trim()
+                if ((targetUsername.isNotBlank() && targetUsername.equals(myUsername, ignoreCase = true)) ||
+                    (targetUserId.isNotBlank() && targetUserId == profile.id)
+                ) {
+                    Toast.makeText(context, "This is your own profile! 💜", Toast.LENGTH_SHORT).show()
+                    return@ProfileQrCameraScannerDialog
+                }
+
+                coroutineScope.launch {
+                    val remoteProfile = runCatching {
+                        when {
+                            targetUsername.isNotBlank() -> SupabaseClient.fetchProfileByUsername(targetUsername)
+                            targetUserId.isNotBlank() -> SupabaseClient.fetchProfileById(targetUserId)
+                            else -> null
+                        }
+                    }.onFailure { err ->
+                        android.util.Log.e("ProfileQrScanner", "QR profile lookup failed", err)
+                    }.getOrNull()
+
+                    val cachedPeepFallback = if (remoteProfile == null) {
+                        allPeeps.firstOrNull { p ->
+                            (targetUserId.isNotBlank() && p.id == targetUserId) ||
+                                (targetUsername.isNotBlank() && p.handle.trimStart('@').equals(targetUsername, ignoreCase = true))
+                        }
+                    } else null
+
+                    if (remoteProfile != null && remoteProfile.id.isNotBlank()) {
+                        val resolvedUsername = remoteProfile.username?.trimStart('@')?.trim().orEmpty()
+                            .ifBlank { targetUsername }
+                        if (resolvedUsername.equals(myUsername, ignoreCase = true) ||
+                            (profile.id.isNotBlank() && remoteProfile.id == profile.id)
+                        ) {
+                            Toast.makeText(context, "This is your own profile! 💜", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        val existingPeep = allPeeps.firstOrNull { p ->
+                            p.id == remoteProfile.id ||
+                                p.handle.trimStart('@').equals(resolvedUsername, ignoreCase = true)
+                        }
+                        val displayName = remoteProfile.display_name?.ifBlank { null }
+                            ?: remoteProfile.full_name?.ifBlank { null }
+                            ?: existingPeep?.name
+                            ?: resolvedUsername.replaceFirstChar {
+                                if (it.isLowerCase()) it.titlecase(java.util.Locale.getDefault()) else it.toString()
+                            }
+                        val finalPeep = PeepEntity(
+                            id = remoteProfile.id,
+                            name = displayName,
+                            handle = ProfileQrCodeHelper.normalizeSingleAtHandle(resolvedUsername),
+                            city = remoteProfile.location?.ifBlank { null } ?: existingPeep?.city ?: "Botswana",
+                            roleBio = remoteProfile.bio?.ifBlank { null } ?: existingPeep?.roleBio ?: "",
+                            avatarResName = remoteProfile.avatar_url?.ifBlank { null } ?: existingPeep?.avatarResName ?: "",
+                            coverUrl = remoteProfile.cover_url?.ifBlank { null } ?: existingPeep?.coverUrl ?: "",
+                            isOnline = remoteProfile.is_online,
+                            hasStory = existingPeep?.hasStory ?: false,
+                            mutualCount = existingPeep?.mutualCount ?: 0,
+                            isAdded = existingPeep?.isAdded ?: false,
+                            linkedChatId = existingPeep?.linkedChatId ?: "chat_${remoteProfile.id}",
+                            isVerified = remoteProfile.is_verified == true || remoteProfile.verified == true || (existingPeep?.isVerified == true),
+                            public_key = remoteProfile.public_key.orEmpty().ifBlank { existingPeep?.public_key.orEmpty() }
+                        )
+                        internalSelectedPeep = finalPeep
+                        onSelectPeep?.invoke(finalPeep)
+                    } else if (cachedPeepFallback != null) {
+                        internalSelectedPeep = cachedPeepFallback
+                        onSelectPeep?.invoke(cachedPeepFallback)
+                    } else {
+                        Toast.makeText(context, "No profile found related to that qr code", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         )
     }
+
+
+
+}
 }
 
 enum class QrCardStyle(
@@ -2746,7 +4591,7 @@ enum class QrCardStyle(
 }
 
 @Composable
-private fun ProfileStatColumn(
+fun ProfileStatColumn(
     value: String,
     label: String,
     isSelected: Boolean = false,
@@ -2788,180 +4633,262 @@ private fun ProfileStatColumn(
 }
 
 @Composable
-fun InstagramStyleProfileQrCard(
+fun ThreadsStyleProfileQrBottomSheetContent(
     profile: UserProfileState,
     displayedName: String,
-    profileLink: String = "https://megachat.app/@${profile.handle.removePrefix("@").ifBlank { "user" }}",
-    style: QrCardStyle = QrCardStyle.SUNSET,
-    onStyleSelected: (QrCardStyle) -> Unit = {},
+    atUsername: String = ProfileQrCodeHelper.normalizeSingleAtHandle(profile.handle),
+    profileLink: String = ProfileQrCodeHelper.normalizeProfileQrLink(profile.profileQrLink, atUsername),
+    onDownloadQr: () -> Unit = {},
+    onScanQr: () -> Unit = {},
+    onCopyLink: () -> Unit = {},
+    onShareTo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val cleanHandle = "@" + profile.handle.removePrefix("@").ifBlank { "user" }
-
     Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color.Black)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Pure theme switch chips: Sunset, Azure, Purple
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(bottom = 10.dp)
-        ) {
-            QrCardStyle.entries.forEach { s ->
-                val isSelected = s == style
-                Surface(
-                    onClick = { onStyleSelected(s) },
-                    shape = RoundedCornerShape(18.dp),
-                    color = if (isSelected) s.primaryColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, if (isSelected) Color.White.copy(alpha = 0.5f) else Color.Transparent),
-                    modifier = Modifier.height(30.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp)
-                    ) {
-                        Text(text = s.badgeEmoji, fontSize = 11.5.sp)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = s.label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-
-        // The card with gradient background and smooth rounded aesthetic
-        Box(
+        // Threads-style Black & White QR Card
+        Surface(
+            color = Color.Black,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(brush = Brush.linearGradient(colors = style.gradientColors))
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .testTag("instagram_style_qr_card_container"),
-            contentAlignment = Alignment.Center
+                .testTag("threads_style_qr_card_container")
         ) {
-            Surface(
-                color = Color.White,
-                shape = RoundedCornerShape(18.dp),
-                shadowElevation = 6.dp,
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("instagram_style_qr_inner_card")
+                    .padding(horizontal = 24.dp, vertical = 24.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp, horizontal = 12.dp)
+                // High-contrast White QR on Black background with small center avatar (<= 12% of QR size)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(224.dp)
                 ) {
-                    // Header label - purely branded without external platform names
-                    Text(
-                        text = "MEGACHAT GO",
-                        fontWeight = FontWeight.Black,
-                        fontSize = 11.5.sp,
-                        letterSpacing = 2.sp,
-                        color = style.primaryColor
+                    GenuineProfileQrCanvas(
+                        qrContent = profileLink,
+                        dotColor = Color.White,
+                        backgroundColor = Color.Black,
+                        cutoutRadiusRatio = 0.06f,
+                        modifier = Modifier
+                            .size(220.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .testTag("profile_genuine_qr_canvas")
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // Genuine Scannable QR Code Canvas with central avatar cutout
+                    // Small Center Profile Picture (26.dp inside 220.dp QR = 11.8% <= 12%) with White border
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(152.dp)
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black)
+                            .border(1.5.dp, Color.White, CircleShape)
+                            .padding(1.5.dp)
+                            .testTag("profile_qr_center_avatar")
                     ) {
-                        GenuineProfileQrCanvas(
-                            qrContent = profileLink,
-                            dotColor = style.primaryColor,
-                            modifier = Modifier
-                                .size(144.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .testTag("profile_genuine_qr_canvas")
+                        MegaAvatar(
+                            avatarResName = profile.effectiveUploadedAvatar(),
+                            name = displayedName,
+                            size = 23.dp
                         )
+                    }
+                }
 
-                        // Center Profile Picture with gradient border ring
-                        Surface(
+                Spacer(modifier = Modifier.height(18.dp))
+
+                com.example.ui.components.OwnerNameBadge(
+                    name = displayedName,
+                    isVerified = profile.isOwner || (profile.isVerified && !com.example.viewmodel.MegaViewModel.isVerificationExpired(profile.verifiedUntil)),
+                    isOwner = profile.isOwner,
+                    handle = atUsername,
+                    userId = profile.id,
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    badgeSize = 18.dp,
+                    horizontalArrangement = Arrangement.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = atUsername,
+                    color = Color.White.copy(alpha = 0.76f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("profile_qr_username_text")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Buttons: Download + Scan
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = onDownloadQr,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF1C1C1E),
+                    contentColor = Color.White
+                ),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("download_profile_qr_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Download,
+                    contentDescription = "Download QR",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Download",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+            }
+
+            Button(
+                onClick = onScanQr,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color.White,
+                    contentColor = Color.Black
+                ),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("scan_qr_camera_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.QrCodeScanner,
+                    contentDescription = "Scan QR",
+                    tint = Color.Black,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Scan",
+                    color = Color.Black,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Rows: Copy link + Share to
+        Surface(
+            color = Color(0xFF141416),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onCopyLink)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("copy_profile_link_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Link,
+                        contentDescription = "Copy link",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Copy link",
                             color = Color.White,
-                            shape = CircleShape,
-                            shadowElevation = 5.dp,
-                            modifier = Modifier.size(46.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .border(
-                                        border = BorderStroke(
-                                            width = 2.dp,
-                                            brush = Brush.linearGradient(colors = style.gradientColors)
-                                        ),
-                                        shape = CircleShape
-                                    )
-                                    .padding(2.dp)
-                            ) {
-                                MegaAvatar(
-                                    avatarResName = profile.effectiveUploadedAvatar(),
-                                    name = displayedName,
-                                    size = 38.dp
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // User name & Verified badge
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = displayedName,
-                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 15.sp,
-                            color = Color(0xFF1E1B4B)
+                            fontWeight = FontWeight.SemiBold
                         )
-                        if (profile.isVerified || profile.hasPurchasedVerifiedBadge) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Verified",
-                                tint = DeepPurplePrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    // Pill Handle container
-                    Surface(
-                        color = style.primaryColor.copy(alpha = 0.10f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
                         Text(
-                            text = cleanHandle,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = style.primaryColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            text = profileLink,
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Icon(
+                        imageVector = Icons.Filled.ContentCopy,
+                        contentDescription = null,
+                        tint = Color(0xFF9CA3AF),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(Color.White.copy(alpha = 0.12f))
+                )
 
-                    Text(
-                        text = "Scan with camera or in-app scanner ⚡",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.Gray
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onShareTo)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("share_profile_external_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "Share to",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Share to",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Share QR image & profile link",
+                            color = Color(0xFF9CA3AF),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = Color(0xFF9CA3AF),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(20.dp))
     }
 }
 
@@ -2971,7 +4898,7 @@ fun InstagramStyleProfileQrCard(
  * Like, Comment, view existing comments, step through posts, and save media to gallery.
  */
 @Composable
-private fun ProfilePostFormatStyleModal(
+fun ProfilePostFormatStyleModal(
     items: List<ViewableMediaItem>,
     initialIndex: Int,
     peeps: List<PeepEntity> = emptyList(),
@@ -2982,21 +4909,25 @@ private fun ProfilePostFormatStyleModal(
     getItemComments: (ViewableMediaItem) -> List<PostCommentItem>,
     onToggleItemLike: (ViewableMediaItem) -> Unit,
     onAddCommentToItem: (ViewableMediaItem, String) -> Unit,
+    onEditCommentFromItem: (ViewableMediaItem, String, String) -> Unit = { _, _, _ -> },
     onDeleteCommentFromItem: (ViewableMediaItem, String) -> Unit = { _, _ -> },
     onOpenMentionedPeep: (PeepEntity) -> Unit = {},
     onDeletePostItem: ((ViewableMediaItem) -> Unit)? = null,
     onRepostPost: ((UpdatePostEntity) -> Unit)? = null,
     onAddToStoryFromPost: ((UpdatePostEntity) -> Unit)? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modalViewModel: com.example.viewmodel.MegaViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val safeItems = if (items.isNotEmpty()) items else return
     var currentIndex by remember(safeItems, initialIndex) {
         mutableIntStateOf(initialIndex.coerceIn(0, safeItems.lastIndex))
     }
+    var showReportModalPostSheet by remember { mutableStateOf(false) }
     val currentItem = safeItems[currentIndex.coerceIn(0, safeItems.lastIndex)]
     val isLiked = isItemLiked(currentItem)
-    val likesCount = getItemLikesCount(currentItem)
+    val likesCount = getItemLikesCount(currentItem).coerceAtLeast(0)
     val comments = getItemComments(currentItem)
     var showDeletePostConfirmDialog by remember(currentItem.id) { mutableStateOf(false) }
     var commentFieldValue by remember(currentItem.id) { mutableStateOf(TextFieldValue("")) }
@@ -3005,12 +4936,27 @@ private fun ProfilePostFormatStyleModal(
     var savedStatusBanner by remember(currentItem.id) { mutableStateOf<String?>(null) }
     var showFullScreenPostPhoto by remember(currentItem.id) { mutableStateOf(false) }
     var fullScreenInitialPhotoIndex by remember(currentItem.id) { mutableIntStateOf(0) }
-    var likedCommentIds by remember(currentItem.id) { mutableStateOf(setOf<String>()) }
+    var localLikedCommentState by remember(comments) { mutableStateOf<Map<String, Pair<Boolean, Int>>>(emptyMap()) }
     var editedCommentTexts by remember(currentItem.id) { mutableStateOf(mapOf<String, String>()) }
     var editingComment by remember(currentItem.id) { mutableStateOf<PostCommentItem?>(null) }
     var editDraftText by remember(currentItem.id) { mutableStateOf("") }
     var deletingComment by remember(currentItem.id) { mutableStateOf<PostCommentItem?>(null) }
     val commentInputFocusRequester = remember { FocusRequester() }
+    var heartBubbleTrigger by remember { mutableIntStateOf(0) }
+    val pulseScale = remember { Animatable(1f) }
+
+    androidx.compose.runtime.LaunchedEffect(currentItem.id) {
+        modalViewModel.fetchLikesForPost(currentItem.id)
+        modalViewModel.fetchCommentsForPost(currentItem.id)
+    }
+
+    androidx.compose.runtime.LaunchedEffect(heartBubbleTrigger) {
+        if (heartBubbleTrigger > 0) {
+            pulseScale.animateTo(1.45f, spring(dampingRatio = 0.45f, stiffness = 400f))
+            pulseScale.animateTo(if (isLiked) 1.25f else 1f, spring(dampingRatio = 0.6f))
+        }
+    }
+
     val keyboardController = LocalSoftwareKeyboardController.current
     val clipboardManager = LocalClipboardManager.current
     val modalListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -3279,6 +5225,7 @@ private fun ProfilePostFormatStyleModal(
                         val trimmed = editDraftText.trim()
                         if (trimmed.isNotBlank()) {
                             editedCommentTexts = editedCommentTexts + (targetComment.id to trimmed)
+                            onEditCommentFromItem(currentItem, targetComment.id, trimmed)
                         }
                         editingComment = null
                     },
@@ -3435,19 +5382,21 @@ private fun ProfilePostFormatStyleModal(
 
                         IconButton(
                             onClick = {
-                                val ok = saveMediaToGallery(
-                                    context = context,
-                                    title = currentItem.title,
-                                    drawableResId = currentItem.drawableResId,
-                                    imageUri = currentItem.imageUri,
-                                    avatarResName = currentItem.authorAvatarResName,
-                                    authorName = currentItem.authorName,
-                                    isProfilePicture = currentItem.isProfilePicture
-                                )
-                                savedStatusBanner = if (ok) {
-                                    "Saved \"${currentItem.title}\" to phone gallery"
-                                } else {
-                                    "Saved copy of \"${currentItem.title}\" to device storage"
+                                coroutineScope.launch {
+                                    val ok = saveMediaToGallery(
+                                        context = context,
+                                        title = currentItem.title,
+                                        drawableResId = currentItem.drawableResId,
+                                        imageUri = currentItem.imageUri,
+                                        avatarResName = currentItem.authorAvatarResName,
+                                        authorName = currentItem.authorName,
+                                        isProfilePicture = currentItem.isProfilePicture
+                                    )
+                                    savedStatusBanner = if (ok) {
+                                        "Saved \"${currentItem.title}\" to phone gallery"
+                                    } else {
+                                        "Could not save \"${currentItem.title}\""
+                                    }
                                 }
                             },
                             modifier = Modifier
@@ -3508,42 +5457,52 @@ private fun ProfilePostFormatStyleModal(
                 item(key = "post_format_card_${currentItem.id}") {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(16.dp),
                         tonalElevation = 1.dp,
                         shadowElevation = 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                            .padding(vertical = 2.dp)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(vertical = 8.dp)
                         ) {
                             // Author Header Row (same format as Updates screen MegaPostCard)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 6.dp)
                             ) {
+                                val isModalAuthorSelf = currentItem.authorHandle.removePrefix("@")
+                                    .equals(userProfile.handle.removePrefix("@"), ignoreCase = true) ||
+                                    currentItem.authorName.equals(userProfile.name, ignoreCase = true)
+                                val matchedModalAuthor = peeps.firstOrNull { p ->
+                                    (currentItem.authorHandle.isNotBlank() && p.handle.removePrefix("@").equals(currentItem.authorHandle.removePrefix("@"), ignoreCase = true)) ||
+                                        (currentItem.authorName.isNotBlank() && p.name.equals(currentItem.authorName, ignoreCase = true))
+                                }
                                 MegaAvatar(
                                     avatarResName = currentItem.authorAvatarResName,
                                     name = currentItem.authorName,
                                     size = 36.dp,
-                                    isOnline = false
+                                    isOnline = if (isModalAuthorSelf) !userProfile.ghostMode else (matchedModalAuthor?.isOnline == true)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = currentItem.authorName,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.5.sp,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onBackground,
-                                            modifier = Modifier.testTag("post_detail_author_name")
-                                        )
-                                    }
+                                    com.example.ui.components.OwnerNameBadge(
+                                        name = currentItem.authorName,
+                                        isVerified = (matchedModalAuthor?.isOwner == true) || matchedModalAuthor?.isVerified == true || (isModalAuthorSelf && (userProfile.isOwner || (userProfile.isVerified && !com.example.viewmodel.MegaViewModel.isVerificationExpired(userProfile.verifiedUntil)))),
+                                        isOwner = (matchedModalAuthor?.isOwner == true) || (isModalAuthorSelf && userProfile.isOwner),
+                                        handle = formattedHandle,
+                                        userId = matchedModalAuthor?.id,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.5.sp,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        badgeSize = 16.dp,
+                                        textTestTag = "post_detail_author_name"
+                                    )
                                     Text(
                                         text = "${formattedHandle} • ${currentItem.locationOrSubtitle.ifBlank { displayedCountry }}",
                                         fontSize = 11.5.sp,
@@ -3559,12 +5518,13 @@ private fun ProfilePostFormatStyleModal(
                                         onClick = { showFormatMoreMenu = true },
                                         modifier = Modifier
                                             .size(32.dp)
+                                            .offset(x = 4.dp)
                                             .testTag("profile_post_more_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.MoreVert,
                                             contentDescription = "More post options",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -3597,7 +5557,11 @@ private fun ProfilePostFormatStyleModal(
                                                     timeAgo = "Just now",
                                                     contentText = currentItem.caption,
                                                     imageResName = currentItem.imageUri.ifBlank { drawableResIdToName(currentItem.drawableResId) },
-                                                    isVerified = peeps.find { it.handle.equals(currentItem.authorHandle, ignoreCase = true) }?.isVerified == true
+                                                    isVerified = peeps.find { it.handle.equals(currentItem.authorHandle, ignoreCase = true) }?.isVerified == true,
+                                                    likesCount = likesCount,
+                                                    commentsCount = comments.size,
+                                                    isLiked = isLiked,
+                                                    isCommented = currentItem.isCommented
                                                 )
                                                 onRepostPost?.invoke(postEntity)
                                                 savedStatusBanner = "Re-posted to your feed! 🔁💜"
@@ -3628,7 +5592,11 @@ private fun ProfilePostFormatStyleModal(
                                                     timeAgo = "Just now",
                                                     contentText = currentItem.caption,
                                                     imageResName = currentItem.imageUri.ifBlank { drawableResIdToName(currentItem.drawableResId) },
-                                                    isVerified = peeps.find { it.handle.equals(currentItem.authorHandle, ignoreCase = true) }?.isVerified == true
+                                                    isVerified = peeps.find { it.handle.equals(currentItem.authorHandle, ignoreCase = true) }?.isVerified == true,
+                                                    likesCount = likesCount,
+                                                    commentsCount = comments.size,
+                                                    isLiked = isLiked,
+                                                    isCommented = currentItem.isCommented
                                                 )
                                                 onAddToStoryFromPost?.invoke(postEntity)
                                                 savedStatusBanner = "Added post to your story 📸"
@@ -3657,6 +5625,32 @@ private fun ProfilePostFormatStyleModal(
                                             },
                                             modifier = Modifier.testTag("profile_post_menu_copy_text")
                                         )
+                                        if (onDeletePostItem == null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Flag,
+                                                            contentDescription = null,
+                                                            tint = Color(0xFFEF4444),
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "Report post",
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = Color(0xFFEF4444)
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showFormatMoreMenu = false
+                                                    showReportModalPostSheet = true
+                                                },
+                                                modifier = Modifier.testTag("profile_post_menu_report_post")
+                                            )
+                                        }
                                         if (onDeletePostItem != null) {
                                             DropdownMenuItem(
                                                 text = {
@@ -3686,10 +5680,60 @@ private fun ProfilePostFormatStyleModal(
                                     }
                                 }
                             }
+                            if (showReportModalPostSheet) {
+                                val postEv = remember(currentItem.id, currentItem.caption, currentItem.title) {
+                                    kotlinx.serialization.json.buildJsonObject {
+                                        put("content_preview", kotlinx.serialization.json.JsonPrimitive(currentItem.caption.ifBlank { currentItem.title }.take(280)))
+                                        put("author_name", kotlinx.serialization.json.JsonPrimitive(currentItem.authorName))
+                                    }
+                                }
+                                com.example.ui.components.UniversalReportBottomSheet(
+                                    headerLabel = "Report Post",
+                                    questionText = "Why are you reporting this post?",
+                                    reportType = "post",
+                                    reporterId = userProfile.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() },
+                                    reportedUserId = null,
+                                    postId = currentItem.id,
+                                    evidence = postEv,
+                                    onDismiss = { showReportModalPostSheet = false }
+                                )
+                            }
 
                             Spacer(modifier = Modifier.height(4.dp))
 
-                            // Post Caption / Title in Post Format Style with deep purple hashtag & mention highlights + see more / see less (ONLY for posts > 4 lines)
+                            val profileMediaItems = remember(currentItem.id, currentItem.imageUri, currentItem.drawableResId, currentItemImages) {
+                                if (currentItemImages.isNotEmpty()) {
+                                    currentItemImages.map { rawSrc ->
+                                        val cleanUrl = rawSrc.trim()
+                                        val isVid = cleanUrl.endsWith(".mp4", ignoreCase = true) ||
+                                            cleanUrl.contains("megachat_videos", ignoreCase = true)
+                                        com.example.data.MediaItem(
+                                            url = cleanUrl,
+                                            type = if (isVid) "video" else "image"
+                                        )
+                                    }
+                                } else {
+                                    val fallbackUrl = currentItem.imageUri.trim().ifBlank {
+                                        drawableResIdToName(currentItem.drawableResId)
+                                    }
+                                    if (fallbackUrl.isNotBlank()) {
+                                        val isVid = fallbackUrl.endsWith(".mp4", ignoreCase = true) ||
+                                            fallbackUrl.contains("megachat_videos", ignoreCase = true)
+                                        listOf(
+                                            com.example.data.MediaItem(
+                                                url = fallbackUrl,
+                                                type = if (isVid) "video" else "image"
+                                            )
+                                        )
+                                    } else {
+                                        emptyList()
+                                    }
+                                }
+                            }
+                            val hasProfileMedia = profileMediaItems.isNotEmpty()
+                            val captionLineLimit = if (hasProfileMedia) 3 else 15
+
+                            // Post Caption / Title in Post Format Style: 3 lines if uploaded with photos/videos, 15 lines if text-only
                             val isGenericCaption = currentItem.title.endsWith("'s Post", ignoreCase = true) ||
                                 currentItem.title.endsWith("'s post", ignoreCase = true) ||
                                 currentItem.title.contains("Tebogo Seroke's post", ignoreCase = true)
@@ -3701,7 +5745,9 @@ private fun ProfilePostFormatStyleModal(
                                 else -> cleanTitle
                             }
                             if (captionText.isNotBlank()) {
-                                val isLongCaption = captionText.length > 150 || isPostMoreThanFourLines(captionText)
+                                var isLongCaption by remember(currentItem.id, captionText, captionLineLimit) {
+                                    mutableStateOf(isPostTooLong(captionText, captionLineLimit))
+                                }
                                 if (isCaptionExpanded && isLongCaption) {
                                     Text(
                                         text = "see less",
@@ -3709,7 +5755,7 @@ private fun ProfilePostFormatStyleModal(
                                         fontWeight = FontWeight.Bold,
                                         color = DeepPurplePrimary,
                                         modifier = Modifier
-                                            .padding(bottom = 4.dp)
+                                            .padding(horizontal = 16.dp, vertical = 2.dp)
                                             .clickable { isCaptionExpanded = false }
                                             .testTag("post_detail_see_less")
                                     )
@@ -3721,17 +5767,37 @@ private fun ProfilePostFormatStyleModal(
                                         highlightColor = DeepPurplePrimary
                                     )
                                 }
+                                val ambientInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
                                 androidx.compose.foundation.text.ClickableText(
                                     text = annotatedCaption,
-                                    maxLines = if (isCaptionExpanded) Int.MAX_VALUE else 3,
+                                    maxLines = if (isCaptionExpanded) Int.MAX_VALUE else captionLineLimit,
                                     overflow = if (isCaptionExpanded) androidx.compose.ui.text.style.TextOverflow.Clip else androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     style = TextStyle(
                                         fontSize = 13.sp,
                                         lineHeight = 16.sp,
                                         color = primaryTextColor
                                     ),
-                                    modifier = Modifier.testTag("profile_post_format_caption"),
+                                    onTextLayout = { layoutResult ->
+                                        if (!isCaptionExpanded) {
+                                            isLongCaption = layoutResult.hasVisualOverflow ||
+                                                layoutResult.didOverflowHeight ||
+                                                layoutResult.lineCount > captionLineLimit ||
+                                                isPostTooLong(captionText, captionLineLimit)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .padding(horizontal = 16.dp)
+                                        .testTag("profile_post_format_caption"),
                                     onClick = { offset ->
+                                        val hitHashtag = annotatedCaption.getStringAnnotations(
+                                            tag = "HASHTAG",
+                                            start = (offset - 2).coerceAtLeast(0),
+                                            end = (offset + 2).coerceAtMost(annotatedCaption.length)
+                                        ).firstOrNull()?.item
+                                        if (hitHashtag != null) {
+                                            ambientInternalLinkClick?.invoke(hitHashtag)
+                                            return@ClickableText
+                                        }
                                         val hitToken = annotatedCaption.getStringAnnotations(
                                             tag = "MENTION",
                                             start = (offset - 2).coerceAtLeast(0),
@@ -3763,7 +5829,7 @@ private fun ProfilePostFormatStyleModal(
                                         fontWeight = FontWeight.Bold,
                                         color = DeepPurplePrimary,
                                         modifier = Modifier
-                                            .padding(top = 2.dp)
+                                            .padding(horizontal = 16.dp, vertical = 2.dp)
                                             .clickable { isCaptionExpanded = true }
                                             .testTag("post_detail_see_more")
                                     )
@@ -3772,165 +5838,44 @@ private fun ProfilePostFormatStyleModal(
 
                             Spacer(modifier = Modifier.height(4.dp))
 
-                            // Clean & Visible Post Image in the exact same format as Updates screen (MegaPostCard)
-                            if (currentItemImages.size > 1) {
-                                val itemPagerState = androidx.compose.foundation.pager.rememberPagerState(
-                                    pageCount = { currentItemImages.size }
+                            // Shared PostMediaContainer format (0.dp horizontal padding + 24.dp rounded corners) matching Feed & PostDetail
+                            if (profileMediaItems.isNotEmpty()) {
+                                com.example.ui.components.PostMediaCarousel(
+                                    mediaItems = profileMediaItems,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_post_format_photo"),
+                                    onPhotoClick = { page ->
+                                        fullScreenInitialPhotoIndex = page
+                                        showFullScreenPostPhoto = true
+                                    },
+                                    onVideoClick = {
+                                        fullScreenInitialPhotoIndex = 0
+                                        showFullScreenPostPhoto = true
+                                    },
+                                    showDotsInternal = true
                                 )
-                                val hasAnyCustomUpload = currentItemImages.any {
-                                    val clean = it.removePrefix("drawable://")
-                                    isCustomImageUri(clean) && resolveDrawableId(clean) == null
-                                }
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (hasAnyCustomUpload) Modifier.aspectRatio(1f)
-                                                else Modifier.height(180.dp)
-                                            )
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .testTag("profile_post_format_photo")
-                                    ) {
-                                        androidx.compose.foundation.pager.HorizontalPager(
-                                            state = itemPagerState,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .testTag("profile_post_format_carousel_pager")
-                                        ) { page ->
-                                            val pageSource = currentItemImages[page].removePrefix("drawable://")
-                                            val pageDrawable = resolveDrawableId(pageSource)
-                                            val pageIsCustom = isCustomImageUri(pageSource)
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .clickable {
-                                                        fullScreenInitialPhotoIndex = page
-                                                        showFullScreenPostPhoto = true
-                                                    }
-                                            ) {
-                                                if (pageIsCustom) {
-                                                    AsyncImage(
-                                                        model = Uri.parse(pageSource),
-                                                        contentDescription = currentItem.title,
-                                                        contentScale = ContentScale.Fit,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                } else if (pageDrawable != null) {
-                                                    Image(
-                                                        painter = painterResource(id = pageDrawable),
-                                                        contentDescription = currentItem.title,
-                                                        contentScale = ContentScale.Fit,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        // Instagram-style top-right photo counter pill (same as Updates screen)
-                                        Surface(
-                                            color = Color.Black.copy(alpha = 0.68f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(8.dp)
-                                        ) {
-                                            Text(
-                                                text = "${itemPagerState.currentPage + 1}/${currentItemImages.size}",
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-
-                                    Spacer(modifier = Modifier.height(4.dp))
-
-                                    // Instagram-style dot indicators below the multi-photo post (same as Updates screen)
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        currentItemImages.indices.forEach { idx ->
-                                            val isCurrent = itemPagerState.currentPage == idx
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(if (isCurrent) 7.dp else 5.5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (isCurrent) DeepPurplePrimary
-                                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                                    )
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                val firstSource = currentItem.imageUri.substringBefore(",").trim()
-                                val cleanCustomUri = firstSource.removePrefix("drawable://")
-                                val uriDrawableId = resolveDrawableId(cleanCustomUri)
-                                val effectiveDrawableId = uriDrawableId ?: currentItem.drawableResId
-                                val isCustomUpload = firstSource.isNotBlank() && uriDrawableId == null
-                                if (isCustomUpload) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(220.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                fullScreenInitialPhotoIndex = 0
-                                                showFullScreenPostPhoto = true
-                                            }
-                                            .testTag("profile_post_format_photo"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        AsyncImage(
-                                            model = Uri.parse(firstSource),
-                                            contentDescription = currentItem.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                } else if (effectiveDrawableId != null) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(220.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                fullScreenInitialPhotoIndex = 0
-                                                showFullScreenPostPhoto = true
-                                            }
-                                            .testTag("profile_post_format_photo"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Image(
-                                            painter = painterResource(id = effectiveDrawableId),
-                                            contentDescription = currentItem.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                }
                             }
 
                             Spacer(modifier = Modifier.height(4.dp))
 
-                            // Like & Comment Action Bar in Post Format Style
+                            // Like & Comment Action Bar in Post Format Style (RIGHT-aligned like Updates & PostDetail)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
                             ) {
                                 Surface(
-                                    color = if (isLiked) SoftPurpleTint else MaterialTheme.colorScheme.surfaceVariant,
+                                    color = Color.Transparent,
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
-                                        .clickable { onToggleItemLike(currentItem) }
+                                        .clickable {
+                                            heartBubbleTrigger++
+                                            onToggleItemLike(currentItem)
+                                        }
                                         .testTag("viewer_like_button")
                                 ) {
                                     Row(
@@ -3939,23 +5884,29 @@ private fun ProfilePostFormatStyleModal(
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .clickable { onToggleItemLike(currentItem) }
-                                                .testTag("post_detail_like_button")
+                                            modifier = Modifier.testTag("post_detail_like_button")
                                         ) {
-                                            Icon(
-                                                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                                contentDescription = "Like Post",
-                                                tint = if (isLiked) Color(0xFFEC4899) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                                    contentDescription = "Like Post",
+                                                    tint = if (isLiked) Color(0xFFEF4444) else if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
+                                                    modifier = Modifier
+                                                        .size(18.dp)
+                                                        .scale(pulseScale.value)
+                                                )
+                                                LiveHeartBubblesEffect(
+                                                    trigger = heartBubbleTrigger,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                             Spacer(modifier = Modifier.width(6.dp))
                                         }
                                         Text(
-                                            text = "$likesCount Likes",
+                                            text = if (likesCount == 1) "1 Like" else "${likesCount.coerceAtLeast(0)} Likes",
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (isLiked) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (isLiked) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier
                                                 .clickable { onToggleItemLike(currentItem) }
                                                 .testTag("post_detail_likes_count_text")
@@ -3973,9 +5924,9 @@ private fun ProfilePostFormatStyleModal(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.ChatBubbleOutline,
+                                            imageVector = if (currentItem.isCommented) Icons.Filled.ChatBubble else Icons.Filled.ChatBubbleOutline,
                                             contentDescription = "Comments",
-                                            tint = DeepPurplePrimary,
+                                            tint = if (currentItem.isCommented) Color(0xFF1D9BF0) else if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
                                             modifier = Modifier.size(17.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -4010,11 +5961,51 @@ private fun ProfilePostFormatStyleModal(
                 ) { comment ->
                     val normalizedOwnHandle = if (userProfile.handle.startsWith("@")) userProfile.handle else "@${userProfile.handle}"
                     val normalizedCommentHandle = if (comment.authorHandle.startsWith("@")) comment.authorHandle else "@${comment.authorHandle}"
-                    val isOwnComment = comment.authorName.equals(userProfile.name, ignoreCase = true) ||
+                    val isOwnComment = (comment.userId.isNotBlank() && comment.userId == userProfile.id) ||
+                        comment.authorName.equals(userProfile.name, ignoreCase = true) ||
                         normalizedCommentHandle.equals(normalizedOwnHandle, ignoreCase = true)
-                    val isCommentLiked = comment.id in likedCommentIds
-                    val commentLikesTotal = (if (isCommentLiked) 1 else 0)
+                    val matchedCommentPeep = peeps.firstOrNull { p ->
+                        (comment.userId.isNotBlank() && p.id == comment.userId) ||
+                            (comment.authorHandle.isNotBlank() && p.handle.removePrefix("@").equals(comment.authorHandle.removePrefix("@"), ignoreCase = true)) ||
+                            (comment.authorName.isNotBlank() && p.name.equals(comment.authorName, ignoreCase = true))
+                    }
+                    val isCommentAuthorOnline = if (isOwnComment) !userProfile.ghostMode else (matchedCommentPeep?.isOnline == true)
+                    val likeOverride = localLikedCommentState[comment.id]
+                    val isCommentLiked = likeOverride?.first ?: comment.isLiked
+                    val commentLikesTotal = (likeOverride?.second ?: comment.likesCount).coerceAtLeast(0)
                     val displayedCommentText = editedCommentTexts[comment.id] ?: comment.text
+                    val toggleModalCommentLike = {
+                        val nextLiked = !isCommentLiked
+                        val nextCount = (commentLikesTotal + if (nextLiked) 1 else -1).coerceAtLeast(0)
+                        localLikedCommentState = localLikedCommentState + (comment.id to (nextLiked to nextCount))
+                        modalViewModel.toggleLikeCommentOnPost(currentItem.id, comment.id)
+                    }
+
+                    val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
+                    val isCommentAuthorOwner = (isOwnComment && userProfile.isOwner) ||
+                        matchedCommentPeep?.isOwner == true ||
+                        com.example.ui.components.isOwnerIdentity(
+                            name = comment.authorName,
+                            handle = comment.authorHandle,
+                            userId = comment.userId,
+                            directory = badgeDir
+                        )
+                    val isDarkViewer = userProfile.isDarkMode || com.example.ui.theme.LocalIsDarkTheme.current
+                    val commentBubblePrimaryText = when {
+                        !isCommentAuthorOwner -> primaryTextColor
+                        isOwnComment || isDarkViewer -> Color.White
+                        else -> Color(0xFF1A0736)
+                    }
+                    val commentBubbleSecondaryText = when {
+                        !isCommentAuthorOwner -> secondaryTextColor
+                        isOwnComment || isDarkViewer -> Color.White.copy(alpha = 0.78f)
+                        else -> Color(0xFF4C1D95).copy(alpha = 0.80f)
+                    }
+                    val commentBubbleMentionColor = when {
+                        !isCommentAuthorOwner -> DeepPurplePrimary
+                        isOwnComment || isDarkViewer -> Color(0xFFE9D5FF)
+                        else -> DeepPurplePrimary
+                    }
 
                     Row(
                         modifier = Modifier
@@ -4029,15 +6020,11 @@ private fun ProfilePostFormatStyleModal(
                                     }
                                 }
                             }
-                            .pointerInput(comment.id, isOwnComment, displayedCommentText, isCommentLiked) {
+                            .pointerInput(comment.id, isOwnComment, displayedCommentText, isCommentLiked, commentLikesTotal) {
                                 detectTapGestures(
                                     onDoubleTap = {
                                         if (!isOwnComment) {
-                                            likedCommentIds = if (comment.id in likedCommentIds) {
-                                                likedCommentIds - comment.id
-                                            } else {
-                                                likedCommentIds + comment.id
-                                            }
+                                            toggleModalCommentLike()
                                         }
                                     },
                                     onLongPress = {
@@ -4055,167 +6042,213 @@ private fun ProfilePostFormatStyleModal(
                             avatarResName = comment.authorAvatarResName,
                             name = comment.authorName,
                             size = 34.dp,
-                            isOnline = false
+                            isOnline = isCommentAuthorOnline
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = comment.authorName,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = primaryTextColor
-                                    )
-                                    if (comment.isVerified) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Verified,
-                                            contentDescription = "Verified",
-                                            tint = DeepPurplePrimary,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "${comment.authorHandle} • ${comment.timeAgo}",
-                                        fontSize = 11.sp,
-                                        color = secondaryTextColor
-                                    )
-                                }
-
-                                if (isOwnComment) {
-                                    IconButton(
-                                        onClick = { deletingComment = comment },
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .testTag("comment_delete_button_${comment.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.DeleteOutline,
-                                            contentDescription = "Delete own comment",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                likedCommentIds = if (comment.id in likedCommentIds) {
-                                                    likedCommentIds - comment.id
-                                                } else {
-                                                    likedCommentIds + comment.id
-                                                }
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            .testTag("comment_like_badge_${comment.id}")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isCommentLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                            contentDescription = "Double tap or tap to like comment",
-                                            tint = if (isCommentLiked) Color(0xFFEC4899) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        if (commentLikesTotal > 0) {
-                                            Spacer(modifier = Modifier.width(3.dp))
-                                            Text(
-                                                text = "$commentLikesTotal",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isCommentLiked) Color(0xFFEC4899) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.testTag("comment_like_count_${comment.id}")
+                        val modalCommentBubbleSpec = remember(comment.bubbleStyle, isCommentAuthorOwner) {
+                            com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayCommentBubble(
+                                commentBubbleStyle = comment.bubbleStyle,
+                                isAuthorOwner = isCommentAuthorOwner
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    when {
+                                        modalCommentBubbleSpec.tier != com.example.ui.theme.AppearanceTier.FREE &&
+                                            modalCommentBubbleSpec.id != com.example.ui.theme.MegaAppearanceCatalog.OWNER_DEFAULT_COMMENT_BUBBLE_ID -> {
+                                            Modifier.megaStyledCommentBubble(
+                                                spec = modalCommentBubbleSpec,
+                                                isDarkMode = isDarkViewer
                                             )
                                         }
+                                        isCommentAuthorOwner -> {
+                                            ownerSpiderWebBubbleModifier(
+                                                isMine = isOwnComment,
+                                                isDarkMode = isDarkViewer,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        }
+                                        else -> Modifier
+                                    }
+                                )
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (isCommentAuthorOwner) Modifier.padding(end = 16.dp) else Modifier)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        com.example.ui.components.OwnerNameBadge(
+                                            name = comment.authorName,
+                                            isVerified = comment.isVerified,
+                                            isOwner = isCommentAuthorOwner,
+                                            handle = comment.authorHandle,
+                                            userId = comment.userId,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = commentBubblePrimaryText,
+                                            badgeSize = 14.dp,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        val relativeModalCommentTime = SupabaseClient.formatRelativeTimeFromEpoch(comment.createdAt)
+                                            .ifBlank { SupabaseClient.formatSupabasePostTime(comment.timeAgo) }
+                                            .ifBlank { comment.timeAgo.ifBlank { "Just now" } }
+                                        Text(
+                                            text = relativeModalCommentTime,
+                                            fontSize = 11.sp,
+                                            color = commentBubbleSecondaryText
+                                        )
+                                    }
+
+                                    if (isOwnComment) {
+                                        IconButton(
+                                            onClick = { deletingComment = comment },
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .testTag("comment_delete_button_${comment.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.DeleteOutline,
+                                                contentDescription = "Delete own comment",
+                                                tint = if (isCommentAuthorOwner && (isOwnComment || isDarkViewer)) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        CommentHeartLikeButton(
+                                            isLiked = isCommentLiked,
+                                            likesCount = commentLikesTotal,
+                                            onLikeClick = toggleModalCommentLike,
+                                            testTagPrefix = comment.id,
+                                            purpleColor = if (isCommentAuthorOwner && isDarkViewer) Color(0xFFE9D5FF) else DeepPurplePrimary,
+                                            unlikedColor = if (isCommentAuthorOwner) commentBubbleSecondaryText else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            val annotatedComment = remember(displayedCommentText, primaryTextColor) {
-                                buildHighlightedPostText(
-                                    text = displayedCommentText,
-                                    baseColor = primaryTextColor,
-                                    highlightColor = DeepPurplePrimary
-                                )
-                            }
-                            val commentMentionedHandles = remember(displayedCommentText) {
-                                extractMentionedHandlesFromText(displayedCommentText)
-                            }
-                            androidx.compose.foundation.text.ClickableText(
-                                text = annotatedComment,
-                                style = TextStyle(
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 18.sp,
-                                    color = primaryTextColor
-                                ),
-                                modifier = Modifier.testTag("post_comment_text_${comment.id}"),
-                                onClick = { offset ->
-                                    val hitToken = annotatedComment.getStringAnnotations(
-                                        tag = "MENTION",
-                                        start = (offset - 2).coerceAtLeast(0),
-                                        end = (offset + 2).coerceAtMost(annotatedComment.length)
-                                    ).firstOrNull()?.item
-                                        ?: annotatedComment.getStringAnnotations(
-                                            tag = "MENTION_HANDLE",
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val annotatedComment = remember(displayedCommentText, commentBubblePrimaryText, commentBubbleMentionColor, isCommentAuthorOwner, isOwnComment, isDarkViewer) {
+                                    buildHighlightedPostText(
+                                        text = displayedCommentText,
+                                        baseColor = commentBubblePrimaryText,
+                                        highlightColor = commentBubbleMentionColor,
+                                        isOwn = isCommentAuthorOwner && (isOwnComment || isDarkViewer)
+                                    )
+                                }
+                                val commentMentionedHandles = remember(displayedCommentText) {
+                                    extractMentionedHandlesFromText(displayedCommentText)
+                                }
+                                val ambientInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
+                                val ambientMentionClick = com.example.ui.components.LocalOnMentionClick.current
+                                androidx.compose.foundation.text.ClickableText(
+                                    text = annotatedComment,
+                                    style = TextStyle(
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 18.sp,
+                                        color = commentBubblePrimaryText
+                                    ),
+                                    modifier = Modifier.testTag("post_comment_text_${comment.id}"),
+                                    onClick = { offset ->
+                                        val hitUrl = annotatedComment.getStringAnnotations(
+                                            tag = "URL",
+                                            start = (offset - 1).coerceAtLeast(0),
+                                            end = (offset + 1).coerceAtMost(annotatedComment.length)
+                                        ).firstOrNull()?.item
+                                        if (hitUrl != null) {
+                                            com.example.ui.components.handleMegaChatLinkClick(
+                                                rawUrl = hitUrl,
+                                                context = context,
+                                                onInternalLinkClick = ambientInternalLinkClick,
+                                                onMentionClick = ambientMentionClick
+                                            )
+                                            return@ClickableText
+                                        }
+                                        val hitHashtag = annotatedComment.getStringAnnotations(
+                                            tag = "HASHTAG",
                                             start = (offset - 2).coerceAtLeast(0),
                                             end = (offset + 2).coerceAtMost(annotatedComment.length)
                                         ).firstOrNull()?.item
-                                        ?: commentMentionedHandles.firstOrNull()
-                                    if (hitToken != null) {
-                                        val cleanTarget = hitToken.removePrefix("@").lowercase()
-                                        val matchedPeep = mentionSourcePeeps.firstOrNull {
-                                            it.handle.removePrefix("@").lowercase() == cleanTarget ||
-                                                it.name.lowercase().replace(" ", "_") == cleanTarget ||
-                                                it.name.lowercase().contains(cleanTarget)
+                                        if (hitHashtag != null) {
+                                            ambientInternalLinkClick?.invoke(hitHashtag)
+                                            return@ClickableText
                                         }
-                                        if (matchedPeep != null) {
-                                            onOpenMentionedPeep(matchedPeep)
+                                        val hitToken = annotatedComment.getStringAnnotations(
+                                            tag = "MENTION",
+                                            start = (offset - 2).coerceAtLeast(0),
+                                            end = (offset + 2).coerceAtMost(annotatedComment.length)
+                                        ).firstOrNull()?.item
+                                            ?: annotatedComment.getStringAnnotations(
+                                                tag = "MENTION_HANDLE",
+                                                start = (offset - 2).coerceAtLeast(0),
+                                                end = (offset + 2).coerceAtMost(annotatedComment.length)
+                                            ).firstOrNull()?.item
+                                        if (hitToken != null) {
+                                            val cleanTarget = hitToken.removePrefix("@").lowercase()
+                                            val matchedPeep = mentionSourcePeeps.firstOrNull {
+                                                it.handle.removePrefix("@").lowercase() == cleanTarget ||
+                                                    it.name.lowercase().replace(" ", "_") == cleanTarget ||
+                                                    it.name.lowercase().contains(cleanTarget)
+                                            }
+                                            if (matchedPeep != null) {
+                                                onOpenMentionedPeep(matchedPeep)
+                                            } else {
+                                                ambientMentionClick?.invoke(hitToken)
+                                            }
                                         }
                                     }
-                                }
-                            )
-                            if (commentMentionedHandles.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    commentMentionedHandles.forEach { rawMention ->
-                                        val cleanHandle = rawMention.removePrefix("@")
-                                        val mentionedPeep = mentionSourcePeeps.firstOrNull {
-                                            it.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true) ||
-                                                it.name.replace(" ", "_").equals(cleanHandle, ignoreCase = true) ||
-                                                it.name.contains(cleanHandle, ignoreCase = true)
-                                        }
-                                        if (mentionedPeep != null) {
-                                            Surface(
-                                                color = SoftPurpleTint,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { onOpenMentionedPeep(mentionedPeep) }
-                                                    .testTag("comment_mention_chip_${comment.id}_$cleanHandle")
-                                            ) {
-                                                Text(
-                                                    text = "@$cleanHandle",
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = DeepPurplePrimary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                )
+                                )
+                                if (commentMentionedHandles.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        commentMentionedHandles.forEach { rawMention ->
+                                            val cleanHandle = rawMention.removePrefix("@")
+                                            val mentionedPeep = mentionSourcePeeps.firstOrNull {
+                                                it.handle.removePrefix("@").equals(cleanHandle, ignoreCase = true) ||
+                                                    it.name.replace(" ", "_").equals(cleanHandle, ignoreCase = true) ||
+                                                    it.name.contains(cleanHandle, ignoreCase = true)
+                                            }
+                                            if (mentionedPeep != null) {
+                                                Surface(
+                                                    color = if (isCommentAuthorOwner && (isOwnComment || isDarkViewer)) Color.White.copy(alpha = 0.16f) else SoftPurpleTint,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { onOpenMentionedPeep(mentionedPeep) }
+                                                        .testTag("comment_mention_chip_${comment.id}_$cleanHandle")
+                                                ) {
+                                                    Text(
+                                                        text = "@$cleanHandle",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = commentBubbleMentionColor,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
+                            }
+                            if (isCommentAuthorOwner) {
+                                Text(
+                                    text = "🕷",
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 4.dp, y = (-4).dp)
+                                )
                             }
                         }
                     }
@@ -4565,19 +6598,24 @@ private fun ProfilePostFormatStyleModal(
     }
 }
 
+
 @Composable
 fun AuthScreen(
     currentProfile: UserProfileState,
     onCompleteAuth: (String, String, String, String) -> Unit,
     onCreateNewAccount: ((String, String, String, String, String, String) -> Unit)? = null,
-    onWireSignupFinalStep: ((android.content.Context, String, String, String, String, String, String, String, String?, (String) -> Unit) -> Unit)? = null,
+    onWireSignupFinalStep: ((android.content.Context, String, String, String, String, String, String, String, String?, (String) -> Unit, (String) -> Unit) -> Unit)? = null,
     onUploadAvatar: (suspend (android.content.Context, Uri) -> String?)? = null,
     onSelectCountry: ((String, String, String, Boolean) -> Unit)? = null,
     onWireLogin: ((Context, String, String, (Profile) -> Unit, (String) -> Unit) -> Unit)? = null,
     onStartChatting: (() -> Unit)? = null,
+    ownerBypass: Boolean = false,
+    onCheckMaintenanceBeforeSignIn: (suspend () -> Boolean)? = null,
+    onCheckMaintenanceBeforeSignUp: (suspend () -> Boolean)? = null,
     onCancel: () -> Unit
 ) {
     var showSignUpOnboarding by rememberSaveable { mutableStateOf(false) }
+    val authContext = androidx.compose.ui.platform.LocalContext.current
     val allCountries = remember { getAllWorldCountries() }
     var selectedCountry by remember(currentProfile.selectedCountryIso) {
         val initialIso = currentProfile.selectedCountryIso.ifBlank { "BW" }
@@ -4645,13 +6683,24 @@ fun AuthScreen(
                         currentProfile.avatarResName
                     )
                 },
-                onOpenSignUp = { showSignUpOnboarding = true },
-                onWireLogin = onWireLogin
+                onOpenSignUp = {
+                    if (ownerBypass) {
+                        android.widget.Toast.makeText(
+                            authContext,
+                            "MegaChat Go is under maintenance",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        showSignUpOnboarding = true
+                    }
+                },
+                onWireLogin = onWireLogin,
+                onCheckMaintenanceBeforeSignIn = onCheckMaintenanceBeforeSignIn,
+                onCheckMaintenanceBeforeSignUp = onCheckMaintenanceBeforeSignUp
             )
         }
     }
 }
-
 /**
  * Exact MegaChat Go Login Screen shown:
  * 1. After the splash screen when the app is opened for the first time
@@ -4662,6 +6711,8 @@ fun MegaChatGoLoginScreen(
     onLoginSuccess: (String) -> Unit,
     onOpenSignUp: () -> Unit,
     onWireLogin: ((Context, String, String, (Profile) -> Unit, (String) -> Unit) -> Unit)? = null,
+    onCheckMaintenanceBeforeSignIn: (suspend () -> Boolean)? = null,
+    onCheckMaintenanceBeforeSignUp: (suspend () -> Boolean)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -4705,7 +6756,7 @@ fun MegaChatGoLoginScreen(
         }
 
         if (!hasInternetConnection()) {
-            val msg = "Check your internet connection & try again"
+            val msg = "Check your Internet connection and try again"
             resetFeedbackBanner = msg
             android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
             return
@@ -4716,6 +6767,13 @@ fun MegaChatGoLoginScreen(
 
         coroutineScope.launch {
             try {
+                if (onCheckMaintenanceBeforeSignIn != null) {
+                    val allowed = onCheckMaintenanceBeforeSignIn()
+                    if (!allowed) {
+                        isLoading = false
+                        return@launch
+                    }
+                }
                 val cleanEmail = input
 
                 // NOW SIGN IN WITH EMAIL + PASSWORD (NOT signUp!)
@@ -4726,16 +6784,16 @@ fun MegaChatGoLoginScreen(
                         passwordValue,
                         { profile ->
                             Log.d("MEGA_LOGIN", "✅ SIGNED IN: ${profile.email}")
-                            println("✅ SIGNED IN: ${profile.email}")
-                            println("Welcome ${profile.full_name} ${profile.username}")
-                            println("Avatar: ${profile.avatar_url}")
                             isLoading = false
                             onLoginSuccess(cleanEmail)
+                            SupabaseClient.savePushToken(context, profile.id)
                         },
                         { errorMsg ->
-                            Log.e("MEGA_LOGIN", "Sign in failed: $errorMsg")
-                            println("Sign in failed: $errorMsg")
-                            val failMsg = "Sign in failed: $errorMsg"
+                            Log.w("MEGA_LOGIN", "Sign in failed: $errorMsg")
+                            val failMsg = SupabaseClient.sanitizeAuthErrorMessageForUi(
+                                errorMsg,
+                                "Check your Internet connection and try again"
+                            )
                             resetFeedbackBanner = failMsg
                             android.widget.Toast.makeText(context, failMsg, android.widget.Toast.LENGTH_LONG).show()
                             isLoading = false
@@ -4751,10 +6809,19 @@ fun MegaChatGoLoginScreen(
                         val user = SupabaseClient.auth.currentUserOrNull()
                         val userEmail = user?.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: cleanEmail
                         Log.d("MEGA_LOGIN", "✅ SIGNED IN: $userEmail")
-                        println("✅ SIGNED IN: $userEmail")
 
                         val uid = user?.id ?: ""
-                        var profile = runCatching {
+                        var profile: Profile? = runCatching {
+                            SupabaseClient.from("profiles")
+                                .select { filter { eq("id", uid) } }
+                                .decodeList<Profile>()
+                                .firstOrNull()
+                        }.getOrNull() ?: runCatching {
+                            SupabaseClient.from("profiles")
+                                .select { filter { eq("email", userEmail) } }
+                                .decodeList<Profile>()
+                                .firstOrNull()
+                        }.getOrNull() ?: runCatching {
                             Supabase.client.from("profiles")
                                 .select { filter { eq("id", uid) } }
                                 .decodeSingleOrNull<Profile>()
@@ -4774,11 +6841,11 @@ fun MegaChatGoLoginScreen(
                                 "first_name" to fallbackName,
                                 "last_name" to "",
                                 "username" to fallbackUsername,
-                                "dob" to "2000-01-01",
                                 "country" to "Botswana",
                                 "avatar_url" to "",
                                 "public_key" to ""
                             )
+                            runCatching { SupabaseClient.from("profiles").upsert(profileMap) }
                             runCatching { Supabase.client.from("profiles").upsert(profileMap) }
                             profile = Profile(
                                 id = uid,
@@ -4787,36 +6854,34 @@ fun MegaChatGoLoginScreen(
                                 first_name = fallbackName,
                                 last_name = "",
                                 username = fallbackUsername,
-                                dob = "2000-01-01",
+                                dob = "",
                                 avatar_url = "",
                                 public_key = ""
                             )
                         }
 
-                        println("Welcome ${profile.full_name} ${profile.username}")
-                        println("Avatar: ${profile.avatar_url}")
                         isLoading = false
                         onLoginSuccess(cleanEmail)
+                        SupabaseClient.savePushToken(context, profile.id)
                     } catch (e: Exception) {
-                        val realError = e.message ?: "Sign in failed"
-                        Log.e("MEGA_LOGIN", "Sign in failed: $realError", e)
-                        println("Sign in failed: $realError")
-                        val failMsg = if (realError.contains("Invalid login credentials", ignoreCase = true)) {
-                            "Invalid login credentials. Please check your password or sign up."
-                        } else {
-                            "Sign in failed: $realError"
-                        }
+                        val failMsg = SupabaseClient.sanitizeAuthErrorForUi(
+                            e,
+                            "Check your Internet connection and try again"
+                        )
+                        Log.w("MEGA_LOGIN", "Sign in failed: ${e.message}", e)
                         resetFeedbackBanner = failMsg
                         android.widget.Toast.makeText(context, failMsg, android.widget.Toast.LENGTH_LONG).show()
                         isLoading = false
                     }
                 }
             } catch (err: Exception) {
-                val errMsg = err.message ?: "Error"
-                Log.e("MEGA_LOGIN", "Error: $errMsg", err)
-                val displayMsg = "Error: $errMsg"
-                resetFeedbackBanner = displayMsg
-                android.widget.Toast.makeText(context, displayMsg, android.widget.Toast.LENGTH_LONG).show()
+                val failMsg = SupabaseClient.sanitizeAuthErrorForUi(
+                    err,
+                    "Check your Internet connection and try again"
+                )
+                Log.w("MEGA_LOGIN", "Error: ${err.message}", err)
+                resetFeedbackBanner = failMsg
+                android.widget.Toast.makeText(context, failMsg, android.widget.Toast.LENGTH_LONG).show()
                 isLoading = false
             }
         }
@@ -5261,7 +7326,18 @@ fun MegaChatGoLoginScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onOpenSignUp() }
+                            .clickable {
+                                if (onCheckMaintenanceBeforeSignUp != null) {
+                                    coroutineScope.launch {
+                                        val allowed = onCheckMaintenanceBeforeSignUp()
+                                        if (allowed) {
+                                            onOpenSignUp()
+                                        }
+                                    }
+                                } else {
+                                    onOpenSignUp()
+                                }
+                            }
                             .padding(horizontal = 4.dp, vertical = 4.dp)
                             .testTag("login_sign_up_button")
                     ) {
@@ -6046,74 +8122,4 @@ fun MegaCoinsWalletSection(
     }
 }
 
-@Composable
-fun AnimatedLivePostsPlaceholder(
-    modifier: Modifier = Modifier
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "posts_live_anim")
-    val alphaAnim by infiniteTransition.animateFloat(
-        initialValue = 0.5f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "alpha"
-    )
-    val scaleAnim by infiniteTransition.animateFloat(
-        initialValue = 0.97f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "scale"
-    )
-
-    Surface(
-        color = DeepPurplePrimary.copy(alpha = 0.08f),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.5.dp, DeepPurplePrimary.copy(alpha = 0.45f * alphaAnim)),
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 20.dp)
-            .graphicsLayer {
-                scaleX = scaleAnim
-                scaleY = scaleAnim
-            }
-            .testTag("profile_posts_animated_placeholder")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 36.dp, horizontal = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(60.dp)
-                    .clip(CircleShape)
-                    .background(DeepPurplePrimary.copy(alpha = 0.15f * alphaAnim)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.GridView,
-                    contentDescription = null,
-                    tint = DeepPurplePrimary.copy(alpha = alphaAnim),
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "No posts yet",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = DeepPurplePrimary.copy(alpha = alphaAnim),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("profile_posts_empty_text")
-            )
-        }
-    }
-}
 

@@ -112,105 +112,7 @@ data class CleanupMediaItem(
     val timestampOrder: Int
 )
 
-fun defaultCleanupMediaItems(): List<CleanupMediaItem> = listOf(
-    CleanupMediaItem(
-        id = "keynote_4k_video",
-        title = "Serowe_Tech_Summit_Keynote_4K.mp4",
-        senderOrChat = "Lyno Platforms Official",
-        sizeMb = 128.4,
-        mediaType = CleanupMediaType.VIDEO,
-        isLargeFile = true,
-        isRedundant = false,
-        redundancyReason = "Large 4K video (> 5 MB)",
-        timestampOrder = 8
-    ),
-    CleanupMediaItem(
-        id = "lyno_ai_walkthrough",
-        title = "Lyno_AI_Demo_Walkthrough_HD.mp4",
-        senderOrChat = "Kabelo Moeng",
-        sizeMb = 84.2,
-        mediaType = CleanupMediaType.VIDEO,
-        isLargeFile = true,
-        isRedundant = true,
-        redundancyReason = "Forwarded many times • 2 copies",
-        forwardCount = 8,
-        duplicateCopies = 2,
-        timestampOrder = 7
-    ),
-    CleanupMediaItem(
-        id = "pitch_deck_pdf",
-        title = "Gaborone_Pitch_Deck_v4_Final.pdf",
-        senderOrChat = "Botswana Founders Hub",
-        sizeMb = 46.5,
-        mediaType = CleanupMediaType.DOCUMENT,
-        isLargeFile = true,
-        isRedundant = false,
-        redundancyReason = "Large document (> 5 MB)",
-        timestampOrder = 6
-    ),
-    CleanupMediaItem(
-        id = "design_bundle_zip",
-        title = "MegaChat_Design_Assets_Bundle.zip",
-        senderOrChat = "Amantle Khama",
-        sizeMb = 38.0,
-        mediaType = CleanupMediaType.ARCHIVE,
-        isLargeFile = true,
-        isRedundant = true,
-        redundancyReason = "Duplicate archive (2 copies)",
-        duplicateCopies = 2,
-        timestampOrder = 5
-    ),
-    CleanupMediaItem(
-        id = "forwarded_morning_clip",
-        title = "Motivational_Morning_Quote_HD.mp4",
-        senderOrChat = "Family & Friends Group",
-        sizeMb = 19.6,
-        mediaType = CleanupMediaType.VIDEO,
-        isLargeFile = true,
-        isRedundant = true,
-        redundancyReason = "Forwarded many times (14x)",
-        forwardCount = 14,
-        duplicateCopies = 3,
-        timestampOrder = 4
-    ),
-    CleanupMediaItem(
-        id = "duplicate_burst_photos",
-        title = "IMG_20260925_Duplicate_Burst_Set.jpg",
-        senderOrChat = "Lesedi Mpho",
-        sizeMb = 11.4,
-        mediaType = CleanupMediaType.PHOTO,
-        isLargeFile = true,
-        isRedundant = true,
-        redundancyReason = "3 identical burst copies",
-        duplicateCopies = 3,
-        timestampOrder = 3
-    ),
-    CleanupMediaItem(
-        id = "funny_meme_reaction",
-        title = "Funny_Meme_Reaction_Clip.mp4",
-        senderOrChat = "University Devs Chat",
-        sizeMb = 8.9,
-        mediaType = CleanupMediaType.VIDEO,
-        isLargeFile = true,
-        isRedundant = true,
-        redundancyReason = "Forwarded many times (9x)",
-        forwardCount = 9,
-        duplicateCopies = 2,
-        timestampOrder = 2
-    ),
-    CleanupMediaItem(
-        id = "redundant_voice_note",
-        title = "Voice_Note_Brainstorm_Copy_2.m4a",
-        senderOrChat = "Tshepo Kgosi",
-        sizeMb = 5.8,
-        mediaType = CleanupMediaType.AUDIO,
-        isLargeFile = true,
-        isRedundant = true,
-        redundancyReason = "Cached duplicate audio (2 copies)",
-        duplicateCopies = 2,
-        timestampOrder = 1
-    )
-)
+fun defaultCleanupMediaItems(): List<CleanupMediaItem> = emptyList()
 
 internal fun formatMb(value: Double): String {
     return String.format(Locale.US, "%.1f MB", value.coerceAtLeast(0.0))
@@ -318,8 +220,10 @@ fun CleanupWizardEntryCard(
                         Text(
                             text = if (remainingItems.isNotEmpty()) {
                                 "${formatMb(totalCleanableMb)} can be freed • ${remainingItems.size} items detected"
-                            } else {
+                            } else if (freedMbTotal > 0.0) {
                                 "All clean! Freed ${formatMb(freedMbTotal)}"
+                            } else {
+                                "0.0 MB can be freed • 0 items"
                             },
                             fontFamily = InterFontFamily,
                             fontSize = 13.sp,
@@ -463,7 +367,9 @@ fun CleanupWizardFullScreen(
     onDeleteItems: (Set<String>) -> Unit,
     onRestoreAllItems: () -> Unit,
     onResetSettings: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    appBaseStorageMb: Double = 0.0,
+    deviceFreeBytesText: String = "0.0 MB"
 ) {
     var selectedIds by rememberSaveable(remainingItems) {
         mutableStateOf(emptySet<String>())
@@ -494,7 +400,6 @@ fun CleanupWizardFullScreen(
     val totalRemainingMb = remember(remainingItems) { remainingItems.sumOf { it.sizeMb } }
     val largeFilesMb = remember(largeFilesList) { largeFilesList.sumOf { it.sizeMb } }
     val redundantMb = remember(redundantList) { redundantList.sumOf { it.sizeMb } }
-    val appBaseStorageMb = 107.5 // Chat DB & essential cache
     val totalUsedMb = totalRemainingMb + appBaseStorageMb
 
     val selectedItems = remember(remainingItems, selectedIds) {
@@ -619,7 +524,7 @@ fun CleanupWizardFullScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Restore sample files",
+                                        text = "Rescan storage",
                                         fontFamily = InterFontFamily,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 15.sp
@@ -747,7 +652,7 @@ fun CleanupWizardFullScreen(
 
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = "42.6 GB",
+                                text = deviceFreeBytesText,
                                 fontFamily = InterFontFamily,
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1169,7 +1074,7 @@ fun CleanupWizardFullScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Restore sample files",
+                                text = "Rescan storage",
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 color = DeepPurplePrimary

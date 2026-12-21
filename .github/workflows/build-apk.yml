@@ -1,0 +1,94 @@
+name: Build MegaChat Go APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-megachat-go-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug-apk:
+    name: Build Debug APK and Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin) with Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Locate and prepare debug APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_DIR="app/build/outputs/apk/debug"
+          if [ ! -d "$APK_DIR" ]; then
+            echo "::error::Debug APK output directory not found: $APK_DIR"
+            exit 1
+          fi
+
+          APK_SOURCE="$(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' | head -n 1 || true)"
+          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::No debug APK found in $APK_DIR"
+            ls -la "$APK_DIR" || true
+            exit 1
+          fi
+
+          APK_NAME="MegaChatGo-v1.0.0+1-debug.apk"
+          APK_DEST="${RUNNER_TEMP}/${APK_NAME}"
+          cp "$APK_SOURCE" "$APK_DEST"
+
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "apk_path=${APK_DEST}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "Prepared APK: ${APK_SOURCE} -> ${APK_DEST}"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MegaChatGo-v1.0.0+1-debug-apk
+          path: ${{ steps.apk.outputs.apk_path }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (prerelease)
+        if: success()
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: v1.0.0+1-build-${{ github.run_number }}
+          name: MegaChat Go v1.0.0+1 Debug Build ${{ github.run_number }}
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: ${{ steps.apk.outputs.apk_path }}
+          body: |
+            Debug APK for testing
+
+            - **App Version:** v1.0.0+1
+            - **Repository:** thamisohaneul/megachat-go
+            - **Commit SHA:** `${{ github.sha }}`
+            - **Branch:** `${{ github.ref_name }}`
+            - **Build Date:** ${{ steps.apk.outputs.build_date }}
+            - **Asset:** `${{ steps.apk.outputs.apk_name }}`

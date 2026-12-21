@@ -57,7 +57,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,7 +100,8 @@ data class ViewableMediaItem(
     val imageUri: String = "",
     val initialLikesCount: Int = 0,
     val isProfilePicture: Boolean = false,
-    val isVerified: Boolean = false
+    val isVerified: Boolean = false,
+    val isCommented: Boolean = false
 )
 
 fun buildProfilePostsList(
@@ -112,7 +115,7 @@ fun buildProfilePostsList(
 }
 
 
-fun saveMediaToGallery(
+suspend fun saveMediaToGallery(
     context: Context,
     title: String,
     drawableResId: Int? = null,
@@ -120,47 +123,75 @@ fun saveMediaToGallery(
     avatarResName: String = "",
     authorName: String = "",
     isProfilePicture: Boolean = false
-): Boolean {
-    val fallbackProfileResId = R.drawable.img_avatar_kabelo_1790436036130
-    val fallbackMediaResId = R.drawable.img_botswana_sunset_1790436069455
+): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val cleanUri = imageUri.trim()
 
-    val bitmap: Bitmap? = runCatching {
-        if (drawableResId != null && drawableResId != 0) {
+    val isVideo = com.example.data.isVideoUrlString(cleanUri) ||
+        cleanUri.endsWith(".mp4", ignoreCase = true) ||
+        cleanUri.contains("megachat_videos", ignoreCase = true)
+    if (isVideo) {
+        val ok = com.example.ui.screens.saveVideoToGallery(context, cleanUri, title)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            android.widget.Toast.makeText(
+                context,
+                if (ok) "Video saved to gallery! ✅" else "Failed to download video.",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        return@withContext ok
+    }
+
+    val bitmapFromUri: Bitmap? = if (cleanUri.isNotBlank()) {
+        runCatching {
+            when {
+                cleanUri.startsWith("drawable://") -> {
+                    val resName = cleanUri.removePrefix("drawable://")
+                    val resId = resolveDrawableId(resName)
+                    if (resId != null) BitmapFactory.decodeResource(context.resources, resId) else null
+                }
+                cleanUri.startsWith("file://") -> {
+                    val path = Uri.parse(cleanUri).path
+                    if (!path.isNullOrBlank() && File(path).exists()) {
+                        BitmapFactory.decodeFile(path)
+                    } else null
+                }
+                cleanUri.startsWith("content://") -> {
+                    context.contentResolver.openInputStream(Uri.parse(cleanUri))?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                }
+                cleanUri.startsWith("http://") || cleanUri.startsWith("https://") -> {
+                    val req = okhttp3.Request.Builder().url(cleanUri).build()
+                    okhttp3.OkHttpClient().newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            resp.body?.byteStream()?.use { stream ->
+                                BitmapFactory.decodeStream(stream)
+                            }
+                        } else null
+                    }
+                }
+                else -> {
+                    val resId = resolveDrawableId(cleanUri)
+                    if (resId != null) BitmapFactory.decodeResource(context.resources, resId) else null
+                }
+            }
+        }.getOrNull()
+    } else null
+
+    val bitmap: Bitmap? = bitmapFromUri ?: runCatching {
+        if (cleanUri.isBlank() && drawableResId != null && drawableResId != 0) {
             BitmapFactory.decodeResource(context.resources, drawableResId)
         } else null
     }.getOrNull() ?: runCatching {
-        val cleanUri = imageUri.trim()
-        when {
-            cleanUri.startsWith("drawable://") -> {
-                val resName = cleanUri.removePrefix("drawable://")
-                val resId = resolveDrawableId(resName) ?: fallbackProfileResId
-                BitmapFactory.decodeResource(context.resources, resId)
-            }
-            cleanUri.startsWith("file://") -> {
-                val path = Uri.parse(cleanUri).path
-                if (!path.isNullOrBlank() && File(path).exists()) {
-                    BitmapFactory.decodeFile(path)
-                } else null
-            }
-            cleanUri.startsWith("content://") -> {
-                context.contentResolver.openInputStream(Uri.parse(cleanUri))?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            }
-            cleanUri.startsWith("http://") || cleanUri.startsWith("https://") -> {
-                val url = java.net.URL(cleanUri)
-                BitmapFactory.decodeStream(url.openStream())
-            }
-            cleanUri.isNotBlank() -> {
-                val resId = resolveDrawableId(cleanUri)
-                if (resId != null) BitmapFactory.decodeResource(context.resources, resId) else null
-            }
-            else -> null
-        }
-    }.getOrNull() ?: runCatching {
-        if (avatarResName.isNotBlank()) {
+        if (cleanUri.isBlank() && avatarResName.isNotBlank()) {
             val cleanAvatar = avatarResName.trim()
             when {
+                cleanAvatar.startsWith("http://") || cleanAvatar.startsWith("https://") -> {
+                    val req = okhttp3.Request.Builder().url(cleanAvatar).build()
+                    okhttp3.OkHttpClient().newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.byteStream()?.use { BitmapFactory.decodeStream(it) } else null
+                    }
+                }
                 cleanAvatar.startsWith("content://") -> {
                     context.contentResolver.openInputStream(Uri.parse(cleanAvatar))?.use { stream ->
                         BitmapFactory.decodeStream(stream)
@@ -176,19 +207,16 @@ fun saveMediaToGallery(
                 }
             }
         } else null
-    }.getOrNull() ?: runCatching {
-        val resId = resolveDrawableId(authorName) ?: resolveDrawableId(title)
-        if (resId != null) BitmapFactory.decodeResource(context.resources, resId) else null
     }.getOrNull()
 
-    val isProfilePic = isProfilePicture || title.contains("profile", ignoreCase = true) || title.contains("avatar", ignoreCase = true)
-    val finalBitmap: Bitmap = bitmap
-        ?: if (isProfilePic) {
-            val resId = resolveDrawableId(authorName) ?: resolveDrawableId(title) ?: fallbackProfileResId
-            BitmapFactory.decodeResource(context.resources, resId)
-        } else {
-            BitmapFactory.decodeResource(context.resources, fallbackMediaResId)
+    val finalBitmap: Bitmap = bitmap ?: if (isProfilePicture && cleanUri.isBlank()) {
+        createExactAvatarBitmap(authorName.ifBlank { title }, avatarResName, context)
+    } else {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            runCatching { Toast.makeText(context, "Failed to download image. Try again.", Toast.LENGTH_SHORT).show() }
         }
+        return@withContext false
+    }
 
     val cleanTitle = title.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(32).ifBlank { "MegaChat_Media" }
     val filename = "${cleanTitle}_${System.currentTimeMillis()}.jpg"
@@ -219,20 +247,28 @@ fun saveMediaToGallery(
         }
     }.getOrDefault(false)
 
-    if (!savedToMediaStore) {
+    val savedFallback = if (!savedToMediaStore) {
         runCatching {
             val galleryDir = File(context.filesDir, "saved_gallery").apply { mkdirs() }
             val outFile = File(galleryDir, filename)
             outFile.outputStream().use { outStream ->
                 finalBitmap.compress(Bitmap.CompressFormat.JPEG, 94, outStream)
             }
+            true
+        }.getOrDefault(false)
+    } else false
+
+    val ok = savedToMediaStore || savedFallback
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+        runCatching {
+            Toast.makeText(
+                context,
+                if (ok) "Saved to Gallery 📸" else "Failed to download image.",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
-
-    runCatching {
-        Toast.makeText(context, "Saved to Gallery 📸", Toast.LENGTH_SHORT).show()
-    }
-    return true
+    ok
 }
 
 private fun createExactAvatarBitmap(name: String, avatarResName: String, context: Context): Bitmap {
@@ -292,6 +328,7 @@ fun FullScreenMediaViewerModal(
     isItemLiked: (ViewableMediaItem) -> Boolean = { isLiked },
     getItemLikesCount: (ViewableMediaItem) -> Int = { likesCount },
     onToggleItemLike: (ViewableMediaItem) -> Unit = { onToggleLike() },
+    onAddToStory: ((ViewableMediaItem) -> Unit)? = null,
     showTextOverlay: Boolean = false
 ) {
     val context = LocalContext.current
@@ -370,30 +407,21 @@ fun FullScreenMediaViewerModal(
                             avatarResName = currentItem.authorAvatarResName,
                             name = currentItem.authorName,
                             size = 44.dp,
-                            isOnline = true
+                            isOnline = false
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = currentItem.authorName,
-                                    color = Color.White,
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (currentItem.isVerified) {
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.Filled.Verified,
-                                        contentDescription = "Verified",
-                                        tint = DeepPurplePrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
+                            com.example.ui.components.OwnerNameBadge(
+                                name = currentItem.authorName,
+                                isVerified = currentItem.isVerified,
+                                handle = currentItem.authorHandle,
+                                color = Color.White,
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                badgeSize = 16.dp,
+                                badgeLeadingSpacing = 6.dp
+                            )
                             Text(
                                 text = "${currentItem.authorHandle} • ${currentItem.locationOrSubtitle}",
                                 color = Color.White.copy(alpha = 0.72f),
@@ -468,6 +496,48 @@ fun FullScreenMediaViewerModal(
                                             }
                                         )
                                     }
+                                    val isCurrentVideo = currentItem.imageUri.endsWith(".mp4", ignoreCase = true) ||
+                                        currentItem.imageUri.endsWith(".mov", ignoreCase = true) ||
+                                        currentItem.imageUri.contains("megachat_videos", ignoreCase = true) ||
+                                        currentItem.title.contains("video", ignoreCase = true)
+
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.FileDownload,
+                                                    contentDescription = null,
+                                                    tint = DeepPurplePrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(if (isCurrentVideo) "Save video" else "Save image", fontWeight = FontWeight.SemiBold)
+                                            }
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            coroutineScope.launch {
+                                                if (isCurrentVideo) {
+                                                    Toast.makeText(context, "Saving video...", Toast.LENGTH_SHORT).show()
+                                                }
+                                                val ok = saveMediaToGallery(
+                                                    context = context,
+                                                    title = currentItem.title,
+                                                    drawableResId = currentItem.drawableResId,
+                                                    imageUri = currentItem.imageUri,
+                                                    avatarResName = currentItem.authorAvatarResName,
+                                                    authorName = currentItem.authorName,
+                                                    isProfilePicture = currentItem.isProfilePicture
+                                                )
+                                                if (ok) {
+                                                    downloadedJustNow = true
+                                                    val feedback = if (isCurrentVideo) "Video saved to gallery! ✅" else "Saved to Gallery"
+                                                    statusBanner = feedback
+                                                    onSavedToGallery(feedback)
+                                                }
+                                            }
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = {
                                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -526,6 +596,10 @@ fun FullScreenMediaViewerModal(
                 }
 
                 // Center Swipeable Viewable Image (HorizontalPager for Posts or Single Profile Picture)
+                var currentZoomScale by remember { mutableFloatStateOf(1f) }
+                LaunchedEffect(pagerState.currentPage) {
+                    currentZoomScale = 1f
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -535,6 +609,7 @@ fun FullScreenMediaViewerModal(
                 ) {
                     HorizontalPager(
                         state = pagerState,
+                        userScrollEnabled = currentZoomScale <= 1.02f,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("viewer_posts_pager")
@@ -557,50 +632,101 @@ fun FullScreenMediaViewerModal(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .clip(if (pageItem.isProfilePicture) CircleShape else RoundedCornerShape(22.dp))
-                                    .border(
-                                        width = if (pageItem.isProfilePicture) 3.dp else 1.dp,
-                                        color = if (pageItem.isProfilePicture) Color(0xFFA855F7) else Color.White.copy(alpha = 0.18f),
-                                        shape = if (pageItem.isProfilePicture) CircleShape else RoundedCornerShape(22.dp)
-                                    )
-                                    .background(Color(0xFF1B1035))
-                                    .then(
-                                        if (page == pagerState.currentPage) {
-                                            Modifier.testTag("viewer_media_image")
-                                        } else {
-                                            Modifier
+                            if (pageItem.isProfilePicture) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(CircleShape)
+                                        .border(
+                                            width = 3.dp,
+                                            color = Color(0xFFA855F7),
+                                            shape = CircleShape
+                                        )
+                                        .background(Color(0xFF1B1035))
+                                        .then(
+                                            if (page == pagerState.currentPage) {
+                                                Modifier.testTag("viewer_media_image")
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    when {
+                                        isCustomUri -> {
+                                            AsyncImage(
+                                                model = Uri.parse(pageItem.imageUri),
+                                                contentDescription = pageItem.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
                                         }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                when {
-                                    isCustomUri -> {
-                                        AsyncImage(
-                                            model = Uri.parse(pageItem.imageUri),
-                                            contentDescription = pageItem.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        resolvedDrawable != null -> {
+                                            Image(
+                                                painter = painterResource(id = resolvedDrawable),
+                                                contentDescription = pageItem.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        else -> {
+                                            MegaAvatar(
+                                                avatarResName = pageItem.authorAvatarResName,
+                                                name = pageItem.authorName,
+                                                size = 220.dp,
+                                                isOnline = false
+                                            )
+                                        }
                                     }
-                                    resolvedDrawable != null -> {
-                                        Image(
-                                            painter = painterResource(id = resolvedDrawable),
-                                            contentDescription = pageItem.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                }
+                            } else {
+                                ZoomableMediaBox(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black),
+                                    onScaleChanged = { newScale ->
+                                        if (page == pagerState.currentPage) {
+                                            currentZoomScale = newScale
+                                        }
                                     }
-                                    else -> {
-                                        MegaAvatar(
-                                            avatarResName = pageItem.authorAvatarResName,
-                                            name = pageItem.authorName,
-                                            size = 220.dp,
-                                            isOnline = false
-                                        )
+                                ) { zoomModifier ->
+                                    val imageTagModifier = if (page == pagerState.currentPage) {
+                                        Modifier.testTag("viewer_media_image")
+                                    } else {
+                                        Modifier
+                                    }
+                                    when {
+                                        isCustomUri -> {
+                                            AsyncImage(
+                                                model = Uri.parse(pageItem.imageUri),
+                                                contentDescription = pageItem.title,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .then(zoomModifier)
+                                                    .then(imageTagModifier)
+                                            )
+                                        }
+                                        resolvedDrawable != null -> {
+                                            Image(
+                                                painter = painterResource(id = resolvedDrawable),
+                                                contentDescription = pageItem.title,
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .then(zoomModifier)
+                                                    .then(imageTagModifier)
+                                            )
+                                        }
+                                        else -> {
+                                            MegaAvatar(
+                                                avatarResName = pageItem.authorAvatarResName,
+                                                name = pageItem.authorName,
+                                                size = 220.dp,
+                                                isOnline = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -776,7 +902,7 @@ fun FullScreenMediaViewerModal(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "$currentLikesCount Likes",
+                                text = if (currentLikesCount == 1) "1 Like" else "$currentLikesCount Likes",
                                 fontFamily = InterFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
@@ -785,11 +911,11 @@ fun FullScreenMediaViewerModal(
                             )
                         }
 
-                        // Download button which saves to gallery (hidden for profile pictures)
-                        if (!currentItem.isProfilePicture) {
-                            Button(
-                                onClick = {
-                                    saveMediaToGallery(
+                        // Download button which saves to gallery
+                        Button(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val ok = saveMediaToGallery(
                                         context = context,
                                         title = currentItem.title,
                                         drawableResId = currentItem.drawableResId,
@@ -798,41 +924,39 @@ fun FullScreenMediaViewerModal(
                                         authorName = currentItem.authorName,
                                         isProfilePicture = currentItem.isProfilePicture
                                     )
-                                    downloadedJustNow = true
-                                    val feedback = if (currentItem.isProfilePicture) {
-                                        "Profile picture saved to Gallery 📸"
-                                    } else {
-                                        "Post saved to Gallery 📸"
+                                    if (ok) {
+                                        downloadedJustNow = true
+                                        val feedback = "Saved to Gallery"
+                                        statusBanner = feedback
+                                        onSavedToGallery(feedback)
                                     }
-                                    statusBanner = feedback
-                                    onSavedToGallery(feedback)
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (downloadedJustNow) OnlineGreen else DeepPurplePrimary,
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("viewer_download_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (downloadedJustNow) Icons.Filled.Check else Icons.Filled.FileDownload,
-                                    contentDescription = "Save to Gallery",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (downloadedJustNow) "Saved to Gallery" else "Download",
-                                    fontFamily = InterFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = Color.White
-                                )
-                            }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (downloadedJustNow) OnlineGreen else DeepPurplePrimary,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("viewer_download_button")
+                        ) {
+                            Icon(
+                                imageVector = if (downloadedJustNow) Icons.Filled.Check else Icons.Filled.FileDownload,
+                                contentDescription = "Save to Gallery",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (downloadedJustNow) "Saved to Gallery" else "Download",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = Color.White
+                            )
                         }
                     }
                 }
@@ -867,12 +991,16 @@ fun FullScreenMediaViewerModal(
                 Button(
                     onClick = {
                         pendingAction = null
-                        val feedback = when (action) {
-                            "DELETE" -> "Post deleted successfully 🗑️"
-                            "REPOST" -> "Post re-shared successfully! 🔁"
-                            else -> "Added to your story! 📸"
+                        if (action == "ADD_TO_STORY" && onAddToStory != null) {
+                            onAddToStory(currentItem)
+                        } else {
+                            val feedback = when (action) {
+                                "DELETE" -> "Post deleted successfully 🗑️"
+                                "REPOST" -> "Post re-shared successfully! 🔁"
+                                else -> "Added to your story! 📸"
+                            }
+                            Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
                         if (action == "DELETE") {
                             onDismiss()
                         }

@@ -118,18 +118,79 @@ class EncryptedPrefs(context: Context) {
 
     fun savePrivateKey(privateKey: String) {
         prefs.edit().putString("e2ee_private_key", privateKey).apply()
+        val uid = get("current_uid")?.trim().orEmpty()
+        if (uid.isNotBlank()) {
+            prefs.edit().putString("e2ee_private_key_$uid", privateKey).apply()
+        }
     }
 
     fun getPrivateKey(): String? {
         return prefs.getString("e2ee_private_key", null)
     }
 
+    fun savePrivateKeyForUser(userId: String, privateKey: String) {
+        val cleanUid = userId.trim()
+        if (cleanUid.isNotBlank() && privateKey.isNotBlank()) {
+            prefs.edit().putString("e2ee_private_key_$cleanUid", privateKey).apply()
+        }
+    }
+
+    fun getPrivateKeyForUser(userId: String): String? {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return null
+        return prefs.getString("e2ee_private_key_$cleanUid", null)
+    }
+
     fun savePublicKey(publicKey: String) {
         prefs.edit().putString("e2ee_public_key", publicKey).apply()
+        val uid = get("current_uid")?.trim().orEmpty()
+        if (uid.isNotBlank()) {
+            prefs.edit().putString("e2ee_public_key_$uid", publicKey).apply()
+        }
     }
 
     fun getPublicKey(): String? {
         return prefs.getString("e2ee_public_key", null)
+    }
+
+    fun savePublicKeyForUser(userId: String, publicKey: String) {
+        val cleanUid = userId.trim()
+        if (cleanUid.isNotBlank() && publicKey.isNotBlank()) {
+            prefs.edit().putString("e2ee_public_key_$cleanUid", publicKey).apply()
+        }
+    }
+
+    fun restoreKeysForUser(userId: String) {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return
+        val editor = prefs.edit()
+        val userPriv = prefs.getString("e2ee_private_key_$cleanUid", null)
+        if (!userPriv.isNullOrBlank()) {
+            editor.putString("e2ee_private_key", userPriv)
+        } else {
+            editor.remove("e2ee_private_key")
+        }
+        val userPub = prefs.getString("e2ee_public_key_$cleanUid", null)
+        if (!userPub.isNullOrBlank()) {
+            editor.putString("e2ee_public_key", userPub)
+        } else {
+            editor.remove("e2ee_public_key")
+        }
+        val userMyPub = prefs.getString("my_public_key_$cleanUid", null)
+        if (!userMyPub.isNullOrBlank()) {
+            editor.putString("my_public_key", userMyPub)
+        } else {
+            editor.remove("my_public_key")
+        }
+        editor.commit()
+    }
+
+    fun clearActiveEncryptionKeys() {
+        prefs.edit()
+            .remove("e2ee_private_key")
+            .remove("e2ee_public_key")
+            .remove("my_public_key")
+            .commit()
     }
 
     fun save(key: String, value: String) {
