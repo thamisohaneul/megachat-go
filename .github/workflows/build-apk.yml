@@ -22,6 +22,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Restore debug keystore
+        run: |
+          base64 --decode debug.keystore.base64 > debug.keystore
+          test -s debug.keystore
+          ls -l debug.keystore
+
       - name: Set up JDK 17 (Temurin) with Gradle cache
         uses: actions/setup-java@v4
         with:
