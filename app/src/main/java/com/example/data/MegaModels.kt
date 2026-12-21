@@ -1214,6 +1214,8 @@ data class SupabaseAiChatRow(
     val message_text: String = "",
     val sender_role: String = "USER", // "USER" or "AI"
     val model_badge: String? = "",
+    val bubble_id: String? = null,
+    val theme_id: String? = null,
     val created_at: String = ""
 )
 

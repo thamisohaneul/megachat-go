@@ -3303,9 +3303,26 @@ fun FullScreenForwardPhotoScreen(
     var searchQuery by remember { mutableStateOf("") }
     val selectedTargetIds = remember { mutableStateListOf<String>() }
 
+    fun isMegaAiChatTarget(chat: ChatThreadEntity): Boolean {
+        val lowerName = chat.name.lowercase()
+        val lowerHandle = chat.handle.lowercase()
+        val lowerId = chat.id.lowercase()
+        return chat.isAiBot ||
+            lowerId == "chat_mega_ai" ||
+            lowerId.contains("mega_ai") ||
+            lowerId.contains("copilot") ||
+            lowerHandle == "@mega_ai" ||
+            lowerHandle.contains("mega_ai") ||
+            lowerHandle.contains("copilot") ||
+            lowerName.contains("megaai") ||
+            lowerName.contains("mega ai") ||
+            lowerName.contains("copilot")
+    }
+
     val defaultFrequentPeeps = remember(allChats) {
-        if (allChats.isNotEmpty()) {
-            allChats
+        val sanitized = allChats.filterNot { isMegaAiChatTarget(it) }
+        if (sanitized.isNotEmpty()) {
+            sanitized
         } else {
             listOf(
                 ChatThreadEntity(
@@ -3373,12 +3390,13 @@ fun FullScreenForwardPhotoScreen(
     }
 
     val filteredPeeps = remember(defaultFrequentPeeps, searchQuery) {
+        val nonAiList = defaultFrequentPeeps.filterNot { isMegaAiChatTarget(it) }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) {
-            defaultFrequentPeeps
+            nonAiList
         } else {
-            defaultFrequentPeeps.filter {
-                it.name.lowercase().contains(q) || it.handle.lowercase().contains(q)
+            nonAiList.filter {
+                !isMegaAiChatTarget(it) && (it.name.lowercase().contains(q) || it.handle.lowercase().contains(q))
             }
         }
     }
