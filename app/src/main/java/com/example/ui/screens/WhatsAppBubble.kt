@@ -547,7 +547,8 @@ fun WhatsAppBubble(
     onCallBackClick: ((isVideo: Boolean) -> Unit)? = null,
     onWaveOpen: (String) -> Unit = {},
     isSelfChat: Boolean = false,
-    isOwnerOverride: Boolean? = null
+    isOwnerOverride: Boolean? = null,
+    onReplyQuoteClick: ((String) -> Unit)? = null
 ) {
     val isDeleted = message.isDeleted
     val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
@@ -623,8 +624,18 @@ fun WhatsAppBubble(
                         bottom = if (hasReaction) 22.dp else 0.dp
                     )
             ) {
-            // 1. TAIL - Hidden if bubbleless or stacked under a bubble from the same sender
-            if (!bubbleless && showTail) {
+            val displayBubbleSpec = remember(message.bubbleStyle, isOwnerMessage) {
+                com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayChatBubble(
+                    messageBubbleStyle = message.bubbleStyle,
+                    isSenderOwner = isOwnerMessage
+                )
+            }
+            val isDefaultNormalUserBubble = displayBubbleSpec.id == com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID &&
+                !isOwnerMessage
+            val hasPointyTail = !bubbleless && showTail && isDefaultNormalUserBubble
+
+            // 1. TAIL - Only normal user default bubble keeps a tail; all other bubbles are clean symmetric shapes
+            if (hasPointyTail) {
                 Canvas(
                     modifier = Modifier
                         .size(10.dp, 12.dp)
@@ -664,18 +675,11 @@ fun WhatsAppBubble(
             val useFullWidthContent = !bubbleless && (hasReplyQuote || isStoryReply || hasMedia || forwardedWaveMeta != null)
 
             val bubbleShape = RoundedCornerShape(
-                topStart = if (!showTail || isMine) 12.dp else 0.dp,
-                topEnd = if (!showTail || !isMine) 12.dp else 0.dp,
+                topStart = if (!hasPointyTail || isMine) 12.dp else 0.dp,
+                topEnd = if (!hasPointyTail || !isMine) 12.dp else 0.dp,
                 bottomStart = 12.dp,
                 bottomEnd = 12.dp
             )
-
-            val displayBubbleSpec = remember(message.bubbleStyle, isOwnerMessage) {
-                com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayChatBubble(
-                    messageBubbleStyle = message.bubbleStyle,
-                    isSenderOwner = isOwnerMessage
-                )
-            }
             // 2. BUBBLE BODY
             Box(
                 modifier = Modifier
@@ -981,6 +985,12 @@ fun WhatsAppBubble(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = onReplyQuoteClick != null && !message.replyToId.isNullOrBlank()) {
+                                    message.replyToId?.takeIf { it.isNotBlank() }?.let { replyId ->
+                                        onReplyQuoteClick?.invoke(replyId)
+                                    }
+                                }
                                 .testTag("chat_reply_quote_${message.id}")
                         ) {
                             Row(

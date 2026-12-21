@@ -1190,7 +1190,8 @@ data class Profile(
     val notif_reposts: Boolean? = false,
     val profile_qr_link: String? = null,
     val profile_qr_code: String? = null,
-    val qr_updated_at: String? = null
+    val qr_updated_at: String? = null,
+    val theme_mode: String? = null
 )
 
 @Serializable
@@ -1626,8 +1627,12 @@ object WaveForwardCodec {
                 mediaKind = kind,
                 thumbUrl = thumb,
                 snippet = snippet,
-                postId = decodedFrom?.postId ?: decodedType?.postId.orEmpty(),
-                waveAvatarUrl = decodedFrom?.waveAvatarUrl ?: decodedType?.waveAvatarUrl.orEmpty()
+                postId = decodedFrom?.postId?.takeIf { it.isNotBlank() }
+                    ?: decodedType?.postId?.takeIf { it.isNotBlank() }
+                    ?: decodedText?.postId.orEmpty(),
+                waveAvatarUrl = decodedFrom?.waveAvatarUrl?.takeIf { it.isNotBlank() }
+                    ?: decodedType?.waveAvatarUrl?.takeIf { it.isNotBlank() }
+                    ?: decodedText?.waveAvatarUrl.orEmpty()
             )
         }
         return decodedFrom ?: decodedType ?: decodedText

@@ -417,9 +417,9 @@ fun ChatsSettingsScreen(
                             )
                             Text(
                                 text = if (localIsDarkMode) {
-                                    "Dark mode • Saved to async storage"
+                                    "Dark mode"
                                 } else {
-                                    "Light mode • Saved to async storage"
+                                    "Light mode"
                                 },
                                 fontFamily = InterFontFamily,
                                 fontSize = 12.5.sp,
@@ -441,25 +441,6 @@ fun ChatsSettingsScreen(
                     )
                 }
             }
-
-            // 2. Chat theme (choose from provided app themes OR choose an image from gallery for a specific peep)
-            ChatsSectionNavCard(
-                title = "Chat theme",
-                subtitle = buildString {
-                    append(activeStyle.title)
-                    if (customPeepCount > 0) {
-                        append(" • $customPeepCount custom peep theme(s)")
-                    } else {
-                        append(" • App themes or gallery image for a peep")
-                    }
-                },
-                icon = Icons.Filled.Palette,
-                cardColor = cardColor,
-                primaryTextColor = primaryTextColor,
-                secondaryTextColor = secondaryTextColor,
-                onClick = { currentSubScreen = ChatsSubScreen.CHAT_THEME },
-                testTag = "chats_row_chat_theme"
-            )
 
             Spacer(modifier = Modifier.height(4.dp))
 

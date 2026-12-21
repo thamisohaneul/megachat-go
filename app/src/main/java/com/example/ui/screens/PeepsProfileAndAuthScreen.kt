@@ -878,6 +878,7 @@ fun ProfileScreen(
     onRemoveCoverPhoto: () -> Unit = {},
     onRefreshOrEnsureProfileQr: () -> Unit = {},
     onOpenGetVerifiedScreen: () -> Unit = {},
+    showSettingsRedDot: Boolean = false,
     activelyBannedUserIds: Set<String> = emptySet(),
     bannedUntilByUserId: Map<String, String?> = emptyMap()
 ) {
@@ -2272,11 +2273,23 @@ fun ProfileScreen(
                         .size(48.dp)
                         .testTag("profile_settings_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = "Settings",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
+                    Box {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (showSettingsRedDot) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFDC2626))
+                                    .testTag("profile_settings_red_dot")
+                            )
+                        }
+                    }
                 }
             } else {
                 Box {

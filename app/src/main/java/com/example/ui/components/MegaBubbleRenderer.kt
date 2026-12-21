@@ -55,11 +55,16 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import android.provider.Settings
 import com.example.ui.theme.AppearanceTier
 import com.example.ui.theme.BorderEffectKind
 import com.example.ui.theme.BubbleShapeKind
@@ -71,6 +76,23 @@ import com.example.ui.theme.ThemeSection
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+@Composable
+fun rememberIsAnimationActive(): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+    val animatorScale = androidx.compose.runtime.remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        }.getOrDefault(1f)
+    }
+    return lifecycleState.isAtLeast(Lifecycle.State.STARTED) && animatorScale > 0f
+}
 
 /**
  * Returns the Compose Shape corresponding to a BubbleShapeKind.
@@ -297,45 +319,52 @@ fun buildMegaBubbleShape(
 /**
  * Applies a live animated chat bubble style to a message bubble.
  * - Default: plain static rounded bubble (no motion).
- * - Premium: normal rounded shape ONLY, live gentle gradient + shine sweep, readable text.
- * - Owner: unique shape + stronger outside border effects + live animation.
+ * - Premium: unique shapes + live gradient + outer border effects + shine sweep (no spiderweb/tail).
+ * - Owner: unique shape + stronger outside border effects + live animation + optional spiderweb.
  */
 fun Modifier.megaStyledChatBubble(
     spec: MegaBubbleStyleSpec,
     isMine: Boolean,
     isDarkMode: Boolean,
-    defaultShape: Shape = RoundedCornerShape(16.dp)
+    defaultShape: Shape = RoundedCornerShape(12.dp)
 ): Modifier = composed {
     if (spec.tier == AppearanceTier.FREE) {
         return@composed this
     }
 
     val isOwnerTier = spec.tier == AppearanceTier.OWNER
-    val shape = if (isOwnerTier) {
-        buildMegaBubbleShape(spec.shapeKind, isMine, defaultShape)
-    } else {
-        defaultShape // Premium chat bubbles ALWAYS stay normal rounded shape!
-    }
+    val safeShapeKind = if (spec.shapeKind == BubbleShapeKind.ROUNDED_TAIL) BubbleShapeKind.ROUNDED else spec.shapeKind
+    val shape = buildMegaBubbleShape(safeShapeKind, isMine, defaultShape)
+    val isAnimActive = rememberIsAnimationActive()
 
-    val transition = rememberInfiniteTransition(label = "bubble_${spec.id}")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = spec.animDurationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shift_${spec.id}"
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_${spec.id}"
-    )
+    val shift: Float
+    val pulse: Float
+    if (isAnimActive) {
+        val transition = rememberInfiniteTransition(label = "bubble_${spec.id}")
+        val animatedShift by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = spec.animDurationMs, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shift_${spec.id}"
+        )
+        val animatedPulse by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pulse_${spec.id}"
+        )
+        shift = animatedShift
+        pulse = animatedPulse
+    } else {
+        shift = 0.35f
+        pulse = 0.85f
+    }
 
     val gColors = if (spec.gradientColors.size >= 2) spec.gradientColors else listOf(DeepPurplePrimary, DeepPurplePrimary)
     val animatedBg = Brush.linearGradient(
@@ -345,19 +374,17 @@ fun Modifier.megaStyledChatBubble(
     )
     val bColors = if (spec.borderColors.size >= 2) spec.borderColors else listOf(gColors.first(), Color.White.copy(alpha = 0.7f))
     val borderBrush = Brush.linearGradient(
-        colors = bColors.map { it.copy(alpha = if (isOwnerTier) 0.72f + 0.28f * pulse else 0.55f + 0.25f * pulse) }
+        colors = bColors.map { it.copy(alpha = if (isOwnerTier) 0.72f + 0.28f * pulse else 0.62f + 0.30f * pulse) }
     )
 
     this
         .drawBehind {
-            if (isOwnerTier) {
-                drawOutsideBorderEffect(spec.borderEffect, bColors, shift, pulse, isComment = false)
-            }
+            drawOutsideBorderEffect(spec.borderEffect, bColors, shift, pulse, isComment = false)
         }
         .clip(shape)
         .background(brush = animatedBg, shape = shape)
         .border(
-            width = if (isOwnerTier) 1.6.dp else 1.dp,
+            width = if (isOwnerTier) 1.6.dp else 1.35.dp,
             brush = borderBrush,
             shape = shape
         )
@@ -368,7 +395,7 @@ fun Modifier.megaStyledChatBubble(
             val shineBrush = Brush.linearGradient(
                 colors = listOf(
                     Color.Transparent,
-                    Color.White.copy(alpha = if (isOwnerTier) 0.20f else 0.14f),
+                    Color.White.copy(alpha = if (isOwnerTier) 0.20f else 0.16f),
                     Color.Transparent
                 ),
                 start = Offset(shineX - 50f, 0f),
@@ -402,26 +429,36 @@ fun Modifier.megaStyledCommentBubble(
 
     val isOwnerTier = spec.tier == AppearanceTier.OWNER
     val shape = buildMegaBubbleShape(spec.shapeKind, isMine = false, defaultShape = defaultShape)
+    val isAnimActive = rememberIsAnimationActive()
 
-    val transition = rememberInfiniteTransition(label = "comment_bubble_${spec.id}")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = spec.animDurationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "cshift_${spec.id}"
-    )
-    val pulse by transition.animateFloat(
-        initialValue = 0.50f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cpulse_${spec.id}"
-    )
+    val shift: Float
+    val pulse: Float
+    if (isAnimActive) {
+        val transition = rememberInfiniteTransition(label = "comment_bubble_${spec.id}")
+        val animatedShift by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = spec.animDurationMs, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "cshift_${spec.id}"
+        )
+        val animatedPulse by transition.animateFloat(
+            initialValue = 0.50f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "cpulse_${spec.id}"
+        )
+        shift = animatedShift
+        pulse = animatedPulse
+    } else {
+        shift = 0.35f
+        pulse = 0.85f
+    }
 
     val gColors = if (spec.gradientColors.size >= 2) spec.gradientColors else listOf(DeepPurplePrimary, DeepPurplePrimary)
     val bColors = if (spec.borderColors.size >= 2) spec.borderColors else listOf(gColors.first(), Color.White)

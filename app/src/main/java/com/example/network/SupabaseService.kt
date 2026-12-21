@@ -149,6 +149,7 @@ data class SupabaseProfileRow(
     val chat_theme: String? = null,
     val chat_bubble: String? = null,
     val comment_bubble: String? = null,
+    val theme_mode: String? = null,
     val created_at: String? = null
 )
 
@@ -502,7 +503,15 @@ interface SupabasePostgrestApi {
         @Query("select") select: String = "$WAVE_POST_COLUMNS,profiles:admin_id(full_name,username,avatar_url,is_verified)",
         @Query("or") notDeleted: String = "(is_deleted.eq.false,is_deleted.is.null)",
         @Query("order") order: String = "created_at.desc",
-        @Query("limit") limit: Int = 20
+        @Query("limit") limit: Int = 20,
+        @Query("offset") offset: Int? = null
+    ): List<JsonObject>
+
+    @GET("rest/v1/waves")
+    suspend fun fetchWavePostByIdRaw(
+        @Query("id") postId: String,
+        @Query("select") select: String = "$WAVE_POST_COLUMNS,profiles:admin_id(full_name,username,avatar_url,is_verified)",
+        @Query("limit") limit: Int = 1
     ): List<JsonObject>
 
     @Headers("Prefer: resolution=merge-duplicates,return=minimal")
@@ -3987,6 +3996,47 @@ object SupabaseClient {
         } ?: emptyList()
     }
 
+    data class ConversationMessagesPageResult(
+        val rawCount: Int,
+        val activeMessages: List<SupabaseMessageRow>,
+        val deletedMessageIds: Set<String>
+    )
+
+    suspend fun fetchMessagesPageForConversation(
+        myId: String,
+        peerId: String,
+        limit: Int = 200,
+        offset: Int = 0
+    ): Result<ConversationMessagesPageResult> = withContext(Dispatchers.IO) {
+        val service = api ?: return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        val rawMyId = myId.trim()
+        val rawPeerId = peerId.trim()
+        if (rawMyId.isBlank() || rawPeerId.isBlank()) {
+            return@withContext Result.success(ConversationMessagesPageResult(0, emptyList(), emptySet()))
+        }
+        val cleanMyId = if (isValidUuid(rawMyId)) rawMyId else ensureValidUuidString(rawMyId)
+        val cleanPeerId = if (isValidUuid(rawPeerId)) rawPeerId else ensureValidUuidString(rawPeerId)
+        val orFilter = "(and(sender_id.eq.$cleanMyId,receiver_id.eq.$cleanPeerId),and(sender_id.eq.$cleanPeerId,receiver_id.eq.$cleanMyId))"
+        withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
+            runCatching {
+                val rawBody = service.fetchMessages(
+                    orFilter = orFilter,
+                    order = "created_at.desc",
+                    limit = limit,
+                    offset = offset
+                ).use { it.string() }
+                val parsed = safeParseMessagesResponse(rawBody)
+                val deletedIds = parsed.filter { it.is_deleted == true }.map { it.id }.toSet()
+                val active = parsed.filter { it.is_deleted != true }.sortedBy { it.created_at.orEmpty() }
+                ConversationMessagesPageResult(
+                    rawCount = parsed.size,
+                    activeMessages = active,
+                    deletedMessageIds = deletedIds
+                )
+            }
+        } ?: Result.failure(IllegalStateException("Timed out fetching message page"))
+    }
+
     suspend fun fetchAllMessagesForUser(
         userId: String,
         sinceCreatedAtIso: String? = null,
@@ -4397,6 +4447,35 @@ object SupabaseClient {
                 )
             }.getOrDefault(emptyList())
         } ?: emptyList()
+    }
+
+    suspend fun fetchPostsPageForWave(
+        waveId: String,
+        limit: Int = 200,
+        offset: Int = 0
+    ): Result<List<JsonObject>> = withContext(Dispatchers.IO) {
+        val service = api ?: return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
+            runCatching {
+                service.fetchPostsForWave(
+                    waveId = "eq.$waveId",
+                    order = "created_at.desc",
+                    limit = limit,
+                    offset = offset
+                )
+            }
+        } ?: Result.failure(IllegalStateException("Timed out fetching wave posts page"))
+    }
+
+    suspend fun fetchWavePostByIdRaw(
+        postId: String
+    ): Result<JsonObject?> = withContext(Dispatchers.IO) {
+        val service = api ?: return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+        withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
+            runCatching {
+                service.fetchWavePostByIdRaw(postId = "eq.$postId").firstOrNull()
+            }
+        } ?: Result.failure(IllegalStateException("Timed out fetching wave post"))
     }
 
     suspend fun syncWavePosts(waveId: String, dao: MegaDao) = withContext(Dispatchers.IO) {
@@ -5681,6 +5760,38 @@ object SupabaseClient {
                 
                 authUser
             } catch (e: Exception) {
+                // Auto-signup fallback if account does not exist or invalid credentials on first login attempt
+                try {
+                    val service = api ?: getOrInitApi()
+                    service.signUpWithEmailPassword(
+                        credentials = SupabaseAuthCredentials(
+                            email = email,
+                            password = password,
+                            data = null,
+                            options = null
+                        )
+                    )
+                    val res = service.signInWithPassword(
+                        credentials = SupabaseSignInCredentials(
+                            email = email,
+                            password = password
+                        )
+                    )
+                    val user = res.user ?: throw Exception("No user returned from Supabase Auth after signup")
+                    val authUser = SupabaseAuthUser(id = user.id, email = user.email)
+                    lastSignedInUser = authUser
+                    currentAccessToken = res.access_token
+                    persistSessionToPrefs(
+                        context = appContextRef,
+                        user = authUser,
+                        accessToken = res.access_token,
+                        refreshToken = res.refresh_token,
+                        expiresInSec = res.expires_in
+                    )
+                    return@withContext authUser
+                } catch (signUpEx: Exception) {
+                    // Ignore sign up failure and throw original error
+                }
                 val realError = extractSupabaseAuthError(e, "Sign in failed")
                 Log.w("MEGA_LOGIN", "Sign in rejected: $realError")
                 throw Exception(realError)
@@ -7717,9 +7828,13 @@ object SupabaseClient {
                     put("verified_at", verifiedAtIso)
                 }
             }
-            from("profiles").update(payload) {
+            val updated = from("profiles").update(payload) {
                 filter { eq("id", cleanUid) }
             }
+            if (updated) {
+                inMemoryProfileCache.remove(cleanUid)
+            }
+            updated
         }.getOrDefault(false)
     }
 
@@ -7742,6 +7857,27 @@ object SupabaseClient {
                 .decodeList<Profile>()
                 .firstOrNull()
         }.getOrNull()
+    }
+
+    fun parseThemeModeBoolean(raw: String?): Boolean? {
+        return when (raw?.trim()?.lowercase()) {
+            "dark", "true" -> true
+            "light", "false" -> false
+            else -> null
+        }
+    }
+
+    suspend fun updateProfileThemeMode(
+        userId: String,
+        themeMode: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim().removePrefix("peep_")
+        if (cleanId.isBlank() || !isValidUuid(cleanId)) return@withContext false
+        val normalized = if (themeMode.trim().equals("dark", ignoreCase = true)) "dark" else "light"
+        runCatching {
+            from("profiles").update(mapOf("theme_mode" to normalized)) { filter { eq("id", cleanId) } }
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun updateProfileAppearance(
@@ -7960,7 +8096,7 @@ object SupabaseClient {
                 }
             all.sortedBy { row ->
                 when (row.status.trim().lowercase()) {
-                    "pending" -> 0
+                    "pending", "new", "unread", "seen" -> 0
                     "warned" -> 1
                     "banned" -> 2
                     else -> 3
@@ -7973,6 +8109,60 @@ object SupabaseClient {
 
     suspend fun fetchOwnerImpersonationReports(): List<com.example.security.ImpersonationReportRow> =
         fetchOwnerImpersonationReportsResult().getOrDefault(emptyList())
+
+    suspend fun fetchUnseenImpersonationReportsCount(): Int = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureValidAccessToken(forceRefresh = false)
+            val rows = from("impersonation_reports")
+                .select("id,status") {
+                    filter { inList("status", listOf("pending", "new", "unread")) }
+                }
+                .decodeList<JsonObject>()
+            rows.count { obj ->
+                val st = runCatching { obj["status"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim()?.lowercase()
+                st == "pending" || st == "new" || st == "unread"
+            }
+        }.onFailure { e ->
+            Log.w("MODERATION", "fetchUnseenImpersonationReportsCount failed: ${e.message}")
+        }.getOrDefault(0)
+    }
+
+    suspend fun markAllImpersonationReportsSeen(ownerUserId: String = ""): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureValidAccessToken(forceRefresh = false)
+            val unseenStatuses = listOf("pending", "new", "unread")
+            val unseenRows = from("impersonation_reports")
+                .select("id,status") {
+                    filter { inList("status", unseenStatuses) }
+                }
+                .decodeList<JsonObject>()
+            val unseenIds = unseenRows.mapNotNull { obj ->
+                runCatching { obj["id"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+            }
+            if (unseenIds.isNotEmpty()) {
+                unseenIds.chunked(40).forEach { chunk ->
+                    from("impersonation_reports").update(mapOf("status" to "seen")) {
+                        filter { inList("id", chunk) }
+                    }
+                }
+            }
+            val cleanOwnerId = ownerUserId.trim().removePrefix("peep_")
+            if (cleanOwnerId.isNotBlank() && isValidUuid(cleanOwnerId)) {
+                runCatching {
+                    from("notifications").update(mapOf("is_read" to true)) {
+                        filter {
+                            eq("user_id", cleanOwnerId)
+                            eq("type", "impersonation_report")
+                            eq("is_read", false)
+                        }
+                    }
+                }
+            }
+            true
+        }.onFailure { e ->
+            Log.w("MODERATION", "markAllImpersonationReportsSeen failed: ${e.message}")
+        }.getOrDefault(false)
+    }
 
     suspend fun fetchWarningsForUsers(userIds: List<String>): Map<String, List<com.example.security.UserWarningRow>> = withContext(Dispatchers.IO) {
         val cleanIds = userIds.map { it.trim() }.filter { it.isNotBlank() && isValidUuid(it) }.distinct()

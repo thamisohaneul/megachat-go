@@ -97,7 +97,8 @@ fun OwnerImpersonationReportsScreen(
     onBack: () -> Unit,
     onOpenProfile: ((String) -> Unit)? = null,
     onModerationChanged: (() -> Unit)? = null,
-    onUserUnbanned: ((String) -> Unit)? = null
+    onUserUnbanned: ((String) -> Unit)? = null,
+    onReportsSeen: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -121,6 +122,7 @@ fun OwnerImpersonationReportsScreen(
         fetchResult.onSuccess { list ->
             reports = list
             isLoading = false
+            onReportsSeen?.invoke()
 
             val targetIds = list.mapNotNull { it.reported_id?.trim()?.removePrefix("peep_")?.takeIf(String::isNotBlank) }
                 .filter { SupabaseClient.isValidUuid(it) }
@@ -157,14 +159,21 @@ fun OwnerImpersonationReportsScreen(
             (!warningsByUser[cleanId].isNullOrEmpty())
     }
 
-    val pendingCount = reports.count { it.status.equals("pending", ignoreCase = true) && !isRowBanned(it) }
+    fun isRowPendingStatus(report: ImpersonationReportRow): Boolean {
+        val st = report.status.trim().lowercase()
+        return st == "pending" || st == "new" || st == "unread" || st == "seen"
+    }
+
+    val pendingCount = reports.count { isRowPendingStatus(it) && !isRowBanned(it) }
     val warnedCount = reports.count { isRowWarned(it) }
     val bannedCount = reports.count { isRowBanned(it) }
 
-    val filteredReports = remember(reports, selectedFilter, reportedProfiles.size, warningsByUser.size) {
+    val profileSnapshot = reportedProfiles.toMap()
+    val warningsSnapshot = warningsByUser.toMap()
+    val filteredReports = remember(reports, selectedFilter, profileSnapshot, warningsSnapshot) {
         when (selectedFilter) {
             ReportFilter.ALL -> reports
-            ReportFilter.PENDING -> reports.filter { it.status.equals("pending", ignoreCase = true) && !isRowBanned(it) }
+            ReportFilter.PENDING -> reports.filter { isRowPendingStatus(it) && !isRowBanned(it) }
             ReportFilter.WARNED -> reports.filter { isRowWarned(it) }
             ReportFilter.BANNED -> reports.filter { isRowBanned(it) }
         }
@@ -520,7 +529,7 @@ fun OwnerImpersonationReportsScreen(
 }
 
 @Composable
-private fun ImpersonationReportCard(
+internal fun ImpersonationReportCard(
     report: ImpersonationReportRow,
     reportedUser: SupabaseProfileRow?,
     userWarnings: List<UserWarningRow>,
@@ -533,12 +542,15 @@ private fun ImpersonationReportCard(
 ) {
     val hasAccount = report.hasValidReportedAccount()
     val isTargetOwner = reportedUser?.is_owner == true
-    val isProfileActivelyBanned = ModerationConstants.isUserActivelyBanned(
-        isBanned = reportedUser?.is_banned,
-        bannedUntil = reportedUser?.banned_until
-    )
-    val isBanStatusRow = isProfileActivelyBanned || report.status.equals("banned", ignoreCase = true)
-    val isBanExpired = !isProfileActivelyBanned && report.status.equals("banned", ignoreCase = true) && reportedUser != null
+    val isProfileActivelyBanned = reportedUser != null &&
+        !isTargetOwner &&
+        ModerationConstants.isUserActivelyBanned(
+            isBanned = reportedUser.is_banned,
+            bannedUntil = reportedUser.banned_until
+        )
+    val hadBanRecord = reportedUser?.is_banned == true || report.status.equals("banned", ignoreCase = true)
+    val isBanStatusRow = isProfileActivelyBanned || hadBanRecord
+    val isBanExpired = !isProfileActivelyBanned && hadBanRecord && reportedUser != null
     val isWarned = report.status.equals("warned", ignoreCase = true) || userWarnings.isNotEmpty()
     val canModerate = hasAccount && !isTargetOwner
 

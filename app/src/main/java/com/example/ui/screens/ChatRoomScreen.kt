@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -25,6 +26,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import com.example.ui.components.MegaJumpHighlightDefaults
+import com.example.ui.components.megaTargetHighlight
+import com.example.ui.components.scrollToItemCentered
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -285,10 +289,11 @@ fun ChatRoomScreen(
     val isCurrentUserPremium = remember(currentUserProfile.verifiedUntil, currentUserProfile.isOwner) {
         com.example.ui.theme.MegaPremiumHelper.isPremium(currentUserProfile)
     }
-    val effectiveChatThemeSpec = remember(chatBackgroundId, currentUserProfile.chatTheme, isCurrentUserPremium) {
+    val effectiveChatThemeSpec = remember(chatBackgroundId, currentUserProfile.chatTheme, isCurrentUserPremium, currentUserProfile.isOwner) {
         com.example.ui.theme.MegaAppearanceCatalog.resolveEffectiveTheme(
             savedThemeId = chatBackgroundId.ifBlank { currentUserProfile.chatTheme },
-            isPremium = isCurrentUserPremium
+            isPremium = isCurrentUserPremium,
+            isOwner = currentUserProfile.isOwner
         )
     }
     val inputThemeColors = com.example.ui.components.rememberMegaChatInputThemeColors(
@@ -813,12 +818,77 @@ fun ChatRoomScreen(
 
     var prevMsgCount by remember(chat.id) { mutableIntStateOf(filteredMessages.size) }
 
+    var pendingJumpTargetMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
+    var isJumpInProgress by remember(chat.id) { mutableStateOf(false) }
+    var glowTargetMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
+    var replyGlowTriggerKey by remember(chat.id) { mutableIntStateOf(0) }
+    val replyHighlightAlpha = remember(chat.id) { Animatable(0f) }
+    LaunchedEffect(chat.id, replyGlowTriggerKey) {
+        if (replyGlowTriggerKey > 0 && !glowTargetMessageId.isNullOrBlank()) {
+            replyHighlightAlpha.snapTo(1f)
+            delay(MegaJumpHighlightDefaults.HoldDurationMs)
+            replyHighlightAlpha.animateTo(0f, animationSpec = tween(durationMillis = MegaJumpHighlightDefaults.FadeDurationMs))
+            glowTargetMessageId = null
+        } else {
+            replyHighlightAlpha.snapTo(0f)
+        }
+    }
+
+    LaunchedEffect(chat.id, pendingJumpTargetMessageId, filteredMessages.size) {
+        val targetId = pendingJumpTargetMessageId
+        if (!targetId.isNullOrBlank()) {
+            val idx = filteredMessages.indexOfFirst { it.id == targetId }
+            if (idx >= 0) {
+                val headerOffset = if (hasMoreMessages && viewModel != null) 1 else 0
+                val targetIndex = headerOffset + idx
+                withFrameNanos { }
+                listState.scrollToItemCentered(targetIndex, animate = true)
+                glowTargetMessageId = targetId
+                replyGlowTriggerKey += 1
+                pendingJumpTargetMessageId = null
+                isJumpInProgress = false
+            }
+        }
+    }
+
+    LaunchedEffect(pendingJumpTargetMessageId) {
+        val targetId = pendingJumpTargetMessageId ?: return@LaunchedEffect
+        val start = System.currentTimeMillis()
+        while (pendingJumpTargetMessageId == targetId && (System.currentTimeMillis() - start) < 3500L) {
+            delay(100)
+        }
+        if (pendingJumpTargetMessageId == targetId) {
+            pendingJumpTargetMessageId = null
+            isJumpInProgress = false
+            Toast.makeText(context, "Original message not available", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val onReplyClick: (String) -> Unit = { replyToId ->
+        coroutineScope.launch {
+            val foundInLocal = filteredMessages.any { it.id == replyToId }
+            if (foundInLocal) {
+                isJumpInProgress = true
+                pendingJumpTargetMessageId = replyToId
+                return@launch
+            }
+            val found = viewModel?.findAndLoadRepliedMessageForActiveChat(replyToId) == true
+            if (found) {
+                isJumpInProgress = true
+                pendingJumpTargetMessageId = replyToId
+            } else {
+                Toast.makeText(context, "Original message not available", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     LaunchedEffect(
         filteredMessages.lastOrNull()?.id,
         filteredMessages.size,
         activeTypingText != null,
         chat.id
     ) {
+        if (isJumpInProgress || pendingJumpTargetMessageId != null) return@LaunchedEffect
         val count = filteredMessages.size
         if (count > 0 && inChatSearchQuery.isBlank()) {
             val lastMsg = filteredMessages.lastOrNull()
@@ -1694,9 +1764,13 @@ fun ChatRoomScreen(
                                 enabled = !msg.isDeleted,
                                 onSwipeReply = { onSelectReply(msg) }
                             ) {
+                                val isMsgHighlighted = !glowTargetMessageId.isNullOrBlank() && glowTargetMessageId == msg.id
+                                val replyGlow = if (isMsgHighlighted) replyHighlightAlpha.value else 0f
                                 Column(
                                     horizontalAlignment = if (msg.isFromMe) Alignment.End else Alignment.Start,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .megaTargetHighlight(replyGlow)
                                 ) {
                                     if (chat.isGroup && !msg.isFromMe && !msg.isDeleted && showTail && msg.senderName.isNotBlank()) {
                                         com.example.ui.components.OwnerNameBadge(
@@ -1757,7 +1831,8 @@ fun ChatRoomScreen(
                                         },
                                         onWaveOpen = onWaveOpen,
                                         isSelfChat = isSelfChat,
-                                        isOwnerMessage = isMsgOwner
+                                        isOwnerMessage = isMsgOwner,
+                                        onReplyQuoteClick = onReplyClick
                                     )
                                 } else if (msg.mediaType == MessageMediaType.VIDEO_NOTE.name && !msg.isDeleted) {
                                     VideoNoteBubbleRow(
@@ -1879,7 +1954,8 @@ fun ChatRoomScreen(
                                                 if (isVideoCall) onStartVideoCall() else onStartVoiceCall()
                                             },
                                             isSelfChat = isSelfChat,
-                                            isOwnerOverride = isMsgOwner
+                                            isOwnerOverride = isMsgOwner,
+                                            onReplyQuoteClick = onReplyClick
                                         )
                                     }
                                 }
@@ -2571,10 +2647,10 @@ fun ChatRoomScreen(
                                                 ) {
                                                     if (messageText.isEmpty()) {
                                                         Text(
-                                                            text = if (isAiQuotaBlocked) {
-                                                                "You've used all today - Come back tomorrow"
-                                                            } else {
-                                                                com.example.data.LocalAppLanguage.current.localizedStrings.typeMessagePlaceholder
+                                                            text = when {
+                                                                isAiQuotaBlocked -> "You've used all today - Come back tomorrow"
+                                                                isAiBotRoom -> "Ask me anything..."
+                                                                else -> com.example.data.LocalAppLanguage.current.localizedStrings.typeMessagePlaceholder
                                                             },
                                                             color = if (isAiQuotaBlocked) {
                                                                 if (isDarkMode) Color(0xFF9CA3AF) else Color(0xFF6B7280)
@@ -3801,17 +3877,14 @@ fun ChatRoomScreen(
             onSelectChatBubble = { bubbleId ->
                 viewModel?.savePerChatChatBubble(chat.id, bubbleId)
             },
-            onSelectCommentBubble = { bubbleId ->
-                viewModel?.saveAppearanceCommentBubble(bubbleId)
-            },
+            onSelectCommentBubble = {},
             onOpenBenefits = {
                 showChatThemeScreen = false
                 onOpenBenefits()
             },
-            onApplyAll = { chosenTheme, chosenChatBubble, chosenCommentBubble ->
+            onApplyAll = { chosenTheme, chosenChatBubble, _ ->
                 viewModel?.savePerChatTheme(chat.id, chosenTheme)
                 viewModel?.savePerChatChatBubble(chat.id, chosenChatBubble)
-                viewModel?.saveAppearanceCommentBubble(chosenCommentBubble)
                 onSelectPeepChatTheme(chosenTheme)
             }
         )
@@ -4124,7 +4197,8 @@ internal fun VoiceNoteBubbleRow(
     onReactionPillClick: () -> Unit = {},
     onWaveOpen: (String) -> Unit = {},
     isSelfChat: Boolean = false,
-    isOwnerMessage: Boolean = false
+    isOwnerMessage: Boolean = false,
+    onReplyQuoteClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -4364,6 +4438,12 @@ internal fun VoiceNoteBubbleRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = onReplyQuoteClick != null && !message.replyToId.isNullOrBlank()) {
+                                    message.replyToId?.takeIf { it.isNotBlank() }?.let { replyId ->
+                                        onReplyQuoteClick?.invoke(replyId)
+                                    }
+                                }
                         ) {
                             Row(
                                 modifier = Modifier

@@ -81,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -108,7 +109,6 @@ val MegaRenewOrangeGradientColors = listOf(
     Color(0xFFFB923C),
     Color(0xFFFACC15)
 )
-private val MegaLightPageBg = Color(0xFFFAFAFA)
 private val MegaCardBorderGradient = listOf(
     Color(0xFF7C3AED),
     Color(0xFFFF6EC4)
@@ -167,12 +167,14 @@ fun MegaChatPremiumBenefitsScreen(
         )
     }
 
-    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current ||
+        MaterialTheme.colorScheme.background.luminance() < 0.5f
     val pageBg = MaterialTheme.colorScheme.background
     val cardBg = MaterialTheme.colorScheme.surface
-    val onBg = MaterialTheme.colorScheme.onBackground
+    val onBg = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val accentTint = if (isDark) Color(0xFFD8B4FE) else DeepPurpleVerifiedColor
+    val shieldBg = if (isDark) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
 
     Box(
         modifier = Modifier
@@ -300,9 +302,9 @@ fun MegaChatPremiumBenefitsScreen(
                                 )
                         )
                         Surface(
-                            color = Color.White,
+                            color = shieldBg,
                             shape = CircleShape,
-                            shadowElevation = 4.dp,
+                            shadowElevation = if (isDark) 0.dp else 4.dp,
                             border = BorderStroke(
                                 1.dp,
                                 Brush.linearGradient(MegaCardBorderGradient)
@@ -313,7 +315,7 @@ fun MegaChatPremiumBenefitsScreen(
                                 Icon(
                                     imageVector = Icons.Filled.VerifiedUser,
                                     contentDescription = "MegaChat Premium Shield",
-                                    tint = DeepPurpleVerifiedColor,
+                                    tint = if (isDark) Color(0xFFC084FC) else DeepPurpleVerifiedColor,
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -459,14 +461,15 @@ fun VerifyWithP39PaymentScreen(
         Toast.makeText(context, "Number copied", Toast.LENGTH_SHORT).show()
     }
 
-    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current ||
+        MaterialTheme.colorScheme.background.luminance() < 0.5f
     val pageBg = MaterialTheme.colorScheme.background
     val cardBg = MaterialTheme.colorScheme.surface
-    val onBg = MaterialTheme.colorScheme.onBackground
+    val onBg = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val accentTint = if (isDark) Color(0xFFD8B4FE) else DeepPurpleVerifiedColor
-    val softPurpleBg = if (isDark) Color(0xFF281847) else Color(0xFFF5F3FF)
-    val softPurpleBorder = if (isDark) Color(0xFF5B3A99) else Color(0xFFDDD6FE)
+    val softPurpleBg = MaterialTheme.colorScheme.surfaceVariant
+    val softPurpleBorder = MaterialTheme.colorScheme.outlineVariant
     val warnBg = if (isDark) Color(0xFF3A250A) else Color(0xFFFFFBEB)
     val warnBorder = if (isDark) Color(0xFFB45309) else Color(0xFFFDE68A)
     val warnText = if (isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
@@ -632,10 +635,13 @@ fun VerifyWithP39PaymentScreen(
                                 ),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = accentTint,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                                     focusedTextColor = onBg,
                                     unfocusedTextColor = onBg,
-                                    errorBorderColor = Color(0xFFDC2626),
+                                    errorTextColor = onBg,
+                                    errorBorderColor = MaterialTheme.colorScheme.error,
                                     cursorColor = accentTint
                                 ),
                                 shape = RoundedCornerShape(14.dp),
@@ -651,7 +657,7 @@ fun VerifyWithP39PaymentScreen(
                                     text = "Enter a valid 8-digit MyZaka number starting with 7",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = Color(0xFFDC2626),
+                                    color = errText,
                                     modifier = Modifier.testTag("p39_phone_validation_error")
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -692,8 +698,8 @@ fun VerifyWithP39PaymentScreen(
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = DeepPurpleVerifiedColor,
                                     contentColor = Color.White,
-                                    disabledContainerColor = DeepPurpleVerifiedColor.copy(alpha = 0.35f),
-                                    disabledContentColor = Color.White.copy(alpha = 0.85f)
+                                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    disabledContentColor = subText.copy(alpha = 0.65f)
                                 ),
                                 shape = RoundedCornerShape(999.dp),
                                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
@@ -1077,9 +1083,16 @@ private fun P39VerifiedConfettiOverlay(modifier: Modifier = Modifier) {
         )
     }
 
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current ||
+        MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val overlayBg = MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
+    val cardSurface = MaterialTheme.colorScheme.surface
+    val titleColor = if (isDark) Color(0xFFD8B4FE) else DeepPurpleVerifiedColor
+    val subtitleColor = MaterialTheme.colorScheme.onSurfaceVariant
+
     Box(
         contentAlignment = Alignment.Center,
-        modifier = modifier.background(Color.White.copy(alpha = 0.94f))
+        modifier = modifier.background(overlayBg)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val count = 36
@@ -1098,9 +1111,9 @@ private fun P39VerifiedConfettiOverlay(modifier: Modifier = Modifier) {
         }
 
         Surface(
-            color = Color.White,
+            color = cardSurface,
             shape = RoundedCornerShape(26.dp),
-            shadowElevation = 10.dp,
+            shadowElevation = if (isDark) 0.dp else 10.dp,
             border = BorderStroke(1.2.dp, Brush.linearGradient(MegaCardBorderGradient)),
             modifier = Modifier
                 .padding(horizontal = 28.dp)
@@ -1113,7 +1126,7 @@ private fun P39VerifiedConfettiOverlay(modifier: Modifier = Modifier) {
                 Icon(
                     imageVector = Icons.Filled.Verified,
                     contentDescription = "Verified",
-                    tint = DeepPurpleVerifiedColor,
+                    tint = titleColor,
                     modifier = Modifier.size(64.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
@@ -1121,13 +1134,13 @@ private fun P39VerifiedConfettiOverlay(modifier: Modifier = Modifier) {
                     text = "Verified!",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
-                    color = DeepPurpleVerifiedColor
+                    color = titleColor
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "You're Verified! Welcome to MegaChat Premium!",
                     fontSize = 13.5.sp,
-                    color = Color(0xFF4B5563),
+                    color = subtitleColor,
                     textAlign = TextAlign.Center
                 )
             }
@@ -1148,19 +1161,20 @@ fun VerificationInsightScreen(
     val daysLeft = if (isOwner) null else MegaViewModel.daysUntilVerificationExpiry(profile.verifiedUntil)
     val isExpiringSoon = !isOwner && isActivelyVerified && daysLeft != null && daysLeft in 0L..3L
 
-    val isDark = com.example.ui.theme.LocalIsDarkTheme.current
+    val isDark = com.example.ui.theme.LocalIsDarkTheme.current ||
+        MaterialTheme.colorScheme.background.luminance() < 0.5f
     val pageBg = MaterialTheme.colorScheme.background
     val cardBg = MaterialTheme.colorScheme.surface
-    val onBg = MaterialTheme.colorScheme.onBackground
+    val onBg = MaterialTheme.colorScheme.onSurface
     val subText = MaterialTheme.colorScheme.onSurfaceVariant
     val accentTint = if (isDark) Color(0xFFD8B4FE) else DeepPurpleVerifiedColor
-    val pillPurpleBg = if (isDark) Color(0xFF281847) else Color(0xFFF3E8FF)
+    val pillPurpleBg = if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFF3E8FF)
     val pillOrangeBg = if (isDark) Color(0xFF3E2208) else Color(0xFFFFEDD5)
     val pillNeutralBg = MaterialTheme.colorScheme.surfaceVariant
     val verifiedSinceDisplay = com.example.data.DobAgeHelper.formatVerifiedSinceText(
         isOwner = isOwner,
         isVerified = isActivelyVerified,
-        verifiedAt = profile.verifiedAt.ifBlank { profile.verifiedSince }
+        verifiedAt = profile.verifiedAt
     )
 
     Box(
@@ -1234,7 +1248,11 @@ fun VerificationInsightScreen(
                     Icon(
                         imageVector = Icons.Filled.Verified,
                         contentDescription = "MegaChat Premium Badge",
-                        tint = if (isActivelyVerified) DeepPurpleVerifiedColor else subText,
+                        tint = if (isActivelyVerified) {
+                            if (isDark) Color(0xFFC084FC) else DeepPurpleVerifiedColor
+                        } else {
+                            subText
+                        },
                         modifier = Modifier.size(44.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1383,29 +1401,35 @@ fun VerificationInsightScreen(
 
 @Composable
 private fun InsightDateRow(label: String, value: String) {
-    val rowBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    val rowBg = MaterialTheme.colorScheme.surfaceVariant
+    val borderStroke = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val valueColor = MaterialTheme.colorScheme.onSurface
-    Row(
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(rowBg)
-            .padding(horizontal = 16.dp, vertical = 13.dp)
+    Surface(
+        color = rowBg,
+        shape = RoundedCornerShape(14.dp),
+        border = borderStroke,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-            text = label,
-            fontSize = 13.5.sp,
-            color = labelColor,
-            fontWeight = FontWeight.Medium
-        )
-        Text(
-            text = value,
-            fontSize = 13.5.sp,
-            color = valueColor,
-            fontWeight = FontWeight.SemiBold
-        )
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp)
+        ) {
+            Text(
+                text = label,
+                fontSize = 13.5.sp,
+                color = labelColor,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = value,
+                fontSize = 13.5.sp,
+                color = valueColor,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }

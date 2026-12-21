@@ -69,6 +69,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -3101,3 +3106,102 @@ fun LiveHeartBubblesEffect(
         }
     }
 }
+
+object MegaJumpHighlightDefaults {
+    val HighlightColor: Color = DeepPurplePrimary
+    val CornerRadius: Dp = 20.dp
+    val MaxShadowElevation: Dp = 10.dp
+    val BorderWidth: Dp = 2.dp
+    val InnerPadding: Dp = 4.dp
+    const val AmbientShadowAlpha: Float = 0.7f
+    const val SpotShadowAlpha: Float = 0.85f
+    const val FillAlpha: Float = 0.14f
+    const val HoldDurationMs: Long = 2300L
+    const val FadeDurationMs: Int = 600
+}
+
+fun Modifier.megaTargetHighlight(
+    glowStrength: Float,
+    cornerRadius: Dp = MegaJumpHighlightDefaults.CornerRadius
+): Modifier {
+    val clamped = glowStrength.coerceIn(0f, 1f)
+    if (clamped <= 0.01f) return this
+    val shape = RoundedCornerShape(cornerRadius)
+    return this
+        .shadow(
+            elevation = MegaJumpHighlightDefaults.MaxShadowElevation * clamped,
+            shape = shape,
+            ambientColor = MegaJumpHighlightDefaults.HighlightColor.copy(
+                alpha = MegaJumpHighlightDefaults.AmbientShadowAlpha * clamped
+            ),
+            spotColor = MegaJumpHighlightDefaults.HighlightColor.copy(
+                alpha = MegaJumpHighlightDefaults.SpotShadowAlpha * clamped
+            )
+        )
+        .clip(shape)
+        .border(
+            MegaJumpHighlightDefaults.BorderWidth,
+            MegaJumpHighlightDefaults.HighlightColor.copy(alpha = clamped),
+            shape
+        )
+        .background(
+            MegaJumpHighlightDefaults.HighlightColor.copy(
+                alpha = MegaJumpHighlightDefaults.FillAlpha * clamped
+            )
+        )
+        .padding(MegaJumpHighlightDefaults.InnerPadding)
+}
+
+suspend fun LazyListState.scrollToItemCentered(
+    targetIndex: Int,
+    animate: Boolean = true
+) {
+    if (targetIndex < 0) return
+    val visibleAlready = layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
+    if (visibleAlready == null) {
+        val distance = kotlin.math.abs(targetIndex - firstVisibleItemIndex)
+        if (animate && distance <= 12) {
+            animateScrollToItem(targetIndex, 0)
+        } else {
+            scrollToItem(targetIndex, 0)
+        }
+        withFrameNanos { }
+    }
+    val vpStart = layoutInfo.viewportStartOffset
+    val vpEnd = layoutInfo.viewportEndOffset
+    val vpHeight = (vpEnd - vpStart).coerceAtLeast(0)
+    val measuredItem = layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
+    if (measuredItem != null && vpHeight > 0) {
+        val desiredTop = if (measuredItem.size >= vpHeight) {
+            vpStart
+        } else {
+            vpStart + (vpHeight - measuredItem.size) / 2
+        }
+        val delta = measuredItem.offset - desiredTop
+        if (kotlin.math.abs(delta) > 4) {
+            if (animate) {
+                animateScrollBy(delta.toFloat())
+            } else {
+                scrollBy(delta.toFloat())
+            }
+        }
+        withFrameNanos { }
+        val settledItem = layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
+        val settledVpStart = layoutInfo.viewportStartOffset
+        val settledVpHeight = (layoutInfo.viewportEndOffset - settledVpStart).coerceAtLeast(0)
+        if (settledItem != null && settledVpHeight > 0) {
+            val settledDesiredTop = if (settledItem.size >= settledVpHeight) {
+                settledVpStart
+            } else {
+                settledVpStart + (settledVpHeight - settledItem.size) / 2
+            }
+            val settleDelta = settledItem.offset - settledDesiredTop
+            if (kotlin.math.abs(settleDelta) > 10 &&
+                ((settleDelta > 0 && canScrollForward) || (settleDelta < 0 && canScrollBackward))
+            ) {
+                scrollBy(settleDelta.toFloat())
+            }
+        }
+    }
+}
+

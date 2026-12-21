@@ -74,7 +74,8 @@ enum class AppearanceTier {
 enum class ThemeSection {
     UNIQUE_COLORS,
     LANDSCAPE,
-    PREMIUM
+    PREMIUM,
+    OWNER
 }
 
 data class MegaChatThemeSpec(
@@ -297,7 +298,20 @@ object MegaAppearanceCatalog {
         MegaChatThemeSpec("premium_rainbow_aurora", "Rainbow Aurora", ThemeSection.PREMIUM, AppearanceTier.PREMIUM, 0xFFEC4899L, 0xFF06B6D4L, 0xFF2E0B29L, 0xFF082E38L, 0xFF8B5CF6L, 0xFF06B6D4L, isLiveGradient = true)
     )
 
-    val allThemes: List<MegaChatThemeSpec> = uniqueColorThemes + landscapeThemes + premiumThemes
+    val ownerThemes: List<MegaChatThemeSpec> = listOf(
+        MegaChatThemeSpec("owner_theme_spiderweb", "Midnight Spiderweb", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF14052EL, 0xFF3E0A78L, 0xFF0A021AL, 0xFF240548L, 0xFFA855F7L, 0xFFE879F9L, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_phoenix_fire", "Phoenix Fire", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF7F1D1DL, 0xFFEA580CL, 0xFF3B0909L, 0xFF6B1D05L, 0xFFF97316L, 0xFFFDE047L, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_deep_galaxy", "Deep Galaxy", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF090418L, 0xFF4C1D95L, 0xFF04020CL, 0xFF26094DL, 0xFFC084FCL, 0xFF38BDF8L, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_lightning_storm", "Lightning Storm", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF0F172AL, 0xFF3730A3L, 0xFF060A14L, 0xFF1E1B4BL, 0xFF38BDF8L, 0xFFFEF08AL, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_royal_gold", "Royal Gold", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF451A03L, 0xFFB45309L, 0xFF240D02L, 0xFF5C2804L, 0xFFF59E0BL, 0xFFFEF08AL, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_neon_waves", "Neon Waves", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF042F2EL, 0xFF0E7490L, 0xFF021718L, 0xFF160B36L, 0xFF22D3EEL, 0xFFA855F7L, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_aurora_matrix", "Aurora Matrix", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF022C22L, 0xFF065F46L, 0xFF011712L, 0xFF043022L, 0xFF4ADE80L, 0xFF2DD4BFL, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_crimson_embers", "Crimson Embers", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF4C0519L, 0xFF9F1239L, 0xFF22020BL, 0xFF4E081BL, 0xFFF43F5EL, 0xFFFB923CL, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_frost_crystal", "Frost Crystal", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF082F49L, 0xFF0369A1L, 0xFF041726L, 0xFF073A54L, 0xFF67E8F9L, 0xFFE0F2FEL, isLiveGradient = true),
+        MegaChatThemeSpec("owner_theme_holographic_cosmos", "Holographic Cosmos", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF3B0764L, 0xFFBE185DL, 0xFF1B0330L, 0xFF0F274AL, 0xFFE879F9L, 0xFF38BDF8L, isLiveGradient = true)
+    )
+
+    val allThemes: List<MegaChatThemeSpec> = uniqueColorThemes + landscapeThemes + premiumThemes + ownerThemes
 
     fun findThemeById(rawId: String?): MegaChatThemeSpec {
         val clean = rawId?.trim().orEmpty()
@@ -318,18 +332,22 @@ object MegaAppearanceCatalog {
      * Resolves the effective chat theme to render on screen.
      * - Free themes always apply.
      * - Premium themes apply only if user is actively premium (verified_until in future OR is_owner).
+     * - Owner themes apply only when isOwner == true.
      * - Expired premium keeps saved ID in DB/prefs but renders Classic Clean until renewed.
-     * - Unknown value falls back to Classic Clean.
      */
     fun resolveEffectiveTheme(
         savedThemeId: String?,
-        isPremium: Boolean
+        isPremium: Boolean,
+        isOwner: Boolean = false
     ): MegaChatThemeSpec {
         val spec = findThemeById(savedThemeId)
         return when (spec.tier) {
             AppearanceTier.FREE -> spec
-            AppearanceTier.PREMIUM, AppearanceTier.OWNER -> {
-                if (isPremium) spec else uniqueColorThemes.first { it.id == DEFAULT_THEME_ID }
+            AppearanceTier.PREMIUM -> {
+                if (isPremium || isOwner) spec else uniqueColorThemes.first { it.id == DEFAULT_THEME_ID }
+            }
+            AppearanceTier.OWNER -> {
+                if (isOwner) spec else uniqueColorThemes.first { it.id == DEFAULT_THEME_ID }
             }
         }
     }
@@ -350,26 +368,26 @@ object MegaAppearanceCatalog {
     )
 
     val premiumChatBubbles: List<MegaBubbleStyleSpec> = listOf(
-        MegaBubbleStyleSpec("premium_sunset_gradient", "Sunset Gradient", AppearanceTier.PREMIUM, false, listOf(0xFFFF512FL, 0xFFDD2476L, 0xFFFF9A44L), listOf(0xFFFFB199L, 0xFFFF512FL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_ocean_blue_gradient", "Ocean Blue Gradient", AppearanceTier.PREMIUM, false, listOf(0xFF0052D4L, 0xFF4364F7L, 0xFF00B4D8L), listOf(0xFF90E0EFL, 0xFF0052D4L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_purple_dream", "Purple Dream", AppearanceTier.PREMIUM, false, listOf(0xFF4A0E8AL, 0xFF7C3AEDL, 0xFFC084FCL), listOf(0xFFE9D5FFL, 0xFF7C3AEDL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_pink_candy", "Pink Candy", AppearanceTier.PREMIUM, false, listOf(0xFFEC4899L, 0xFFF472B6L, 0xFFFB7185L), listOf(0xFFFCE7F3L, 0xFFEC4899L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_gold_shine", "Gold Shine", AppearanceTier.PREMIUM, false, listOf(0xFFB45309L, 0xFFD97706L, 0xFFF59E0BL), listOf(0xFFFEF08AL, 0xFFD97706L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_emerald_gradient", "Emerald Gradient", AppearanceTier.PREMIUM, false, listOf(0xFF065F46L, 0xFF059669L, 0xFF10B981L), listOf(0xFFA7F3D0L, 0xFF059669L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_ruby_red", "Ruby Red", AppearanceTier.PREMIUM, false, listOf(0xFF881337L, 0xFFBE123CL, 0xFFE11D48L), listOf(0xFFFECDD3L, 0xFFE11D48L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_sapphire_blue", "Sapphire Blue", AppearanceTier.PREMIUM, false, listOf(0xFF1E3A8AL, 0xFF1D4ED8L, 0xFF3B82F6L), listOf(0xFFBFDBFEL, 0xFF2563EBL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_peach_glow", "Peach Glow", AppearanceTier.PREMIUM, false, listOf(0xFFEA580CL, 0xFFFB923CL, 0xFFF43F5EL), listOf(0xFFFED7AAL, 0xFFFB923CL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_lavender_mist", "Lavender Mist", AppearanceTier.PREMIUM, false, listOf(0xFF6D28D9L, 0xFF8B5CF6L, 0xFFA78BFAL), listOf(0xFFEDE9FEL, 0xFF8B5CF6L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_mint_fresh", "Mint Fresh", AppearanceTier.PREMIUM, false, listOf(0xFF047857L, 0xFF10B981L, 0xFF14B8A6L), listOf(0xFFCCFBF1L, 0xFF14B8A6L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_coral_reef", "Coral Reef", AppearanceTier.PREMIUM, false, listOf(0xFFBE185DL, 0xFFF43F5EL, 0xFFFB923CL), listOf(0xFFFECDD3L, 0xFFFB923CL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_midnight_blue", "Midnight Blue", AppearanceTier.PREMIUM, false, listOf(0xFF0F172AL, 0xFF1E3A8AL, 0xFF312E81L), listOf(0xFF818CF8L, 0xFF1E3A8AL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_rose_gold", "Rose Gold", AppearanceTier.PREMIUM, false, listOf(0xFF9F5864L, 0xFFB76E79L, 0xFFD4929CL), listOf(0xFFF7E1E4L, 0xFFB76E79L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_turquoise_wave", "Turquoise Wave", AppearanceTier.PREMIUM, false, listOf(0xFF0F766EL, 0xFF0891B2L, 0xFF06B6D4L), listOf(0xFFA5F3FCL, 0xFF0891B2L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_violet_storm", "Violet Storm", AppearanceTier.PREMIUM, false, listOf(0xFF3B0764L, 0xFF6B21A8L, 0xFFA21CAFL), listOf(0xFFF0ABFCL, 0xFF7E22CEL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_lemon_sparkle", "Lemon Sparkle", AppearanceTier.PREMIUM, false, listOf(0xFFA16207L, 0xFFCA8A04L, 0xFFEA580CL), listOf(0xFFFEF08AL, 0xFFEAB308L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_berry_mix", "Berry Mix", AppearanceTier.PREMIUM, false, listOf(0xFF701A75L, 0xFF9D174DL, 0xFFBE185DL), listOf(0xFFF5D0FEL, 0xFFBE185DL), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_sky_clouds", "Sky Clouds", AppearanceTier.PREMIUM, false, listOf(0xFF0369A1L, 0xFF0284C7L, 0xFF3B82F6L), listOf(0xFFBAE6FDL, 0xFF0284C7L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE),
-        MegaBubbleStyleSpec("premium_animated_rainbow_gradient", "Animated Rainbow Gradient", AppearanceTier.PREMIUM, false, listOf(0xFFEC4899L, 0xFF8B5CF6L, 0xFF06B6D4L, 0xFF10B981L, 0xFFF59E0BL), listOf(0xFFEC4899L, 0xFF06B6D4L), BubbleShapeKind.ROUNDED, BorderEffectKind.GENTLE_SHINE, animDurationMs = 3200)
+        MegaBubbleStyleSpec("premium_sunset_gradient", "Sunset Ember", AppearanceTier.PREMIUM, false, listOf(0xFF9A3412L, 0xFFEA580CL, 0xFFE11D48L), listOf(0xFFFED7AAL, 0xFFFB923CL), BubbleShapeKind.FLAME_BORDER, BorderEffectKind.EMBERS, animDurationMs = 1700),
+        MegaBubbleStyleSpec("premium_ocean_blue_gradient", "Ocean Crest", AppearanceTier.PREMIUM, false, listOf(0xFF075985L, 0xFF0284C7L, 0xFF06B6D4L), listOf(0xFFBAE6FDL, 0xFF38BDF8L), BubbleShapeKind.WAVE_EDGE, BorderEffectKind.WAVES, animDurationMs = 1900),
+        MegaBubbleStyleSpec("premium_purple_dream", "Starlight Dream", AppearanceTier.PREMIUM, false, listOf(0xFF4A0E8AL, 0xFF6D28D9L, 0xFF9333EAL), listOf(0xFFFDE047L, 0xFFD8B4FEL), BubbleShapeKind.STAR_CORNERS, BorderEffectKind.STARS, animDurationMs = 1800),
+        MegaBubbleStyleSpec("premium_pink_candy", "Rose Petals", AppearanceTier.PREMIUM, false, listOf(0xFFBE185DL, 0xFFDB2777L, 0xFFEC4899L), listOf(0xFFFCE7F3L, 0xFFF472B6L), BubbleShapeKind.PETAL_EDGE, BorderEffectKind.PETALS, animDurationMs = 2000),
+        MegaBubbleStyleSpec("premium_gold_shine", "Sunbeam Gold", AppearanceTier.PREMIUM, false, listOf(0xFF92400EL, 0xFFB45309L, 0xFFD97706L), listOf(0xFFFEF08AL, 0xFFF59E0BL), BubbleShapeKind.RIBBON_CARD, BorderEffectKind.SOLAR_RAYS, animDurationMs = 1850),
+        MegaBubbleStyleSpec("premium_emerald_gradient", "Emerald Vine", AppearanceTier.PREMIUM, false, listOf(0xFF064E3BL, 0xFF047857L, 0xFF059669L), listOf(0xFF6EE7B7L, 0xFF34D399L), BubbleShapeKind.LEAF_VINE, BorderEffectKind.LEAVES, animDurationMs = 2100),
+        MegaBubbleStyleSpec("premium_ruby_red", "Ruby Flame", AppearanceTier.PREMIUM, false, listOf(0xFF881337L, 0xFFBE123CL, 0xFFE11D48L), listOf(0xFFFECDD3L, 0xFFFB7185L), BubbleShapeKind.DIAMOND_CUT, BorderEffectKind.FLAMES, animDurationMs = 1550),
+        MegaBubbleStyleSpec("premium_sapphire_blue", "Sapphire Bolt", AppearanceTier.PREMIUM, false, listOf(0xFF1E3A8AL, 0xFF1D4ED8L, 0xFF2563EBL), listOf(0xFF93C5FDL, 0xFFFDE047L), BubbleShapeKind.LIGHTNING_JAGGED, BorderEffectKind.LIGHTNING, animDurationMs = 1450),
+        MegaBubbleStyleSpec("premium_peach_glow", "Peach Hearts", AppearanceTier.PREMIUM, false, listOf(0xFFC2410CL, 0xFFEA580CL, 0xFFE11D48L), listOf(0xFFFED7AAL, 0xFFFDA4AFL), BubbleShapeKind.HEART_PILL, BorderEffectKind.HEARTS, animDurationMs = 1950),
+        MegaBubbleStyleSpec("premium_lavender_mist", "Lavender Cosmos", AppearanceTier.PREMIUM, false, listOf(0xFF4C1D95L, 0xFF6D28D9L, 0xFF7C3AEDL), listOf(0xFFEDE9FEL, 0xFFA78BFAL), BubbleShapeKind.GALAXY_CLOUD, BorderEffectKind.COSMIC_GLOW, animDurationMs = 2100),
+        MegaBubbleStyleSpec("premium_mint_fresh", "Mint Bubbles", AppearanceTier.PREMIUM, false, listOf(0xFF065F46L, 0xFF047857L, 0xFF0D9488L), listOf(0xFFCCFBF1L, 0xFF2DD4BFL), BubbleShapeKind.SPLASH_EDGE, BorderEffectKind.BUBBLES, animDurationMs = 1900),
+        MegaBubbleStyleSpec("premium_coral_reef", "Coral Shell", AppearanceTier.PREMIUM, false, listOf(0xFF9D174DL, 0xFFBE123CL, 0xFFEA580CL), listOf(0xFFFECDD3L, 0xFFFB923CL), BubbleShapeKind.SHELL_EDGE, BorderEffectKind.WAVES, animDurationMs = 2000),
+        MegaBubbleStyleSpec("premium_midnight_blue", "Midnight Frost", AppearanceTier.PREMIUM, false, listOf(0xFF0F172AL, 0xFF1E3A8AL, 0xFF0369A1L), listOf(0xFFE0F2FEL, 0xFF60A5FAL), BubbleShapeKind.CRYSTAL_CUT, BorderEffectKind.ICE_CRYSTALS, animDurationMs = 1800),
+        MegaBubbleStyleSpec("premium_rose_gold", "Rose Sparkle", AppearanceTier.PREMIUM, false, listOf(0xFF883948L, 0xFFA44A58L, 0xFFBE5A69L), listOf(0xFFFFF1F2L, 0xFFFDA4AFL), BubbleShapeKind.PILL, BorderEffectKind.SPARKLES, animDurationMs = 2050),
+        MegaBubbleStyleSpec("premium_turquoise_wave", "Turquoise Swirl", AppearanceTier.PREMIUM, false, listOf(0xFF0F766EL, 0xFF0E7490L, 0xFF0284C7L), listOf(0xFFA5F3FCL, 0xFF2DD4BFL), BubbleShapeKind.WAVE_EDGE, BorderEffectKind.SWIRL, animDurationMs = 1850),
+        MegaBubbleStyleSpec("premium_violet_storm", "Violet Surge", AppearanceTier.PREMIUM, false, listOf(0xFF3B0764L, 0xFF6B21A8L, 0xFF86198FL), listOf(0xFFF0ABFCL, 0xFF38BDF8L), BubbleShapeKind.ANGLED_CYBER, BorderEffectKind.LIGHTNING, animDurationMs = 1500),
+        MegaBubbleStyleSpec("premium_lemon_sparkle", "Citrus Fireflies", AppearanceTier.PREMIUM, false, listOf(0xFF854D0EL, 0xFFA16207L, 0xFFCA8A04L), listOf(0xFFFEF08AL, 0xFFD9F99DL), BubbleShapeKind.SCALLOPED_CLOUD, BorderEffectKind.FIREFLIES, animDurationMs = 1900),
+        MegaBubbleStyleSpec("premium_berry_mix", "Berry Confetti", AppearanceTier.PREMIUM, false, listOf(0xFF701A75L, 0xFF9D174DL, 0xFFBE185DL), listOf(0xFFFDE047L, 0xFFF5D0FEL), BubbleShapeKind.PILL, BorderEffectKind.CONFETTI, animDurationMs = 1750),
+        MegaBubbleStyleSpec("premium_sky_clouds", "Sky Snowflakes", AppearanceTier.PREMIUM, false, listOf(0xFF0C4A6EL, 0xFF0369A1L, 0xFF1D4ED8L), listOf(0xFFFFFFFFL, 0xFFBAE6FDL), BubbleShapeKind.SCALLOPED_CLOUD, BorderEffectKind.SNOW, animDurationMs = 2200),
+        MegaBubbleStyleSpec("premium_animated_rainbow_gradient", "Prism Horizon", AppearanceTier.PREMIUM, false, listOf(0xFFBE185DL, 0xFF7C3AEDL, 0xFF0284C7L, 0xFF059669L), listOf(0xFFF472B6L, 0xFF38BDF8L, 0xFF34D399L), BubbleShapeKind.RIBBON_CARD, BorderEffectKind.RINGS, animDurationMs = 2300)
     )
 
     // Exactly 50 Owner FULL LIVE Chat Bubble Styles (IDs start with "owner_")

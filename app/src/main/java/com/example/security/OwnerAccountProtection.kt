@@ -307,12 +307,35 @@ object ModerationConstants {
     fun parseIsoEpochMs(raw: String?): Long? {
         val clean = raw?.trim().orEmpty()
         if (clean.isBlank() || clean.equals("null", ignoreCase = true)) return null
+        clean.toLongOrNull()?.let { numeric ->
+            return if (kotlin.math.abs(numeric) < 10_000_000_000L) numeric * 1000L else numeric
+        }
         runCatching { return java.time.Instant.parse(clean).toEpochMilli() }
         runCatching { return java.time.OffsetDateTime.parse(clean).toInstant().toEpochMilli() }
+        val normalized = buildString {
+            var s = clean.replace(' ', 'T')
+            if (s.endsWith("z")) {
+                s = s.dropLast(1) + "Z"
+            }
+            // Convert trailing +00 / -05 to +00:00 / -05:00 and +0200 / -0500 to +02:00 / -05:00
+            s = s.replace(Regex("([+-]\\d{2})$"), "$1:00")
+            s = s.replace(Regex("([+-]\\d{2})(\\d{2})$"), "$1:$2")
+            append(s)
+        }
+        runCatching { return java.time.Instant.parse(normalized).toEpochMilli() }
+        runCatching { return java.time.OffsetDateTime.parse(normalized).toInstant().toEpochMilli() }
+        runCatching { return java.time.ZonedDateTime.parse(normalized).toInstant().toEpochMilli() }
         runCatching {
-            val normalized = if (clean.contains(" ") && !clean.contains("T")) clean.replace(" ", "T") else clean
-            val withZ = if (!normalized.endsWith("Z") && !normalized.contains("+")) "${normalized}Z" else normalized
-            return java.time.Instant.parse(withZ).toEpochMilli()
+            return java.time.LocalDateTime.parse(normalized)
+                .atZone(java.time.ZoneOffset.UTC)
+                .toInstant()
+                .toEpochMilli()
+        }
+        runCatching {
+            return java.time.LocalDate.parse(clean)
+                .atStartOfDay(java.time.ZoneOffset.UTC)
+                .toInstant()
+                .toEpochMilli()
         }
         return null
     }
@@ -324,18 +347,25 @@ object ModerationConstants {
     ): Boolean {
         if (isBanned != true) return false
         val cleanUntil = bannedUntil?.trim().orEmpty()
-        if (cleanUntil.isBlank() || cleanUntil.equals("null", ignoreCase = true)) {
+        if (cleanUntil.isBlank() ||
+            cleanUntil.equals("null", ignoreCase = true) ||
+            cleanUntil.equals("forever", ignoreCase = true) ||
+            cleanUntil.equals("permanent", ignoreCase = true)
+        ) {
             // Forever ban
             return true
         }
-        val untilMs = parseIsoEpochMs(cleanUntil) ?: return true
+        val untilMs = parseIsoEpochMs(cleanUntil) ?: return false
         return untilMs > nowMs
     }
 
     fun isPermanentBan(isBanned: Boolean?, bannedUntil: String?): Boolean {
         if (isBanned != true) return false
         val cleanUntil = bannedUntil?.trim().orEmpty()
-        return cleanUntil.isBlank() || cleanUntil.equals("null", ignoreCase = true)
+        return cleanUntil.isBlank() ||
+            cleanUntil.equals("null", ignoreCase = true) ||
+            cleanUntil.equals("forever", ignoreCase = true) ||
+            cleanUntil.equals("permanent", ignoreCase = true)
     }
 
     fun formatDurationPhrase(

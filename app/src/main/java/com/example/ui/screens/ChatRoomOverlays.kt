@@ -154,6 +154,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -4168,6 +4170,9 @@ fun FullScreenPeepChatThemeScreen(
     val uniqueColorWallpapers = remember { com.example.ui.theme.MegaAppearanceCatalog.uniqueColorThemes }
     val landscapeWallpapers = remember { com.example.ui.theme.MegaAppearanceCatalog.landscapeThemes }
     val premiumThemes = remember { com.example.ui.theme.MegaAppearanceCatalog.premiumThemes }
+    val ownerThemes = remember(isOwner) {
+        if (isOwner) com.example.ui.theme.MegaAppearanceCatalog.ownerThemes else emptyList()
+    }
     val premiumChatBubbles = remember { com.example.ui.theme.MegaAppearanceCatalog.premiumChatBubbles }
     val ownerChatBubbles = remember(isOwner) {
         if (isOwner) com.example.ui.theme.MegaAppearanceCatalog.ownerChatBubbles else emptyList()
@@ -4219,6 +4224,12 @@ fun FullScreenPeepChatThemeScreen(
         return
     }
 
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    var chatThemesOffsetY by remember { mutableIntStateOf(0) }
+    var chatBubblesOffsetY by remember { mutableIntStateOf(0) }
+    var commentBubblesOffsetY by remember { mutableIntStateOf(0) }
+
     Surface(
         color = bgColor,
         modifier = Modifier
@@ -4230,7 +4241,7 @@ fun FullScreenPeepChatThemeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(bottom = 24.dp)
         ) {
             // Top Bar
@@ -4266,6 +4277,51 @@ fun FullScreenPeepChatThemeScreen(
                         fontSize = 12.sp,
                         color = DeepPurplePrimary
                     )
+                }
+            }
+
+            if (isGlobalAppearance) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("appearance_shortcut_row")
+                ) {
+                    listOf(
+                        Triple("Chat themes", chatThemesOffsetY, "appearance_shortcut_chat_themes"),
+                        Triple("Chat bubbles", chatBubblesOffsetY, "appearance_shortcut_chat_bubbles"),
+                        Triple("Comment bubbles", commentBubblesOffsetY, "appearance_shortcut_comment_bubbles")
+                    ).forEach { (label, targetY, tag) ->
+                        Surface(
+                            onClick = {
+                                coroutineScope.launch {
+                                    val clamped = if (tag == "appearance_shortcut_comment_bubbles") {
+                                        targetY.coerceAtLeast(scrollState.maxValue)
+                                    } else {
+                                        targetY
+                                    }
+                                    scrollState.animateScrollTo(clamped.coerceIn(0, scrollState.maxValue))
+                                }
+                            },
+                            color = DeepPurplePrimary.copy(alpha = if (isDarkMode) 0.28f else 0.11f),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, DeepPurplePrimary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag(tag)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDarkMode) Color(0xFFE9D5FF) else DeepPurplePrimary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -4331,7 +4387,11 @@ fun FullScreenPeepChatThemeScreen(
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = textColor,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        chatThemesOffsetY = coords.positionInParent().y.toInt()
+                    }
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
             // Grid of unique color wallpapers (3 columns)
@@ -4632,6 +4692,118 @@ fun FullScreenPeepChatThemeScreen(
                 }
             }
 
+            if (isOwner && ownerThemes.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "Owner Live Chat Themes",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = DeepPurplePrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = DeepPurplePrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "Owner • ${ownerThemes.size}",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = DeepPurplePrimary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("chat_theme_owner_grid")
+                ) {
+                    ownerThemes.chunked(3).forEachIndexed { rowIdx, rowItems ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowItems.forEachIndexed { colIdx, themeSpec ->
+                                val globalIdx = rowIdx * 3 + colIdx
+                                val isSelected = selectedPreviewTheme == themeSpec.id
+                                Surface(
+                                    onClick = {
+                                        activePreview = AppearancePreviewRequest(
+                                            kind = AppearancePreviewKind.THEME,
+                                            initialIndex = globalIdx,
+                                            themes = ownerThemes
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(86.dp)
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) DeepPurplePrimary else themeSpec.accentStart.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .testTag("chat_theme_owner_wallpaper_$globalIdx")
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        ChatWallpaperBackground(
+                                            chatBackgroundId = themeSpec.id,
+                                            isDarkMode = isDarkMode,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        colors = listOf(
+                                                            Color.Transparent,
+                                                            Color.Black.copy(alpha = 0.65f)
+                                                        )
+                                                    )
+                                                )
+                                                .padding(6.dp)
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = "Selected",
+                                                    tint = Color.White,
+                                                    modifier = Modifier
+                                                        .size(18.dp)
+                                                        .align(Alignment.TopEnd)
+                                                )
+                                            }
+                                            Text(
+                                                text = themeSpec.name,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.align(Alignment.BottomStart)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(22.dp))
 
             // CHAT BUBBLES SECTION
@@ -4640,7 +4812,11 @@ fun FullScreenPeepChatThemeScreen(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = textColor,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        chatBubblesOffsetY = coords.positionInParent().y.toInt()
+                    }
+                    .padding(horizontal = 16.dp)
             )
             Text(
                 text = if (isGlobalAppearance) "Default bubble for all chats" else "Bubble style for this chat",
@@ -4842,15 +5018,20 @@ fun FullScreenPeepChatThemeScreen(
                 }
             }
 
+            if (isGlobalAppearance) {
             Spacer(modifier = Modifier.height(22.dp))
 
-            // COMMENT BUBBLES SECTION
+            // COMMENT BUBBLES SECTION (Global Appearance only)
             Text(
                 text = "Comment bubbles",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = textColor,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        commentBubblesOffsetY = coords.positionInParent().y.toInt()
+                    }
+                    .padding(horizontal = 16.dp)
             )
             Text(
                 text = "Unique animated shapes for post & live comments.",
@@ -5084,10 +5265,11 @@ fun FullScreenPeepChatThemeScreen(
                     }
                 }
             }
+            } // end if (isGlobalAppearance) for Comment bubbles
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Apply theme button: saves theme + chat bubble + comment bubble and returns
+            // Apply theme button: saves theme + chat bubble (and comment bubble when Global Appearance) and returns
             Button(
                 onClick = {
                     val applyAll = onApplyAll
@@ -5096,7 +5278,9 @@ fun FullScreenPeepChatThemeScreen(
                     } else {
                         onSelectTheme(selectedPreviewTheme)
                         onSelectChatBubble(selectedChatBubble)
-                        onSelectCommentBubble(selectedCommentBubble)
+                        if (isGlobalAppearance) {
+                            onSelectCommentBubble(selectedCommentBubble)
+                        }
                     }
                     onClose()
                 },

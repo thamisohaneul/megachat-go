@@ -495,7 +495,7 @@ private fun ThemeFullPreviewPage(
         isDarkMode = isDarkMode
     )
     val outgoingBrush = remember(themeSpec.id, isDarkMode) {
-        if (themeSpec.section == ThemeSection.PREMIUM) {
+        if (themeSpec.section == ThemeSection.PREMIUM || themeSpec.section == ThemeSection.OWNER) {
             Brush.linearGradient(colors = listOf(themeSpec.accentStart, themeSpec.accentEnd))
         } else {
             Brush.linearGradient(colors = listOf(themeSpec.accentStart, themeSpec.accentStart))
@@ -613,6 +613,11 @@ private fun ChatBubbleFullPreviewPage(
                 )
 
                 // Real-size outgoing bubble with live shape/border/animation
+                val previewDefaultShape = if (bubbleSpec.id == MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID && !isOwner) {
+                    RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+                } else {
+                    RoundedCornerShape(12.dp)
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.End)
@@ -621,14 +626,15 @@ private fun ChatBubbleFullPreviewPage(
                             if (bubbleSpec.tier == AppearanceTier.FREE) {
                                 Modifier.background(
                                     savedThemeSpec.accentStart,
-                                    RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+                                    previewDefaultShape
                                 )
                             } else Modifier
                         )
                         .megaStyledChatBubble(
                             spec = bubbleSpec,
                             isMine = true,
-                            isDarkMode = isDarkMode
+                            isDarkMode = isDarkMode,
+                            defaultShape = previewDefaultShape
                         )
                         .padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
@@ -667,14 +673,15 @@ private fun ChatBubbleFullPreviewPage(
                             if (bubbleSpec.tier == AppearanceTier.FREE) {
                                 Modifier.background(
                                     savedThemeSpec.accentStart,
-                                    RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+                                    previewDefaultShape
                                 )
                             } else Modifier
                         )
                         .megaStyledChatBubble(
                             spec = bubbleSpec,
                             isMine = true,
-                            isDarkMode = isDarkMode
+                            isDarkMode = isDarkMode,
+                            defaultShape = previewDefaultShape
                         )
                         .padding(horizontal = 14.dp, vertical = 9.dp)
                 ) {

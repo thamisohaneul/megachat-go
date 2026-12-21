@@ -4867,6 +4867,13 @@ fun MegaNotificationsScreen(
             val previewLower = notif.previewText.lowercase()
             val linkClean = notif.commentId.trim().lowercase()
 
+            val isImpersonationReport = typeStr.contains("impersonat") ||
+                linkClean.contains("impersonat") ||
+                titleLower.contains("impersonation") ||
+                previewLower.contains("tried to use your name") ||
+                previewLower.contains("protected account report")
+            if (isImpersonationReport) return@filter false
+
             val isWaveLike = typeStr.contains("like") || titleLower.contains("liked")
             val isWaveComment = typeStr.contains("comment") || titleLower.contains("commented")
             val isWavePost = typeStr.contains("post") || typeStr.contains("update") || typeStr.contains("notification")

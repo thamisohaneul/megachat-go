@@ -145,6 +145,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_APPEARANCE_PENDING_THEME = "appearance_pending_theme_sync"
         const val KEY_APPEARANCE_PENDING_CHAT_BUBBLE = "appearance_pending_chat_bubble_sync"
         const val KEY_APPEARANCE_PENDING_COMMENT_BUBBLE = "appearance_pending_comment_bubble_sync"
+        const val KEY_THEME_MODE_PENDING = "theme_mode_pending_sync"
         const val KEY_CUSTOM_CHAT_FOLDERS = "chat_custom_folders_v1"
 
         fun normalizeMyZakaPhone(raw: String): String {
@@ -180,6 +181,33 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         fun daysUntilVerificationExpiry(verifiedUntil: String?): Long? {
             val until = parseVerificationLocalDate(verifiedUntil) ?: return null
             return java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), until)
+        }
+
+        fun resolveVerifiedAtOnConfirmation(
+            existingVerifiedAt: String?,
+            wasAlreadyActivelyVerified: Boolean,
+            nowIso: String = java.time.Instant.now().toString()
+        ): Pair<String, Boolean> {
+            val existing = existingVerifiedAt
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            if (existing == null) {
+                return nowIso to true
+            }
+            if (wasAlreadyActivelyVerified) {
+                // Renewal while already verified must not overwrite original verified_at
+                return existing to false
+            }
+            // User was unverified or expired and is verifying again now.
+            // If backend webhook already wrote a fresh verified_at in the last 5 minutes, keep it;
+            // otherwise update expired/stale verified_at to the new now().
+            val nowMs = com.example.security.ModerationConstants.parseIsoEpochMs(nowIso)
+                ?: System.currentTimeMillis()
+            val existingMs = com.example.security.ModerationConstants.parseIsoEpochMs(existing)
+            if (existingMs != null && (nowMs - existingMs) in 0L..300_000L) {
+                return existing to false
+            }
+            return nowIso to true
         }
 
         fun shouldSendReadReceipt(ghostModeEnabled: Boolean): Boolean = !ghostModeEnabled
@@ -341,6 +369,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingImpersonationReports = MutableStateFlow<List<com.example.security.ImpersonationReportRow>>(emptyList())
     val pendingImpersonationReports: StateFlow<List<com.example.security.ImpersonationReportRow>> = _pendingImpersonationReports.asStateFlow()
+
+    private val _unseenImpersonationReportsCount = MutableStateFlow(0)
+    val unseenImpersonationReportsCount: StateFlow<Int> = _unseenImpersonationReportsCount.asStateFlow()
+
+    @Volatile private var liveStreamRotationOffset: Int = 0
+    @Volatile private var lastUpdatesReturnRefreshMs: Long = 0L
+    private var impersonationReportsChannel: SupabaseClient.SupabaseChannel? = null
 
     private val _activelyBannedUserIds = MutableStateFlow<Set<String>>(emptySet())
     val activelyBannedUserIds: StateFlow<Set<String>> = _activelyBannedUserIds.asStateFlow()
@@ -821,10 +856,41 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkPendingImpersonationReportsIfOwner() {
         val current = _userProfile.value
-        if (!current.isOwner) return
+        if (!current.isOwner) {
+            _unseenImpersonationReportsCount.value = 0
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val list = SupabaseClient.fetchPendingImpersonationReports()
             _pendingImpersonationReports.value = list
+            val unseen = SupabaseClient.fetchUnseenImpersonationReportsCount()
+            _unseenImpersonationReportsCount.value = unseen
+        }
+    }
+
+    fun refreshUnseenImpersonationReportsCount() {
+        val current = _userProfile.value
+        if (!current.isOwner || !current.isAuthenticated) {
+            _unseenImpersonationReportsCount.value = 0
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val unseen = runCatching { SupabaseClient.fetchUnseenImpersonationReportsCount() }.getOrDefault(_unseenImpersonationReportsCount.value)
+            _unseenImpersonationReportsCount.value = unseen
+        }
+    }
+
+    fun markImpersonationReportsSeen() {
+        val current = _userProfile.value
+        if (!current.isOwner) return
+        _unseenImpersonationReportsCount.value = 0
+        viewModelScope.launch(Dispatchers.IO) {
+            val uid = resolveValidSupabaseUserIdOrNull() ?: current.id
+            val ok = runCatching { SupabaseClient.markAllImpersonationReportsSeen(uid) }.getOrDefault(false)
+            if (ok) {
+                val unseen = runCatching { SupabaseClient.fetchUnseenImpersonationReportsCount() }.getOrDefault(0)
+                _unseenImpersonationReportsCount.value = unseen
+            }
         }
     }
 
@@ -845,6 +911,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         if (result.ok) {
             val list = SupabaseClient.fetchPendingImpersonationReports()
             _pendingImpersonationReports.value = list
+            _unseenImpersonationReportsCount.value = runCatching { SupabaseClient.fetchUnseenImpersonationReportsCount() }.getOrDefault(0)
         }
         return result
     }
@@ -874,6 +941,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val list = SupabaseClient.fetchPendingImpersonationReports()
             _pendingImpersonationReports.value = list
+            _unseenImpersonationReportsCount.value = runCatching { SupabaseClient.fetchUnseenImpersonationReportsCount() }.getOrDefault(0)
         }
         return result
     }
@@ -937,6 +1005,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val list = SupabaseClient.fetchPendingImpersonationReports()
             _pendingImpersonationReports.value = list
+            _unseenImpersonationReportsCount.value = runCatching { SupabaseClient.fetchUnseenImpersonationReportsCount() }.getOrDefault(0)
         }
         return result
     }
@@ -955,6 +1024,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             if (success) {
                 val list = SupabaseClient.fetchPendingImpersonationReports()
                 _pendingImpersonationReports.value = list
+                _unseenImpersonationReportsCount.value = runCatching { SupabaseClient.fetchUnseenImpersonationReportsCount() }.getOrDefault(0)
             }
         }
     }
@@ -2597,6 +2667,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             startGlobalRealtimeSync()
             listenStoriesRealtime()
             scheduleDailyVerificationExpiryCheck()
+            if (_userProfile.value.isOwner) {
+                refreshUnseenImpersonationReportsCount()
+            }
 
             // Load local cached social data immediately for instant UI
             val cachedFollows = com.example.data.LikesAndCommentsCache.getFollowsList(application)
@@ -3272,6 +3345,129 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _activeChatPageLimit.update { it + 50 }
     }
 
+    suspend fun findAndLoadRepliedMessageForActiveChat(replyToId: String): Boolean {
+        val targetId = replyToId.trim()
+        if (targetId.isBlank()) return false
+
+        val inMemory = activeChatMessages.value.find { it.id == targetId }
+        if (inMemory != null) {
+            return !inMemory.isDeleted
+        }
+
+        val chatId = _activeChatId.value?.takeIf { it.isNotBlank() } ?: return false
+        val ownerKey = _currentOwnerId.value
+            .takeIf { it.isNotBlank() && it != "logged_out" }
+            ?: activeOwnerKey()
+        val peepsList = peeps.value
+        val aliases = resolveChatIdAliases(chatId, peepsList, _userProfile.value.id)
+        val allAliases = (aliases + chatId).distinct().filter { it.isNotBlank() }
+
+        val localFound = withContext(Dispatchers.IO) {
+            val allLocal = repository.getMessagesForChatIdsSync(allAliases, ownerKey)
+                .sortedBy { it.createdAt }
+            val localIdx = allLocal.indexOfFirst { it.id == targetId }
+            if (localIdx >= 0) {
+                val msg = allLocal[localIdx]
+                if (msg.isDeleted) return@withContext false
+                val neededLimit = ((allLocal.size - localIdx) + 15).coerceAtLeast(_activeChatPageLimit.value)
+                _activeChatPageLimit.value = neededLimit
+                return@withContext true
+            }
+            null
+        }
+        if (localFound != null) {
+            if (localFound) {
+                withTimeoutOrNull(2_000L) {
+                    activeChatMessages.first { list -> list.any { it.id == targetId } }
+                }
+            }
+            return localFound
+        }
+
+        val myId = SupabaseClient.auth.currentUserOrNull()?.id?.takeIf { SupabaseClient.isValidUuid(it) }
+            ?: resolveValidSupabaseUserIdOrNull()
+            ?: _userProfile.value.id.takeIf { it.isNotBlank() && it != "self_user" && it != "logged_out" }
+        val matchedPeep = peepsList.find {
+            it.linkedChatId == chatId || it.id == chatId || it.linkedChatId in allAliases
+        }
+        val peerId = matchedPeep?.id?.takeIf { it.isNotBlank() }
+            ?: resolvePeerUuidFromChatId(chatId, myId)
+
+        if (!SupabaseClient.isConfigured() || myId.isNullOrBlank() || peerId.isNullOrBlank() ||
+            chatId.contains("self") || chatId == "chat_mega_ai"
+        ) {
+            return false
+        }
+
+        val remoteFound = withContext(Dispatchers.IO) {
+            val myPrivateKey = EncryptedPrefs(getApplication()).getPrivateKey() ?: ""
+            val peerPublicKey = matchedPeep?.public_key.orEmpty()
+            val peerName = matchedPeep?.name?.ifBlank { "Peep" } ?: "Peep"
+            val isPeerOnline = matchedPeep?.isOnline == true
+            val existingById = repository.getMessagesForChatIdsSync(allAliases, ownerKey)
+                .associateBy { it.id }
+                .toMutableMap()
+            val pageSize = 200
+            var offset = 0
+            while (offset < 4000) {
+                val pageResult = SupabaseClient.fetchMessagesPageForConversation(
+                    myId = myId,
+                    peerId = peerId,
+                    limit = pageSize,
+                    offset = offset
+                )
+                if (pageResult.isFailure) break
+                val page = pageResult.getOrNull() ?: break
+                if (targetId in page.deletedMessageIds) {
+                    if (existingById[targetId]?.isDeleted == false) {
+                        repository.markMessageDeleted(targetId, "🚫 This message was deleted")
+                    }
+                    return@withContext false
+                }
+                val entities = page.activeMessages.mapNotNull { remote ->
+                    runCatching {
+                        mapRemoteChatMessageRowToEntity(
+                            remote = remote,
+                            existingMsg = existingById[remote.id],
+                            chatId = existingById[remote.id]?.chatId ?: chatId,
+                            ownerKey = ownerKey,
+                            myId = myId,
+                            peerName = peerName,
+                            isPeerOnline = isPeerOnline,
+                            myPrivateKey = myPrivateKey,
+                            peerPublicKey = peerPublicKey
+                        )
+                    }.getOrNull()
+                }
+                if (entities.isNotEmpty()) {
+                    repository.insertMessages(entities.distinctBy { it.id })
+                    entities.forEach { existingById[it.id] = it }
+                }
+                if (entities.any { it.id == targetId }) {
+                    val refreshed = repository.getMessagesForChatIdsSync(allAliases, ownerKey)
+                        .sortedBy { it.createdAt }
+                    val refreshedIdx = refreshed.indexOfFirst { it.id == targetId }
+                    if (refreshedIdx >= 0 && !refreshed[refreshedIdx].isDeleted) {
+                        val neededLimit = ((refreshed.size - refreshedIdx) + 15)
+                            .coerceAtLeast(_activeChatPageLimit.value)
+                        _activeChatPageLimit.value = neededLimit
+                        return@withContext true
+                    }
+                    return@withContext false
+                }
+                if (page.rawCount < pageSize) break
+                offset += pageSize
+            }
+            false
+        }
+        if (remoteFound) {
+            withTimeoutOrNull(2_000L) {
+                activeChatMessages.first { list -> list.any { it.id == targetId } }
+            }
+        }
+        return remoteFound
+    }
+
     fun resolveChatIdAliases(
         chatId: String,
         peepsList: List<PeepEntity> = peeps.value,
@@ -3377,6 +3573,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         fileUris = failedPost.second
                     )
                 }
+            }
+            val syncUid = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            if (syncUid.isNotBlank()) {
+                retryPendingThemeModeSync(syncUid)
+                retryPendingAppearanceSync(syncUid)
             }
             runCatching { refreshUpdatesFeedPosts() }
             runCatching { fetchPostLikesFromSupabase() }
@@ -4982,12 +5183,27 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshUpdatesOnReturn() {
+        val now = System.currentTimeMillis()
+        if (now - lastUpdatesReturnRefreshMs < 1500L) return
+        if (MegaBottomTab.UPDATES in _refreshingTabs.value) return
+        lastUpdatesReturnRefreshMs = now
+        val prevTopOrigId = feedPosts.value.firstOrNull()?.effectiveOriginalId()
+        if (!prevTopOrigId.isNullOrBlank()) {
+            lastRefreshAvoidTopOrigId = prevTopOrigId
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { refreshActiveLiveStreams() }
+            runCatching { refreshUpdatesFeedPosts() }
+        }
+    }
+
     fun refreshUserProfile() {
         viewModelScope.launch {
             _refreshingTabs.update { it + MegaBottomTab.PROFILE }
             val currentUid = ensureAndGetUserId()
             if (currentUid.isNotBlank()) {
-                val profile = SupabaseClient.fetchProfileById(currentUid)
+                val profile = SupabaseClient.fetchProfileById(currentUid, forceRefresh = true)
                 if (profile != null) {
                     val allowCoverSync = (System.currentTimeMillis() - lastCoverUpdateAtMs) > 10_000L
                     val effectiveHandle = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(
@@ -5010,12 +5226,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val resolvedOwner = profile.is_owner ?: existingProfile.isOwner
                     val resolvedUntil = profile.verified_until ?: existingProfile.verifiedUntil
                     val resolvedSince = profile.verified_since ?: existingProfile.verifiedSince
+                    val resolvedVerifiedAt = profile.verified_at?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        .orEmpty()
                     val resolvedPendingPhone = profile.pending_phone ?: existingProfile.pendingPhone
                     val resolvedPendingPhoneAt = profile.pending_phone_at ?: existingProfile.pendingPhoneAt
                     val effectiveVerified = resolvedOwner || (rawVerified && !isVerificationExpired(resolvedUntil))
                     val pendingTheme = prefs.getBoolean(KEY_APPEARANCE_PENDING_THEME, false)
                     val pendingChatBubble = prefs.getBoolean(KEY_APPEARANCE_PENDING_CHAT_BUBBLE, false)
                     val pendingCommentBubble = prefs.getBoolean(KEY_APPEARANCE_PENDING_COMMENT_BUBBLE, false)
+                    val pendingThemeMode = prefs.getBoolean(KEY_THEME_MODE_PENDING, false)
+                    val remoteDarkMode = SupabaseClient.parseThemeModeBoolean(profile.theme_mode)
                     val remoteTheme = profile.chat_theme?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                     val remoteChatBubble = profile.chat_bubble?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                     val remoteCommentBubble = profile.comment_bubble?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
@@ -5041,6 +5262,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             hasPurchasedVerifiedBadge = effectiveVerified,
                             verifiedUntil = if (resolvedOwner) "Forever" else resolvedUntil,
                             verifiedSince = resolvedSince,
+                            verifiedAt = resolvedVerifiedAt,
+                            isDarkMode = if (!pendingThemeMode && remoteDarkMode != null) remoteDarkMode else current.isDarkMode,
                             chatTheme = resolvedTheme,
                             chatBackgroundId = resolvedTheme,
                             chatBubble = if (pendingChatBubble) current.chatBubble else (remoteChatBubble ?: current.chatBubble),
@@ -5085,8 +5308,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                     }
+                    if (pendingThemeMode) {
+                        retryPendingThemeModeSync(currentUid)
+                    }
                     if (pendingTheme || pendingChatBubble || pendingCommentBubble) {
                         retryPendingAppearanceSync(currentUid)
+                    }
+                    if (resolvedOwner) {
+                        refreshUnseenImpersonationReportsCount()
                     }
                     refreshMegaAiQuota(currentUid)
                     if (rawVerified && isVerificationExpired(resolvedUntil)) {
@@ -5201,7 +5430,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             val postSelectCols = "*,profiles:author_id(full_name,username,avatar_url,is_verified)"
             val myUid = activeFeedRankingUserId()
-            val rpcRows = SupabaseClient.fetchFeedRpc(userId = myUid, limit = 20, offset = 0)
+            val rpcRows = SupabaseClient.fetchFeedRpc(userId = myUid, limit = 35, offset = 0)
             val mappedRpc = rpcRows.map { SupabaseClient.mapFeedJsonToUpdatePostEntity(it) }
 
             val mapped = if (mappedRpc.isNotEmpty()) {
@@ -5212,13 +5441,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     SupabaseClient.from("posts").select(postSelectCols) {
                         filter { eq("is_deleted", false) }
                         order("created_at", ascending = false)
-                        limit(20)
+                        limit(35)
                     }.decodeList<JsonObject>()
                 }.getOrNull().orEmpty()
 
                 if (allRemote.isEmpty()) {
                     allRemote = runCatching {
-                        SupabaseClient.fetchUpdatePostsFromRest().take(20)
+                        SupabaseClient.fetchUpdatePostsFromRest().take(35)
                     }.getOrNull().orEmpty()
                 }
 
@@ -5269,6 +5498,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             if (pool.isNotEmpty()) {
                 val rankingUid = activeFeedRankingUserId()
+                val prevTopOrig = _shuffledFeedOrderIds.value.firstOrNull()
+                    ?.let { UpdatePostEntity.normalizeOriginalPostId(it) }
+                    ?.takeIf { it.isNotBlank() }
+                if (!prevTopOrig.isNullOrBlank()) {
+                    lastRefreshAvoidTopOrigId = prevTopOrig
+                }
                 val seenIds = if (rankingUid.isNotBlank()) {
                     FeedRankingStorage.loadState(getApplication(), rankingUid).seenPostIds
                 } else emptySet()
@@ -5278,10 +5513,22 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     _followsPairs.value.none {
                         it.first.equals(rankingUid, ignoreCase = true) || it.second.equals(rankingUid, ignoreCase = true)
                     }
-                if (allPostsAlreadySeen || hasNoFollowersOrFollowing) {
-                    if (rankingUid.isNotBlank() && allPostsAlreadySeen) {
+                if (rankingUid.isNotBlank()) {
+                    if (allPostsAlreadySeen) {
                         FeedRankingStorage.recordFeedRefresh(getApplication(), rankingUid)
+                    } else if (!prevTopOrig.isNullOrBlank()) {
+                        val nowMs = System.currentTimeMillis()
+                        val topEligibleToRotate = pool.firstOrNull { it.effectiveOriginalId() == prevTopOrig }?.let { topPost ->
+                            val createdMs = parseSupabaseTimestamp(topPost.repostedAt.ifBlank { topPost.createdAt })
+                            createdMs <= 0L || (nowMs - createdMs) > 3L * 60L * 1000L
+                        } ?: true
+                        if (topEligibleToRotate) {
+                            FeedRankingStorage.markPostsAsSeen(getApplication(), rankingUid, setOf(prevTopOrig))
+                            FeedRankingStorage.recordFeedRefresh(getApplication(), rankingUid)
+                        }
                     }
+                }
+                if (allPostsAlreadySeen || hasNoFollowersOrFollowing || _shuffledFeedOrderIds.value.isNotEmpty()) {
                     feedShuffleNonce++
                     _feedShuffleSeed.value = System.currentTimeMillis() + feedShuffleNonce
                 }
@@ -5289,7 +5536,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     enforceNeverSameUserConsecutive(rankFeedPool(pool)),
                     lastRefreshAvoidTopOrigId
                 )
-                _shuffledFeedOrderIds.value = ranked.map { it.id }
+                _shuffledFeedOrderIds.value = ranked.map { it.id }.distinct()
                 _feedRankingVersion.value = System.currentTimeMillis()
             }
         }
@@ -5378,7 +5625,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     ): List<UpdatePostEntity> {
         val avoid = avoidOrigId?.trim().orEmpty()
         if (avoid.isBlank() || ordered.size <= 1) return ordered
-        if (ordered.first().effectiveOriginalId() != avoid) return ordered
+        val firstPost = ordered.first()
+        if (firstPost.effectiveOriginalId() != avoid) return ordered
+        val firstCreatedMs = parseSupabaseTimestamp(firstPost.repostedAt.ifBlank { firstPost.createdAt })
+        val isBrandNew = firstCreatedMs > 0L && (System.currentTimeMillis() - firstCreatedMs) <= 3L * 60L * 1000L
+        if (isBrandNew) return ordered
         val altIndex = ordered.indexOfFirst { it.effectiveOriginalId() != avoid }
         if (altIndex <= 0) return ordered
         val altPost = ordered[altIndex]
@@ -5855,6 +6106,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun ensureRealtimeChannels() {
+        if (_userProfile.value.isOwner && impersonationReportsChannel == null) {
+            val ch = SupabaseClient.channel("impersonation-reports-live")
+            ch.postgresChangeFilter(
+                schema = "public",
+                table = "impersonation_reports"
+            ) { _ ->
+                refreshUnseenImpersonationReportsCount()
+                checkPendingImpersonationReportsIfOwner()
+            }
+            ch.subscribe()
+            impersonationReportsChannel = ch
+        }
         if (messagesRealtimeChannel == null) {
             val ch = SupabaseClient.channel("messages-live")
             ch.postgresChangeFilter(
@@ -5940,9 +6203,19 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         SmartMediaCacheManager.registerMediaVersion(appCtx, "cover_$profileId", remoteCover, remoteUpdatedAt, isOwnProtected = isSelf)
                     }
                     if (isSelf) {
+                        val pendingThemeMode = prefs.getBoolean(KEY_THEME_MODE_PENDING, false)
+                        val remoteDarkMode = SupabaseClient.parseThemeModeBoolean(record["theme_mode"]?.jsonPrimitive?.contentOrNull)
+                        val remoteVerifiedUntil = record["verified_until"]?.jsonPrimitive?.contentOrNull
+                            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        val remoteVerifiedAt = record["verified_at"]?.jsonPrimitive?.contentOrNull
+                            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                         _userProfile.update { current ->
                             var updated = current
                             var changed = false
+                            if (!pendingThemeMode && remoteDarkMode != null && remoteDarkMode != current.isDarkMode) {
+                                updated = updated.copy(isDarkMode = remoteDarkMode)
+                                changed = true
+                            }
                             if (remoteAvatar.isNotBlank() && remoteAvatar != current.customAvatarUri) {
                                 updated = updated.copy(customAvatarUri = remoteAvatar, avatarResName = remoteAvatar)
                                 changed = true
@@ -5963,11 +6236,22 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 updated = updated.copy(isOwner = remoteIsOwner)
                                 changed = true
                             }
+                            if (remoteVerifiedUntil != null && remoteVerifiedUntil != current.verifiedUntil) {
+                                updated = updated.copy(verifiedUntil = if (updated.isOwner) "Forever" else remoteVerifiedUntil)
+                                changed = true
+                            }
+                            if (remoteVerifiedAt != null && remoteVerifiedAt != current.verifiedAt) {
+                                updated = updated.copy(verifiedAt = remoteVerifiedAt)
+                                changed = true
+                            }
                             if (changed) {
                                 persistUserProfile(updated)
                                 SmartMediaCacheManager.registerOwnMedia(appCtx, updated.effectiveUploadedAvatar(), updated.coverUrl)
                             }
                             updated
+                        }
+                        if (_userProfile.value.isOwner) {
+                            refreshUnseenImpersonationReportsCount()
                         }
                         refreshMegaAiQuota(myId)
                     }
@@ -6608,6 +6892,187 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun mapRemoteChatMessageRowToEntity(
+        remote: SupabaseMessageRow,
+        existingMsg: ChatMessageEntity?,
+        chatId: String,
+        ownerKey: String,
+        myId: String,
+        peerName: String,
+        isPeerOnline: Boolean,
+        myPrivateKey: String,
+        peerPublicKey: String
+    ): ChatMessageEntity {
+        val senderId = remote.sender_id?.trim().orEmpty()
+        val isFromMe = senderId == myId
+        val rawContent = remote.content.orEmpty()
+        val plainContent = if (remote.is_encrypted == true && rawContent.isNotBlank() && !rawContent.startsWith("🚫")) {
+            if (myPrivateKey.isNotBlank() && peerPublicKey.isNotBlank()) {
+                E2EE.decryptMessage(rawContent, myPrivateKey, peerPublicKey)
+            } else {
+                rawContent
+            }
+        } else {
+            rawContent
+        }
+        val effectiveText = if (existingMsg != null && existingMsg.isEdited && remote.is_edited != true && existingMsg.text.isNotBlank()) {
+            existingMsg.text
+        } else {
+            plainContent
+        }
+        val remoteCreatedEpoch = parseSupabaseTimestamp(remote.created_at)
+        val preservedEpoch = if (existingMsg != null && existingMsg.createdAt > 0L) existingMsg.createdAt else remoteCreatedEpoch
+        val formattedTime = if (existingMsg != null && existingMsg.timestampText.isNotBlank()) {
+            existingMsg.timestampText
+        } else {
+            java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+                .withZone(java.time.ZoneId.systemDefault())
+                .format(java.time.Instant.ofEpochMilli(preservedEpoch))
+        }
+        val isDelivered = remote.is_delivered == true || !remote.delivered_at.isNullOrBlank() || isPeerOnline
+        val isRead = remote.is_read == true || !remote.read_at.isNullOrBlank()
+        val computedStatus = when {
+            isFromMe -> when {
+                isRead -> MessageStatus.READ.name
+                isDelivered -> MessageStatus.DELIVERED.name
+                else -> MessageStatus.SENT.name
+            }
+            else -> MessageStatus.READ.name
+        }
+        val msgStatus = if (existingMsg != null && isFromMe) {
+            mergeStatusMonotonic(existingMsg.status, computedStatus)
+        } else {
+            computedStatus
+        }
+        val isVideoNoteMsg = isRemoteMediaVideoNote(remote)
+        val isVoiceNoteMsg = !isVideoNoteMsg && isRemoteMediaVoiceNote(remote)
+        val remoteVideoNoteUrl = if (isVideoNoteMsg) resolveRemoteVideoNoteUrl(remote) else ""
+        val remoteVoiceUrl = if (isVoiceNoteMsg) resolveRemoteVoiceNoteUrl(remote) else ""
+        val remoteMediaItems = if (isVoiceNoteMsg || isVideoNoteMsg) emptyList() else resolveRemoteMessageMedia(remote)
+        val isVideoMsg = !isVideoNoteMsg && !isVoiceNoteMsg && isRemoteMediaVideo(remote, remoteMediaItems)
+        val hasPreservedLocalMedia = !isVideoNoteMsg && !isVoiceNoteMsg && remoteMediaItems.isEmpty() &&
+            existingMsg != null &&
+            existingMsg.mediaDrawableName.isNotBlank() &&
+            existingMsg.mediaType != MessageMediaType.NONE.name
+        val effectiveMediaUrl = if (isVideoNoteMsg) {
+            remoteVideoNoteUrl.ifBlank { existingMsg?.mediaDrawableName.orEmpty() }
+        } else if (isVoiceNoteMsg) {
+            remoteVoiceUrl.ifBlank { existingMsg?.mediaDrawableName.orEmpty() }
+        } else if (remoteMediaItems.isNotEmpty()) {
+            remoteMediaItems.joinToString(",") { it.url }
+        } else if (hasPreservedLocalMedia) {
+            existingMsg!!.mediaDrawableName
+        } else {
+            ""
+        }
+        val callMediaTypeName = resolveRemoteCallMediaTypeName(remote)
+        val effectiveMediaType = when {
+            callMediaTypeName != null -> callMediaTypeName
+            isVideoNoteMsg -> MessageMediaType.VIDEO_NOTE.name
+            isVoiceNoteMsg -> MessageMediaType.VOICE_NOTE.name
+            remoteMediaItems.size > 1 -> MessageMediaType.CAROUSEL.name
+            isVideoMsg -> MessageMediaType.VIDEO.name
+            remoteMediaItems.isNotEmpty() -> MessageMediaType.IMAGE.name
+            hasPreservedLocalMedia -> existingMsg!!.mediaType
+            else -> remote.media_type.orEmpty().ifBlank { MessageMediaType.NONE.name }
+        }
+        val voiceDurSec = remote.voice_note_duration?.takeIf { it > 0 }
+            ?: remote.duration?.takeIf { it > 0 }
+            ?: 0
+        val resolvedVoiceSubtitle = if (isVideoNoteMsg) {
+            remote.media_subtitle.orEmpty().ifBlank {
+                if (voiceDurSec > 0) formatVideoNoteDuration(voiceDurSec)
+                else existingMsg?.mediaSubtitle.orEmpty().ifBlank { "00:05" }
+            }
+        } else if (isVoiceNoteMsg) {
+            remote.media_subtitle.orEmpty().ifBlank {
+                if (voiceDurSec > 0) com.example.audio.formatVoiceDuration(voiceDurSec)
+                else existingMsg?.mediaSubtitle.orEmpty().ifBlank { "0:05" }
+            }
+        } else {
+            remote.media_subtitle.orEmpty().ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaSubtitle else "" }
+        }
+        val resolvedVoiceWaveform = if (isVoiceNoteMsg) {
+            remote.voice_note_waveform.orEmpty().ifBlank { existingMsg?.voiceWaveform.orEmpty() }
+        } else {
+            existingMsg?.voiceWaveform.orEmpty()
+        }
+        val hasMediaInMsg = isVideoNoteMsg || isVoiceNoteMsg || remoteMediaItems.isNotEmpty() || hasPreservedLocalMedia
+        val cleanedText = if (hasMediaInMsg && !(existingMsg?.isEdited == true) &&
+            (effectiveText.trim().equals("Photo", ignoreCase = true) ||
+                effectiveText.trim().equals("Video", ignoreCase = true))
+        ) {
+            ""
+        } else {
+            effectiveText
+        }
+        val isDownloadedFlag = if (isVoiceNoteMsg || isVideoNoteMsg) true else resolveIsDownloaded(existingMsg, isFromMe, remoteMediaItems)
+        val syncedReactions = _messageReactionsMap.value[remote.id]
+        val mergedReaction = when {
+            !syncedReactions.isNullOrEmpty() -> syncedReactions.map { it.emoji }.distinct().joinToString(",")
+            !remote.reaction_emoji.isNullOrBlank() -> remote.reaction_emoji.orEmpty()
+            else -> existingMsg?.reactionEmoji.orEmpty()
+        }
+        val decodedWaveMeta2 = WaveForwardCodec.decode(remote.forwarded_wave_type)
+            ?: WaveForwardCodec.decode(remote.forwarded_wave_text)
+        val resolvedForwardedFrom2 = remote.forwarded_from?.takeIf { it.isNotBlank() }
+            ?: decodedWaveMeta2?.let {
+                WaveForwardCodec.encode(it.waveId, it.waveName, it.mediaKind, it.thumbUrl, it.snippet, it.postId, it.waveAvatarUrl)
+            }
+            ?: remote.forwarded_wave_name?.takeIf { it.isNotBlank() }
+            ?: existingMsg?.forwardedFrom.orEmpty()
+        val resolvedWaveType2 = decodedWaveMeta2?.mediaKind
+            ?: remote.forwarded_wave_type?.takeIf { it.isNotBlank() }
+            ?: existingMsg?.forwardedWaveType
+        return ChatMessageEntity(
+            id = remote.id,
+            chatId = existingMsg?.chatId ?: chatId,
+            ownerUserId = ownerKey,
+            senderName = if (isFromMe) _userProfile.value.name else peerName,
+            sender_id = senderId,
+            isFromMe = isFromMe,
+            text = cleanedText,
+            mediaType = effectiveMediaType,
+            mediaTitle = remote.media_title.orEmpty().ifBlank { remote.cloudinary_id.orEmpty() }.ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaTitle else "" },
+            mediaSubtitle = resolvedVoiceSubtitle,
+            mediaDrawableName = effectiveMediaUrl,
+            replyToId = remote.reply_to_id?.takeIf { it.isNotBlank() } ?: remote.reply_to_message_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToId,
+            replyToSender = remote.reply_to_sender?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToSender,
+            replyToPreview = remote.reply_to_preview?.takeIf { it.isNotBlank() } ?: remote.reply_to_content?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToPreview,
+            replyToType = remote.reply_to_type?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToType,
+            reactionEmoji = mergedReaction,
+            timestampText = formattedTime,
+            createdAt = preservedEpoch,
+            status = msgStatus,
+            isEncrypted = remote.is_encrypted == true,
+            isEdited = remote.is_edited == true || (existingMsg?.isEdited == true),
+            isDeleted = false,
+            isReplied = existingMsg?.isReplied == true || !remote.reply_to_id.isNullOrBlank() || !remote.reply_to_message_id.isNullOrBlank(),
+            isDownloaded = isDownloadedFlag,
+            isForwarded = remote.is_forwarded == true || !remote.forwarded_wave_id.isNullOrBlank() || (existingMsg?.isForwarded == true),
+            forwardedFrom = resolvedForwardedFrom2,
+            forwardedWaveId = remote.forwarded_wave_id?.takeIf { it.isNotBlank() } ?: decodedWaveMeta2?.waveId ?: existingMsg?.forwardedWaveId,
+            forwardedWaveName = remote.forwarded_wave_name?.takeIf { it.isNotBlank() } ?: decodedWaveMeta2?.waveName?.takeIf { it.isNotBlank() } ?: existingMsg?.forwardedWaveName,
+            forwardedWaveThumbnail = remote.forwarded_wave_thumbnail?.takeIf { it.isNotBlank() } ?: decodedWaveMeta2?.thumbUrl?.takeIf { it.isNotBlank() } ?: existingMsg?.forwardedWaveThumbnail,
+            forwardedWaveText = remote.forwarded_wave_text?.takeIf { it.isNotBlank() && !it.startsWith("MEGA_WAVE_V1||") } ?: decodedWaveMeta2?.snippet?.takeIf { it.isNotBlank() } ?: existingMsg?.forwardedWaveText,
+            forwardedWaveType = resolvedWaveType2,
+            deliveredAt = remote.delivered_at ?: existingMsg?.deliveredAt,
+            readAt = remote.read_at ?: existingMsg?.readAt,
+            voiceWaveform = resolvedVoiceWaveform,
+            messageType = remote.type?.takeIf { it.isNotBlank() }
+                ?: remote.message_type?.takeIf { it.isNotBlank() && it != "user" }
+                ?: existingMsg?.messageType
+                ?: "user",
+            replyToStoryId = remote.reply_to_story_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToStoryId,
+            storyMediaUrl = remote.story_media_url?.takeIf { it.isNotBlank() } ?: existingMsg?.storyMediaUrl,
+            storyMediaType = remote.story_media_type?.takeIf { it.isNotBlank() } ?: existingMsg?.storyMediaType,
+            replyText = remote.reply_text?.takeIf { it.isNotBlank() } ?: existingMsg?.replyText,
+            bubbleStyle = remote.bubble_style?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: existingMsg?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: ""
+        )
+    }
+
     private fun startRemoteChatSync(chatId: String) {
         remoteChatJob?.cancel()
         remoteChatJob = viewModelScope.launch(Dispatchers.IO) {
@@ -6708,35 +7173,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             if (!isFromMe && (peerBannedByProfile || (cleanSenderId.isNotBlank() && cleanSenderId in _activelyBannedUserIds.value))) {
                                 continue
                             }
-                            val rawContent = remote.content.orEmpty()
-                            val plainContent = if (remote.is_encrypted == true && rawContent.isNotBlank() && !rawContent.startsWith("🚫")) {
-                                if (myPrivateKey.isNotBlank() && peerPublicKey.isNotBlank()) {
-                                    E2EE.decryptMessage(rawContent, myPrivateKey, peerPublicKey)
-                                } else {
-                                    rawContent
-                                }
-                            } else {
-                                rawContent
-                            }
-
-                            val effectiveText = if (existingMsg != null && existingMsg.isEdited && remote.is_edited != true && existingMsg.text.isNotBlank()) {
-                                existingMsg.text
-                            } else {
-                                plainContent
-                            }
-                            val remoteCreatedEpoch = parseSupabaseTimestamp(remote.created_at)
-                            val preservedEpoch = if (existingMsg != null && existingMsg.createdAt > 0L) existingMsg.createdAt else remoteCreatedEpoch
-                            val formattedTime = if (existingMsg != null && existingMsg.timestampText.isNotBlank()) {
-                                existingMsg.timestampText
-                            } else {
-                                java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-                                    .withZone(java.time.ZoneId.systemDefault())
-                                    .format(java.time.Instant.ofEpochMilli(preservedEpoch))
-                            }
-
-                            val isDelivered = remote.is_delivered == true || !remote.delivered_at.isNullOrBlank() || isPeerOnline
-                            val isRead = remote.is_read == true || !remote.read_at.isNullOrBlank()
-
                             if (isFromMe && isPeerOnline && remote.delivered_at.isNullOrBlank()) {
                                 SupabaseClient.from("messages").update(
                                     mapOf("delivered_at" to nowIso)
@@ -6744,148 +7180,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     filter { eq("id", remote.id) }
                                 }
                             }
-
-                            val computedStatus = when {
-                                isFromMe -> when {
-                                    isRead -> MessageStatus.READ.name
-                                    isDelivered -> MessageStatus.DELIVERED.name
-                                    else -> MessageStatus.SENT.name
-                                }
-                                else -> MessageStatus.READ.name
-                            }
-                            val msgStatus = if (existingMsg != null && isFromMe) {
-                                mergeStatusMonotonic(existingMsg.status, computedStatus)
-                            } else {
-                                computedStatus
-                            }
-
-                            val isVideoNoteMsg = isRemoteMediaVideoNote(remote)
-                            val isVoiceNoteMsg = !isVideoNoteMsg && isRemoteMediaVoiceNote(remote)
-                            val remoteVideoNoteUrl = if (isVideoNoteMsg) resolveRemoteVideoNoteUrl(remote) else ""
-                            val remoteVoiceUrl = if (isVoiceNoteMsg) resolveRemoteVoiceNoteUrl(remote) else ""
-                            val remoteMediaItems = if (isVoiceNoteMsg || isVideoNoteMsg) emptyList() else resolveRemoteMessageMedia(remote)
-                            val isVideoMsg = !isVideoNoteMsg && !isVoiceNoteMsg && isRemoteMediaVideo(remote, remoteMediaItems)
-                            val hasPreservedLocalMedia = !isVideoNoteMsg && !isVoiceNoteMsg && remoteMediaItems.isEmpty() &&
-                                existingMsg != null &&
-                                existingMsg.mediaDrawableName.isNotBlank() &&
-                                existingMsg.mediaType != MessageMediaType.NONE.name
-                            val effectiveMediaUrl = if (isVideoNoteMsg) {
-                                remoteVideoNoteUrl.ifBlank { existingMsg?.mediaDrawableName.orEmpty() }
-                            } else if (isVoiceNoteMsg) {
-                                remoteVoiceUrl.ifBlank { existingMsg?.mediaDrawableName.orEmpty() }
-                            } else if (remoteMediaItems.isNotEmpty()) {
-                                remoteMediaItems.joinToString(",") { it.url }
-                            } else if (hasPreservedLocalMedia) {
-                                existingMsg!!.mediaDrawableName
-                            } else {
-                                ""
-                            }
-                            val callMediaTypeName = resolveRemoteCallMediaTypeName(remote)
-                            val effectiveMediaType = when {
-                                callMediaTypeName != null -> callMediaTypeName
-                                isVideoNoteMsg -> MessageMediaType.VIDEO_NOTE.name
-                                isVoiceNoteMsg -> MessageMediaType.VOICE_NOTE.name
-                                remoteMediaItems.size > 1 -> MessageMediaType.CAROUSEL.name
-                                isVideoMsg -> MessageMediaType.VIDEO.name
-                                remoteMediaItems.isNotEmpty() -> MessageMediaType.IMAGE.name
-                                hasPreservedLocalMedia -> existingMsg!!.mediaType
-                                else -> remote.media_type.orEmpty().ifBlank { MessageMediaType.NONE.name }
-                            }
-                            val voiceDurSec = remote.voice_note_duration?.takeIf { it > 0 }
-                                ?: remote.duration?.takeIf { it > 0 }
-                                ?: 0
-                            val resolvedVoiceSubtitle = if (isVideoNoteMsg) {
-                                remote.media_subtitle.orEmpty().ifBlank {
-                                    if (voiceDurSec > 0) formatVideoNoteDuration(voiceDurSec)
-                                    else existingMsg?.mediaSubtitle.orEmpty().ifBlank { "00:05" }
-                                }
-                            } else if (isVoiceNoteMsg) {
-                                remote.media_subtitle.orEmpty().ifBlank {
-                                    if (voiceDurSec > 0) com.example.audio.formatVoiceDuration(voiceDurSec)
-                                    else existingMsg?.mediaSubtitle.orEmpty().ifBlank { "0:05" }
-                                }
-                            } else {
-                                remote.media_subtitle.orEmpty().ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaSubtitle else "" }
-                            }
-                            val resolvedVoiceWaveform = if (isVoiceNoteMsg) {
-                                remote.voice_note_waveform.orEmpty().ifBlank { existingMsg?.voiceWaveform.orEmpty() }
-                            } else {
-                                existingMsg?.voiceWaveform.orEmpty()
-                            }
-                            val hasMediaInMsg = isVideoNoteMsg || isVoiceNoteMsg || remoteMediaItems.isNotEmpty() || hasPreservedLocalMedia
-                            val cleanedText = if (hasMediaInMsg && !(existingMsg?.isEdited == true) &&
-                                (effectiveText.trim().equals("Photo", ignoreCase = true) ||
-                                    effectiveText.trim().equals("Video", ignoreCase = true))
-                            ) {
-                                ""
-                            } else {
-                                effectiveText
-                            }
-                            val isDownloadedFlag = if (isVoiceNoteMsg || isVideoNoteMsg) true else resolveIsDownloaded(existingMsg, isFromMe, remoteMediaItems)
-                            val syncedReactions = _messageReactionsMap.value[remote.id]
-                            val mergedReaction = when {
-                                !syncedReactions.isNullOrEmpty() -> syncedReactions.map { it.emoji }.distinct().joinToString(",")
-                                !remote.reaction_emoji.isNullOrBlank() -> remote.reaction_emoji.orEmpty()
-                                else -> existingMsg?.reactionEmoji.orEmpty()
-                            }
-
-                            val decodedWaveMeta2 = WaveForwardCodec.decode(remote.forwarded_wave_type)
-                                ?: WaveForwardCodec.decode(remote.forwarded_wave_text)
-                            val resolvedForwardedFrom2 = remote.forwarded_from?.takeIf { it.isNotBlank() }
-                                ?: decodedWaveMeta2?.let {
-                                    WaveForwardCodec.encode(it.waveId, it.waveName, it.mediaKind, it.thumbUrl, it.snippet, it.postId, it.waveAvatarUrl)
-                                }
-                                ?: remote.forwarded_wave_name?.takeIf { it.isNotBlank() }
-                                ?: existingMsg?.forwardedFrom.orEmpty()
-                            val resolvedWaveType2 = decodedWaveMeta2?.mediaKind
-                                ?: remote.forwarded_wave_type?.takeIf { it.isNotBlank() }
-                                ?: existingMsg?.forwardedWaveType
-                            val entity = ChatMessageEntity(
-                                id = remote.id,
+                            val entity = mapRemoteChatMessageRowToEntity(
+                                remote = remote,
+                                existingMsg = existingMsg,
                                 chatId = existingMsg?.chatId ?: chatId,
-                                ownerUserId = ownerKey,
-                                senderName = if (isFromMe) _userProfile.value.name else matchedPeep.name,
-                                sender_id = senderId,
-                                isFromMe = isFromMe,
-                                text = cleanedText,
-                                mediaType = effectiveMediaType,
-                                mediaTitle = remote.media_title.orEmpty().ifBlank { remote.cloudinary_id.orEmpty() }.ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaTitle else "" },
-                                mediaSubtitle = resolvedVoiceSubtitle,
-                                mediaDrawableName = effectiveMediaUrl,
-                                replyToId = remote.reply_to_id?.takeIf { it.isNotBlank() } ?: remote.reply_to_message_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToId,
-                                replyToSender = remote.reply_to_sender?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToSender,
-                                replyToPreview = remote.reply_to_preview?.takeIf { it.isNotBlank() } ?: remote.reply_to_content?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToPreview,
-                                replyToType = remote.reply_to_type?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToType,
-                                reactionEmoji = mergedReaction,
-                                timestampText = formattedTime,
-                                createdAt = preservedEpoch,
-                                status = msgStatus,
-                                isEncrypted = remote.is_encrypted == true,
-                                isEdited = remote.is_edited == true || (existingMsg?.isEdited == true),
-                                isDeleted = false,
-                                isReplied = existingMsg?.isReplied == true || !remote.reply_to_id.isNullOrBlank() || !remote.reply_to_message_id.isNullOrBlank(),
-                                isDownloaded = isDownloadedFlag,
-                                isForwarded = remote.is_forwarded == true || !remote.forwarded_wave_id.isNullOrBlank() || (existingMsg?.isForwarded == true),
-                                forwardedFrom = resolvedForwardedFrom2,
-                                forwardedWaveId = remote.forwarded_wave_id?.takeIf { it.isNotBlank() } ?: decodedWaveMeta2?.waveId ?: existingMsg?.forwardedWaveId,
-                                forwardedWaveName = remote.forwarded_wave_name?.takeIf { it.isNotBlank() } ?: decodedWaveMeta2?.waveName?.takeIf { it.isNotBlank() } ?: existingMsg?.forwardedWaveName,
-                                forwardedWaveThumbnail = remote.forwarded_wave_thumbnail?.takeIf { it.isNotBlank() } ?: decodedWaveMeta2?.thumbUrl?.takeIf { it.isNotBlank() } ?: existingMsg?.forwardedWaveThumbnail,
-                                forwardedWaveText = remote.forwarded_wave_text?.takeIf { it.isNotBlank() && !it.startsWith("MEGA_WAVE_V1||") } ?: decodedWaveMeta2?.snippet?.takeIf { it.isNotBlank() } ?: existingMsg?.forwardedWaveText,
-                                forwardedWaveType = resolvedWaveType2,
-                                deliveredAt = remote.delivered_at ?: existingMsg?.deliveredAt,
-                                readAt = remote.read_at ?: existingMsg?.readAt,
-                                voiceWaveform = resolvedVoiceWaveform,
-                                messageType = remote.type?.takeIf { it.isNotBlank() }
-                                    ?: remote.message_type?.takeIf { it.isNotBlank() && it != "user" }
-                                    ?: existingMsg?.messageType
-                                    ?: "user",
-                                replyToStoryId = remote.reply_to_story_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToStoryId,
-                                storyMediaUrl = remote.story_media_url?.takeIf { it.isNotBlank() } ?: existingMsg?.storyMediaUrl,
-                                storyMediaType = remote.story_media_type?.takeIf { it.isNotBlank() } ?: existingMsg?.storyMediaType,
-                                replyText = remote.reply_text?.takeIf { it.isNotBlank() } ?: existingMsg?.replyText,
-                                bubbleStyle = remote.bubble_style?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                                    ?: existingMsg?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                                    ?: ""
+                                ownerKey = ownerKey,
+                                myId = myId,
+                                peerName = matchedPeep.name,
+                                isPeerOnline = isPeerOnline,
+                                myPrivateKey = myPrivateKey,
+                                peerPublicKey = peerPublicKey
                             )
                             if (existingMsg == null || existingMsg != entity) {
                                 messagesToUpsert.add(entity)
@@ -6996,21 +7300,30 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                     // 3. Real-time own is_verified & is_owner status check (periodic)
                     if (myId.isNotBlank() && syncCycle % 5 == 0) {
-                        val myRemote = SupabaseClient.fetchProfileById(myId)
+                        val myRemote = SupabaseClient.fetchProfileById(myId, forceRefresh = true)
                         if (myRemote != null) {
                             val isMyVer = myRemote.is_verified == true
                             val isMyOwner = myRemote.is_owner == true
+                            val remoteVerifiedAt = myRemote.verified_at.orEmpty()
+                            val remoteVerifiedUntil = myRemote.verified_until.orEmpty()
                             com.example.maintenance.MaintenanceManager.saveCachedOwnerSession(
                                 getApplication(),
                                 myId,
                                 isMyOwner
                             )
-                            if (isMyVer != _userProfile.value.isVerified || isMyOwner != _userProfile.value.isOwner) {
+                            val cur = _userProfile.value
+                            if (isMyVer != cur.isVerified ||
+                                isMyOwner != cur.isOwner ||
+                                remoteVerifiedAt != cur.verifiedAt ||
+                                remoteVerifiedUntil != cur.verifiedUntil
+                            ) {
                                 _userProfile.update { current ->
                                     val updated = current.copy(
                                         isVerified = isMyVer,
                                         isOwner = isMyOwner,
-                                        hasPurchasedVerifiedBadge = isMyVer
+                                        hasPurchasedVerifiedBadge = isMyVer,
+                                        verifiedAt = remoteVerifiedAt,
+                                        verifiedUntil = remoteVerifiedUntil
                                     )
                                     persistUserProfile(updated)
                                     updated
@@ -7082,6 +7395,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 startGlobalRealtimeSync()
                 refreshActiveLiveStreams()
                 checkAndEnforceVerificationExpiry()
+                if (_userProfile.value.isOwner) {
+                    refreshUnseenImpersonationReportsCount()
+                }
                 if (_selectedTab.value == MegaBottomTab.UPDATES) {
                     refreshUpdatesFeedPosts()
                 }
@@ -7105,7 +7421,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         ?: profile.handle
                     val ownerKey = activeOwnerKey()
                     if (myId.isNotBlank() && profile.isAuthenticated && ownerKey != "logged_out") {
-                        val myRemote = SupabaseClient.fetchProfileById(myId)
+                        val myRemote = SupabaseClient.fetchProfileById(myId, forceRefresh = true)
                     if (myRemote != null) {
                         val rawIsMyVer = myRemote.is_verified == true
                         val remoteIsOwner = myRemote.is_owner == true
@@ -7116,6 +7432,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         val remoteUntil = myRemote.verified_until.orEmpty()
                         val remoteSince = myRemote.verified_since.orEmpty()
+                        val remoteVerifiedAt = myRemote.verified_at?.trim()
+                            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                            .orEmpty()
                         val remotePendingPhone = myRemote.pending_phone.orEmpty()
                         val isMyVer = remoteIsOwner || (rawIsMyVer && !isVerificationExpired(remoteUntil))
                         if (!remoteIsOwner && rawIsMyVer && isVerificationExpired(remoteUntil)) {
@@ -7150,6 +7469,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 updated = updated.copy(verifiedSince = remoteSince)
                                 changed = true
                             }
+                            if (remoteVerifiedAt != current.verifiedAt) {
+                                updated = updated.copy(verifiedAt = remoteVerifiedAt)
+                                changed = true
+                            }
+                            val pendingThemeMode = prefs.getBoolean(KEY_THEME_MODE_PENDING, false)
+                            val remoteDarkMode = SupabaseClient.parseThemeModeBoolean(myRemote.theme_mode)
+                            if (!pendingThemeMode && remoteDarkMode != null && remoteDarkMode != current.isDarkMode) {
+                                updated = updated.copy(isDarkMode = remoteDarkMode)
+                                changed = true
+                            } else if (pendingThemeMode) {
+                                retryPendingThemeModeSync(myRemote.id)
+                            }
                             val pendingTheme = prefs.getBoolean(KEY_APPEARANCE_PENDING_THEME, false)
                             val pendingChatBubble = prefs.getBoolean(KEY_APPEARANCE_PENDING_CHAT_BUBBLE, false)
                             val pendingCommentBubble = prefs.getBoolean(KEY_APPEARANCE_PENDING_COMMENT_BUBBLE, false)
@@ -7170,6 +7501,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             if (pendingTheme || pendingChatBubble || pendingCommentBubble) {
                                 retryPendingAppearanceSync(myRemote.id)
+                            }
+                            if (remoteIsOwner) {
+                                refreshUnseenImpersonationReportsCount()
                             }
                             if (remotePendingPhone.isNotBlank() && remotePendingPhone != current.pendingPhone) {
                                 updated = updated.copy(pendingPhone = remotePendingPhone)
@@ -7785,13 +8119,21 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val type = record["type"]?.jsonPrimitive?.contentOrNull ?: ""
                 val title = record["title"]?.jsonPrimitive?.contentOrNull ?: ""
                 val body = record["body"]?.jsonPrimitive?.contentOrNull ?: ""
+                val linkUrl = record["link_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val tLow = type.lowercase()
                 val titleLow = title.lowercase()
                 val bodyLow = body.lowercase()
+                val isImpersonationNotif = tLow.contains("impersonat") ||
+                    titleLow.contains("impersonat") ||
+                    bodyLow.contains("impersonat") ||
+                    bodyLow.contains("tried to use your name") ||
+                    bodyLow.contains("protected account report") ||
+                    linkUrl.contains("impersonat", ignoreCase = true)
                 val isVerifiedNotif = tLow.equals("verified", ignoreCase = true) ||
                     tLow.equals("verification", ignoreCase = true) ||
                     tLow.equals("verify_reminder", ignoreCase = true)
-                if (tLow.equals("message", ignoreCase = true) ||
+                if (isImpersonationNotif ||
+                    tLow.equals("message", ignoreCase = true) ||
                     tLow.equals("new_message", ignoreCase = true) ||
                     tLow.equals("message_reaction", ignoreCase = true) ||
                     tLow.equals("call", ignoreCase = true) ||
@@ -7802,7 +8144,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     bodyLow.contains("reacted") ||
                     bodyLow.contains("call")
                 ) {
-                    // Ignore messages, reactions & calls
+                    // Ignore messages, reactions, calls & impersonation reports
                     return@postgresChangeFilter
                 }
 
@@ -7810,7 +8152,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val senderId = record["sender_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (!isVerifiedNotif && senderId == myId) return@postgresChangeFilter
                 val targetId = record["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val linkUrl = record["link_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val senderName = record["sender_name"]?.jsonPrimitive?.contentOrNull
                     ?.takeIf { it.isNotBlank() }
                     ?: if (isVerifiedNotif) title.ifBlank { "MegaChat Go" } else "User"
@@ -8010,13 +8351,21 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val typeRaw = json["type"]?.jsonPrimitive?.contentOrNull ?: "GENERAL_ACTIVITY"
                     val rawTitle = json["title"]?.jsonPrimitive?.contentOrNull ?: ""
                     val body = json["body"]?.jsonPrimitive?.contentOrNull ?: ""
+                    val linkUrl = json["link_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val tLow = typeRaw.lowercase()
                     val titleLow = rawTitle.lowercase()
                     val bodyLow = body.lowercase()
+                    val isImpersonationNotif = tLow.contains("impersonat") ||
+                        titleLow.contains("impersonat") ||
+                        bodyLow.contains("impersonat") ||
+                        bodyLow.contains("tried to use your name") ||
+                        bodyLow.contains("protected account report") ||
+                        linkUrl.contains("impersonat", ignoreCase = true)
                     val isVerifiedNotif = tLow.equals("verified", ignoreCase = true) ||
                         tLow.equals("verification", ignoreCase = true) ||
                         tLow.equals("verify_reminder", ignoreCase = true)
-                    if (tLow.equals("message", ignoreCase = true) ||
+                    if (isImpersonationNotif ||
+                        tLow.equals("message", ignoreCase = true) ||
                         tLow.equals("new_message", ignoreCase = true) ||
                         tLow.equals("message_reaction", ignoreCase = true) ||
                         tLow.equals("call", ignoreCase = true) ||
@@ -8033,7 +8382,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val senderId = json["sender_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (!isVerifiedNotif && senderId == userId) return@mapNotNull null
                     val targetId = json["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val linkUrl = json["link_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val createdAtRaw = json["created_at"]?.jsonPrimitive?.contentOrNull
                     val createdEpoch = parseSupabaseTimestamp(createdAtRaw)
                     val rawIsRead = json["is_read"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -8219,7 +8567,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val t = row.type.lowercase()
                 val title = row.title.lowercase()
                 val body = row.body.lowercase()
+                val link = row.link_url.orEmpty()
+                val isImpersonationRow = t.contains("impersonat") ||
+                    title.contains("impersonat") ||
+                    body.contains("impersonat") ||
+                    body.contains("tried to use your name") ||
+                    body.contains("protected account report") ||
+                    link.contains("impersonat", ignoreCase = true)
                 val isVerifiedRow = t == "verified" || t == "verification" || t == "verify_reminder"
+                !isImpersonationRow &&
                 t != "message" &&
                 t != "new_message" &&
                 t != "message_reaction" &&
@@ -9119,6 +9475,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _userOwnedChannelIds.value = emptySet()
         targetWaveIdToOpen.value = null
         highlightedWavePostId.value = null
+        waveHighlightRequestNonce.value = 0L
+        isLoadingTargetWavePost.value = false
+        waveTargetNotFoundEvent.value = 0L
+        openWaveRoomJob?.cancel()
+        openWaveRoomJob = null
         _hasUnreadWavesDot.value = false
         _waveUnreadCounts.value = emptyMap()
         wavesTabLastClearedAtMs = 0L
@@ -9186,9 +9547,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _uploadPreviewUri.value = null
         _uploadCompletionMessage.value = null
         _pendingCommentFocusPostId.value = null
+        _unseenImpersonationReportsCount.value = 0
+        liveStreamRotationOffset = 0
+        prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
     }
 
     fun unsubscribeAllRealtimeChannels() {
+        runCatching { impersonationReportsChannel?.unsubscribe(); impersonationReportsChannel = null }
         runCatching { messagesRealtimeChannel?.unsubscribe(); messagesRealtimeChannel = null }
         runCatching { profilesRealtimeChannel?.unsubscribe(); profilesRealtimeChannel = null }
         runCatching { typingRealtimeChannel?.unsubscribe(); typingRealtimeChannel = null }
@@ -9661,7 +10026,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 5. Fetch FRESH profile row ONLY for User B from Supabase
                 val remoteProfile = runCatching {
-                    (if (SupabaseClient.isValidUuid(nextOwner)) SupabaseClient.fetchProfileById(nextOwner) else null)
+                    (if (SupabaseClient.isValidUuid(nextOwner)) SupabaseClient.fetchProfileById(nextOwner, forceRefresh = true) else null)
                         ?: if (normalizedAtHandle.isNotBlank()) SupabaseClient.fetchProfileByUsername(normalizedAtHandle) else null
                 }.getOrNull()
 
@@ -9722,9 +10087,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     val remoteUntil = remoteProfile.verified_until.orEmpty()
                     val remoteSince = remoteProfile.verified_since.orEmpty()
+                    val remoteVerifiedAt = remoteProfile.verified_at?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        .orEmpty()
                     val remotePendingPhone = remoteProfile.pending_phone.orEmpty()
                     val remoteIsVerified = remoteIsOwner || (rawRemoteVerified && !isVerificationExpired(remoteUntil))
                     val remoteUntilEffective = if (remoteIsOwner) "Forever" else remoteUntil
+                    val remoteThemeMode = SupabaseClient.parseThemeModeBoolean(remoteProfile.theme_mode)
                     val freshState = _userProfile.value.copy(
                         id = nextOwner,
                         fullName = remoteName,
@@ -9742,7 +10111,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         hasPurchasedVerifiedBadge = remoteIsVerified,
                         verifiedUntil = remoteUntilEffective,
                         verifiedSince = remoteSince,
+                        verifiedAt = remoteVerifiedAt,
                         pendingPhone = remotePendingPhone,
+                        isDarkMode = remoteThemeMode ?: _userProfile.value.isDarkMode,
                         isPrivateAccount = remoteProfile.is_private ?: remoteProfile.is_private_account ?: false,
                         ghostMode = remoteProfile.ghost_mode == true,
                         notifMessages = remoteProfile.notif_messages ?: true,
@@ -9772,6 +10143,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     _userProfile.value = freshState
                     persistUserProfile(freshState)
+                    if (remoteIsOwner) {
+                        refreshUnseenImpersonationReportsCount()
+                    }
                     refreshMegaAiQuota(nextOwner)
                     syncSavedAccountWithProfile(freshState, statusLabel = "${freshState.city} • ${freshState.handle}")
                     if (!remoteProfile.public_key.isNullOrBlank()) {
@@ -10639,6 +11013,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val qrTriple = runCatching {
                     SupabaseClient.ensureAndFetchProfileQrFields(profile.id, resolvedHandle)
                 }.getOrNull()
+                // Apply Supabase profiles.theme_mode BEFORE switching UI so screens do not flash wrong mode
+                SupabaseClient.parseThemeModeBoolean(profile.theme_mode)?.let { remoteDark ->
+                    prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
+                    _userProfile.update { cur ->
+                        val updated = cur.copy(isDarkMode = remoteDark)
+                        persistUserProfile(updated)
+                        updated
+                    }
+                }
                 switchToAccount(account, preserveActiveAuthSession = true)
                 if (qrTriple != null) {
                     _userProfile.update { state ->
@@ -10653,6 +11036,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _showAuthScreen.value = false
                 refreshModerationState()
+                if (isOwnerAccount) {
+                    refreshUnseenImpersonationReportsCount()
+                }
 
                 onSuccess(profile)
 
@@ -11194,18 +11580,42 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleDarkMode() {
-        _userProfile.update {
-            val updated = it.copy(isDarkMode = !it.isDarkMode)
-            persistUserProfile(updated)
-            updated
-        }
+        setDarkMode(!_userProfile.value.isDarkMode)
     }
 
     fun setDarkMode(isDark: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_DARK_MODE, isDark)
+            .putBoolean(KEY_THEME_MODE_PENDING, true)
+            .commit()
         _userProfile.update {
             val updated = it.copy(isDarkMode = isDark)
             persistUserProfile(updated)
             updated
+        }
+        val uidSnapshot = _userProfile.value.id
+        viewModelScope.launch(Dispatchers.IO) {
+            val uid = resolveValidSupabaseUserIdOrNull() ?: uidSnapshot
+            if (uid.isNotBlank() && SupabaseClient.isValidUuid(uid) && hasActiveInternetConnection()) {
+                val ok = SupabaseClient.updateProfileThemeMode(uid, if (isDark) "dark" else "light")
+                if (ok && _userProfile.value.isDarkMode == isDark) {
+                    prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
+                }
+            }
+        }
+    }
+
+    private fun retryPendingThemeModeSync(userId: String) {
+        if (!prefs.getBoolean(KEY_THEME_MODE_PENDING, false)) return
+        val desiredDark = _userProfile.value.isDarkMode
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!hasActiveInternetConnection()) return@launch
+            val uid = userId.ifBlank { resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id }
+            if (uid.isBlank() || !SupabaseClient.isValidUuid(uid)) return@launch
+            val ok = SupabaseClient.updateProfileThemeMode(uid, if (desiredDark) "dark" else "light")
+            if (ok && _userProfile.value.isDarkMode == desiredDark) {
+                prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
+            }
         }
     }
 
@@ -11272,10 +11682,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val chatBubbleSpec = com.example.ui.theme.MegaAppearanceCatalog.findChatBubbleById(chatBubbleId)
         val commentBubbleSpec = com.example.ui.theme.MegaAppearanceCatalog.findCommentBubbleById(commentBubbleId)
 
-        val effectiveTheme = if (themeSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem) {
-            prof.chatTheme
-        } else {
-            themeSpec.id
+        val effectiveTheme = when {
+            themeSpec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn -> prof.chatTheme
+            themeSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem -> prof.chatTheme
+            else -> themeSpec.id
         }
         val effectiveChatBubble = when {
             chatBubbleSpec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn -> prof.chatBubble
@@ -11353,6 +11763,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findThemeById(themeId)
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !prof.isOwner) {
+            return
+        }
         if (spec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem) {
             return
         }
@@ -11488,6 +11901,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findThemeById(themeId)
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !prof.isOwner) {
+            return
+        }
         if (spec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem) {
             return
         }
@@ -21560,8 +21976,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.awaitAll()
             }
-            _activeLiveStreams.value = withCounts
-            maybeConnectFeedLivePreview(withCounts)
+            val dedupedCounts = withCounts
+                .filter { it.status.equals("live", ignoreCase = true) && it.ended_at.isNullOrBlank() }
+                .distinctBy { it.id.ifBlank { it.room_name } }
+            val rotatedCounts = if (dedupedCounts.size > 1) {
+                val offset = liveStreamRotationOffset % dedupedCounts.size
+                liveStreamRotationOffset++
+                dedupedCounts.drop(offset) + dedupedCounts.take(offset)
+            } else {
+                dedupedCounts
+            }
+            _activeLiveStreams.value = rotatedCounts
+            maybeConnectFeedLivePreview(rotatedCounts)
         }
     }
 
@@ -22810,138 +23236,193 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun syncWavePosts(waveId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val service = SupabaseClient.from("waves")
-                val result = service.select("*,profiles:admin_id(full_name,username,avatar_url,is_verified)") {
-                    filter {
-                        eq("wave_id", waveId)
-                        or {
-                            eq("is_deleted", false)
-                            exact("is_deleted", null)
-                        }
+    private fun mapWavePostJsonToEntity(json: JsonObject, fallbackWaveId: String): UpdatePostEntity {
+        val profile = json["profiles"]?.runCatching { jsonObject }?.getOrNull()
+        val isDel = json["is_deleted"]?.jsonPrimitive?.booleanOrNull == true
+        val photoUrl = json["photo_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val videoUrl = json["video_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val voiceNoteUrl = json["voice_note_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val videoNoteUrl = json["video_note_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val audioUrl = json["audio_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val parsedMediaUrls = buildList {
+            json["media_urls"]?.let { el ->
+                when (el) {
+                    is JsonArray -> el.forEach { item ->
+                        (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
                     }
-                    order("created_at", ascending = true)
+                    is JsonPrimitive -> el.contentOrNull.orEmpty()
+                        .removePrefix("[").removeSuffix("]")
+                        .split(",").map { it.trim().trim('"') }
+                        .filter { it.isNotBlank() }.forEach { add(it) }
+                    else -> Unit
                 }
+            }
+            photoUrl?.let { add(it) }
+            videoUrl?.let { add(it) }
+            voiceNoteUrl?.let { add(it) }
+            videoNoteUrl?.let { add(it) }
+            audioUrl?.let { add(it) }
+            json["media_url"]?.jsonPrimitive?.contentOrNull
+                ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { add(it) }
+        }.distinct()
+        val combinedMediaUrlsCsv = parsedMediaUrls.joinToString(",")
+        val primaryMediaUrl = combinedMediaUrlsCsv.ifBlank {
+            json["media_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+        val parsedCloudIds = buildList {
+            json["cloudinary_public_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            json["cloudinary_public_ids"]?.let { el ->
+                when (el) {
+                    is JsonArray -> el.forEach { item ->
+                        (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                    is JsonPrimitive -> el.contentOrNull.orEmpty()
+                        .removePrefix("[").removeSuffix("]")
+                        .split(",").map { it.trim().trim('"') }
+                        .filter { it.isNotBlank() }.forEach { add(it) }
+                    else -> Unit
+                }
+            }
+        }.distinct()
+        val waveformRaw = json["waveform_data"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: json["voice_note_waveform"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: ""
+        val durationSec = json["duration_seconds"]?.jsonPrimitive?.intOrNull ?: 0
+        val thumbUrl = json["thumbnail_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 
-                val remotePosts = result.decodeList<JsonObject>()
-                if (remotePosts.isNotEmpty()) {
-                    val entities = remotePosts.map { json: JsonObject ->
-                        val profile = json["profiles"]?.runCatching { jsonObject }?.getOrNull()
-                        val isDel = json["is_deleted"]?.jsonPrimitive?.booleanOrNull == true
-                        val photoUrl = json["photo_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val videoUrl = json["video_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val voiceNoteUrl = json["voice_note_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val videoNoteUrl = json["video_note_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val audioUrl = json["audio_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        val parsedMediaUrls = buildList {
-                            json["media_urls"]?.let { el ->
-                                when (el) {
-                                    is JsonArray -> el.forEach { item ->
-                                        (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                    }
-                                    is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                        .removePrefix("[").removeSuffix("]")
-                                        .split(",").map { it.trim().trim('"') }
-                                        .filter { it.isNotBlank() }.forEach { add(it) }
-                                    else -> Unit
-                                }
-                            }
-                            photoUrl?.let { add(it) }
-                            videoUrl?.let { add(it) }
-                            voiceNoteUrl?.let { add(it) }
-                            videoNoteUrl?.let { add(it) }
-                            audioUrl?.let { add(it) }
-                            json["media_url"]?.jsonPrimitive?.contentOrNull
-                                ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { add(it) }
-                        }.distinct()
-                        val combinedMediaUrlsCsv = parsedMediaUrls.joinToString(",")
-                        val primaryMediaUrl = combinedMediaUrlsCsv.ifBlank {
-                            json["media_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        }
-                        val parsedCloudIds = buildList {
-                            json["cloudinary_public_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            json["cloudinary_public_ids"]?.let { el ->
-                                when (el) {
-                                    is JsonArray -> el.forEach { item ->
-                                        (item as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                    }
-                                    is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                        .removePrefix("[").removeSuffix("]")
-                                        .split(",").map { it.trim().trim('"') }
-                                        .filter { it.isNotBlank() }.forEach { add(it) }
-                                    else -> Unit
-                                }
-                            }
-                        }.distinct()
-                        val waveformRaw = json["waveform_data"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                            ?: json["voice_note_waveform"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                            ?: ""
-                        val durationSec = json["duration_seconds"]?.jsonPrimitive?.intOrNull ?: 0
-                        val thumbUrl = json["thumbnail_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        return UpdatePostEntity(
+            id = json["id"]?.jsonPrimitive?.contentOrNull ?: "",
+            authorName = profile?.get("full_name")?.jsonPrimitive?.contentOrNull ?: "Admin",
+            authorHandle = profile?.get("username")?.jsonPrimitive?.contentOrNull ?: "@admin",
+            authorAvatarResName = profile?.get("avatar_url")?.jsonPrimitive?.contentOrNull ?: "MC",
+            location = "Wave Room",
+            timeAgo = formatSupabaseTimestamp(json["created_at"]?.jsonPrimitive?.contentOrNull),
+            contentText = json["content"]?.jsonPrimitive?.contentOrNull ?: "",
+            imageResName = primaryMediaUrl,
+            aiSummaryOrTranslation = waveformRaw,
+            channelId = json["wave_id"]?.jsonPrimitive?.contentOrNull ?: fallbackWaveId,
+            isVerified = profile?.get("is_verified")?.jsonPrimitive?.booleanOrNull ?: false,
+            adminId = json["admin_id"]?.jsonPrimitive?.contentOrNull ?: "",
+            createdAt = json["created_at"]?.jsonPrimitive?.contentOrNull ?: "",
+            deliveredAt = json["delivered_at"]?.jsonPrimitive?.contentOrNull,
+            updatedAt = json["updated_at"]?.jsonPrimitive?.contentOrNull,
+            shareLinkId = json["share_link_id"]?.jsonPrimitive?.contentOrNull,
+            mediaUrl = primaryMediaUrl.ifBlank { null },
+            mediaType = json["media_type"]?.jsonPrimitive?.contentOrNull ?: "NONE",
+            mediaTitle = json["media_title"]?.jsonPrimitive?.contentOrNull ?: "",
+            mediaSubtitle = json["media_subtitle"]?.jsonPrimitive?.contentOrNull ?: "",
+            duration = durationSec,
+            isDeleted = isDel,
+            thumbnailUrl = thumbUrl,
+            photoUrl = photoUrl,
+            videoUrl = videoUrl,
+            voiceNoteUrl = voiceNoteUrl,
+            videoNoteUrl = videoNoteUrl,
+            audioUrl = audioUrl,
+            mediaUrlsCsv = combinedMediaUrlsCsv.ifBlank { null },
+            cloudinaryPublicId = parsedCloudIds.firstOrNull(),
+            cloudinaryPublicIdsCsv = parsedCloudIds.joinToString(",").ifBlank { null },
+            waveformData = waveformRaw.ifBlank { null }
+        )
+    }
 
-                        UpdatePostEntity(
-                            id = json["id"]?.jsonPrimitive?.contentOrNull ?: "",
-                            authorName = profile?.get("full_name")?.jsonPrimitive?.contentOrNull ?: "Admin",
-                            authorHandle = profile?.get("username")?.jsonPrimitive?.contentOrNull ?: "@admin",
-                            authorAvatarResName = profile?.get("avatar_url")?.jsonPrimitive?.contentOrNull ?: "MC",
-                            location = "Wave Room",
-                            timeAgo = formatSupabaseTimestamp(json["created_at"]?.jsonPrimitive?.contentOrNull),
-                            contentText = json["content"]?.jsonPrimitive?.contentOrNull ?: "",
-                            imageResName = primaryMediaUrl,
-                            aiSummaryOrTranslation = waveformRaw,
-                            channelId = json["wave_id"]?.jsonPrimitive?.contentOrNull ?: waveId,
-                            isVerified = profile?.get("is_verified")?.jsonPrimitive?.booleanOrNull ?: false,
-                            adminId = json["admin_id"]?.jsonPrimitive?.contentOrNull ?: "",
-                            createdAt = json["created_at"]?.jsonPrimitive?.contentOrNull ?: "",
-                            deliveredAt = json["delivered_at"]?.jsonPrimitive?.contentOrNull,
-                            updatedAt = json["updated_at"]?.jsonPrimitive?.contentOrNull,
-                            shareLinkId = json["share_link_id"]?.jsonPrimitive?.contentOrNull,
-                            mediaUrl = primaryMediaUrl.ifBlank { null },
-                            mediaType = json["media_type"]?.jsonPrimitive?.contentOrNull ?: "NONE",
-                            mediaTitle = json["media_title"]?.jsonPrimitive?.contentOrNull ?: "",
-                            mediaSubtitle = json["media_subtitle"]?.jsonPrimitive?.contentOrNull ?: "",
-                            duration = durationSec,
-                            isDeleted = isDel,
-                            thumbnailUrl = thumbUrl,
-                            photoUrl = photoUrl,
-                            videoUrl = videoUrl,
-                            voiceNoteUrl = voiceNoteUrl,
-                            videoNoteUrl = videoNoteUrl,
-                            audioUrl = audioUrl,
-                            mediaUrlsCsv = combinedMediaUrlsCsv.ifBlank { null },
-                            cloudinaryPublicId = parsedCloudIds.firstOrNull(),
-                            cloudinaryPublicIdsCsv = parsedCloudIds.joinToString(",").ifBlank { null },
-                            waveformData = waveformRaw.ifBlank { null }
-                        )
-                    }
-                    val syncedForwardCounts = buildMap<String, Int> {
-                        remotePosts.forEach { json ->
-                            val pid = json["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                            val fwd = (json["forwarded_count"]?.jsonPrimitive?.intOrNull
-                                ?: json["forward_count"]?.jsonPrimitive?.intOrNull
-                                ?: 0).coerceAtLeast(0)
-                            if (pid.isNotBlank() && fwd > 0) {
-                                put(pid, fwd)
-                            }
+    suspend fun syncWavePosts(waveId: String) {
+        syncWavePostsForTarget(waveId = waveId, targetPostId = null)
+    }
+
+    suspend fun syncWavePostsForTarget(waveId: String, targetPostId: String? = null): Boolean = withContext(Dispatchers.IO) {
+        val cleanTargetId = targetPostId?.trim().orEmpty()
+        val isBuiltInDefaultCard = cleanTargetId in listOf(
+            "wave_card_hero_item",
+            "wave_card_compact_item",
+            "wave_card_poll_item"
+        )
+        val isCustomOrOwnedWave = waveId.startsWith("chan_") || waveId in _userOwnedChannelIds.value
+        if (isBuiltInDefaultCard && !isCustomOrOwnedWave) {
+            return@withContext true
+        }
+
+        val dao = MegaDatabase.getInstance(getApplication()).megaDao()
+        val localSnapshot = runCatching { dao.getUpdatePostById(cleanTargetId) }.getOrNull()
+        var foundTargetRemotely = false
+        var remoteSucceededAny = false
+        val pageSize = 200
+        var offset = 0
+
+        if (SupabaseClient.isConfigured()) {
+            while (offset < 4000) {
+                val pageResult = SupabaseClient.fetchPostsPageForWave(
+                    waveId = waveId,
+                    limit = pageSize,
+                    offset = offset
+                )
+                if (pageResult.isFailure) break
+                remoteSucceededAny = true
+                val remotePosts = pageResult.getOrNull().orEmpty()
+                if (remotePosts.isEmpty()) break
+
+                val entities = remotePosts.mapNotNull { json ->
+                    val entity = mapWavePostJsonToEntity(json, waveId)
+                    if (entity.id.isBlank() || entity.isDeleted) null else entity
+                }
+                val syncedForwardCounts = buildMap<String, Int> {
+                    remotePosts.forEach { json ->
+                        val pid = json["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val fwd = (json["forwarded_count"]?.jsonPrimitive?.intOrNull
+                            ?: json["forward_count"]?.jsonPrimitive?.intOrNull
+                            ?: 0).coerceAtLeast(0)
+                        if (pid.isNotBlank() && fwd > 0) {
+                            put(pid, fwd)
                         }
                     }
-                    if (syncedForwardCounts.isNotEmpty()) {
-                        wavePostForwardCountsMap.update { cur ->
-                            val merged = cur.toMutableMap()
-                            syncedForwardCounts.forEach { (pid, count) ->
-                                merged[pid] = maxOf(merged[pid] ?: 0, count)
-                            }
-                            merged
+                }
+                if (syncedForwardCounts.isNotEmpty()) {
+                    wavePostForwardCountsMap.update { cur ->
+                        val merged = cur.toMutableMap()
+                        syncedForwardCounts.forEach { (pid, count) ->
+                            merged[pid] = maxOf(merged[pid] ?: 0, count)
                         }
+                        merged
                     }
+                }
+                if (entities.isNotEmpty()) {
                     repository.insertUpdatePosts(entities)
                 }
-            }.onFailure { e ->
-                android.util.Log.e("MegaViewModel", "Sync wave posts failed for $waveId", e)
+                if (cleanTargetId.isNotBlank() && entities.any { it.id == cleanTargetId }) {
+                    foundTargetRemotely = true
+                    break
+                }
+                if (remotePosts.size < pageSize) break
+                offset += pageSize
+            }
+
+            if (cleanTargetId.isNotBlank() && !foundTargetRemotely) {
+                val exactResult = SupabaseClient.fetchWavePostByIdRaw(cleanTargetId)
+                if (exactResult.isSuccess) {
+                    val exactJson = exactResult.getOrNull()
+                    if (exactJson == null) {
+                        if (remoteSucceededAny && localSnapshot != null && !localSnapshot.isDeleted) {
+                            repository.softDeleteWavePost(cleanTargetId)
+                        }
+                        return@withContext false
+                    }
+                    val mapped = mapWavePostJsonToEntity(exactJson, waveId)
+                    if (mapped.isDeleted) {
+                        repository.softDeleteWavePost(cleanTargetId)
+                        return@withContext false
+                    }
+                    if (mapped.channelId == waveId || mapped.channelId.isBlank()) {
+                        repository.insertUpdatePosts(listOf(mapped.copy(channelId = waveId)))
+                        return@withContext true
+                    }
+                }
             }
         }
+
+        if (cleanTargetId.isBlank()) return@withContext true
+        if (foundTargetRemotely) return@withContext true
+        if (remoteSucceededAny) return@withContext false
+        return@withContext (localSnapshot != null && !localSnapshot.isDeleted && (localSnapshot.channelId == waveId || localSnapshot.channelId.isBlank()))
     }
 
     suspend fun sendWavePost(waveId: String, content: String): Result<Boolean> {
@@ -23812,6 +24293,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     val targetWaveIdToOpen = MutableStateFlow<String?>(null)
     val highlightedWavePostId = MutableStateFlow<String?>(null)
+    val waveHighlightRequestNonce = MutableStateFlow(0L)
+    val isLoadingTargetWavePost = MutableStateFlow(false)
+    val waveTargetNotFoundEvent = MutableStateFlow(0L)
+    private var openWaveRoomJob: Job? = null
 
     private val _waveMutedStateMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val waveMutedStateMap: StateFlow<Map<String, Boolean>> = _waveMutedStateMap.asStateFlow()
@@ -23862,17 +24347,22 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val parsedHighlight = highlightPostId?.takeIf { it.isNotBlank() }
             ?: waveId.substringAfter("#post=", "").trim().takeIf { it.isNotBlank() }
         if (rawArg.isBlank()) return
+        openWaveRoomJob?.cancel()
         val cachedMappedId = SupabaseClient.getCachedWaveTextIdByUuid(rawArg)
             ?.takeIf { it.isNotBlank() }
             ?: channels.value.find { it.id == rawArg }?.id
             ?: rawArg
         markWaveOpened(cachedMappedId)
         highlightedWavePostId.value = parsedHighlight
+        isLoadingTargetWavePost.value = !parsedHighlight.isNullOrBlank()
+        if (!parsedHighlight.isNullOrBlank()) {
+            waveHighlightRequestNonce.value = waveHighlightRequestNonce.value + 1L
+        }
         targetWaveIdToOpen.value = cachedMappedId
         selectTab(MegaBottomTab.WAVES)
         closeChatRoom()
         loadWaveNotificationSetting(cachedMappedId)
-        viewModelScope.launch(Dispatchers.IO) {
+        openWaveRoomJob = viewModelScope.launch(Dispatchers.IO) {
             val dao = MegaDatabase.getInstance(getApplication()).megaDao()
             var resolvedId = cachedMappedId
             if (channels.value.none { it.id == resolvedId }) {
@@ -23892,18 +24382,30 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             targetWaveIdToOpen.value = null
                             highlightedWavePostId.value = null
                         }
+                        isLoadingTargetWavePost.value = false
                     }
-                    showToast("This Wave is unavailable")
+                    showToast("Wave not available")
                     return@launch
                 }
             }
-            syncWavePosts(resolvedId)
+            val foundTarget = syncWavePostsForTarget(resolvedId, parsedHighlight)
+            withContext(Dispatchers.Main) {
+                isLoadingTargetWavePost.value = false
+                if (!parsedHighlight.isNullOrBlank() && !foundTarget) {
+                    highlightedWavePostId.value = null
+                    waveTargetNotFoundEvent.value = waveTargetNotFoundEvent.value + 1L
+                    showToast("Wave not available")
+                }
+            }
         }
     }
 
     fun clearTargetWave() {
+        openWaveRoomJob?.cancel()
+        openWaveRoomJob = null
         targetWaveIdToOpen.value = null
         highlightedWavePostId.value = null
+        isLoadingTargetWavePost.value = false
     }
 
     private fun parseSupabaseTimestamp(raw: String?): Long =
@@ -24297,12 +24799,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             if (!current.isAuthenticated || activeOwnerKey() == "logged_out") return@launch
             val myId = resolveValidSupabaseUserIdOrNull() ?: current.id.trim()
             val remote = remoteProfile ?: if (myId.isNotBlank() && SupabaseClient.isValidUuid(myId)) {
-                SupabaseClient.fetchProfileById(myId)
+                SupabaseClient.fetchProfileById(myId, forceRefresh = true)
             } else null
 
             val effectiveUntil = remote?.verified_until?.takeIf { it.isNotBlank() } ?: current.verifiedUntil
             val effectiveSince = remote?.verified_since?.takeIf { it.isNotBlank() } ?: current.verifiedSince
-            val effectiveVerifiedAt = remote?.verified_at?.takeIf { it.isNotBlank() } ?: current.verifiedAt
+            val effectiveVerifiedAt = remote?.verified_at?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                ?: if (remote != null) "" else current.verifiedAt
             val remoteFlag = remote?.is_verified ?: current.isVerified
             val isOwner = remote?.is_owner == true || current.isOwner
 
@@ -24407,7 +24911,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             runCatching {
                 val latestPending = SupabaseClient.fetchLatestPendingP39Verification(myId)
-                val remoteProfile = SupabaseClient.fetchProfileById(myId)
+                val remoteProfile = SupabaseClient.fetchProfileById(myId, forceRefresh = true)
+                if (remoteProfile != null) {
+                    p39WasAlreadyVerifiedOnEntry = remoteProfile.is_owner == true ||
+                        (remoteProfile.is_verified == true && !isVerificationExpired(remoteProfile.verified_until))
+                }
                 val candidatePhone = normalizeMyZakaPhone(
                     latestPending?.phone?.takeIf { it.isNotBlank() }
                         ?: remoteProfile?.pending_phone.orEmpty()
@@ -24645,7 +25153,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         wasAlreadyVerifiedOnEntry: Boolean,
         userInitiated: Boolean = false
     ): Boolean {
-        val remoteProfile = SupabaseClient.fetchProfileById(userId) ?: return false
+        val remoteProfile = SupabaseClient.fetchProfileById(userId, forceRefresh = true) ?: return false
         val isOwnerAccount = remoteProfile.is_owner == true
         val rawVerified = remoteProfile.is_verified == true
         val remoteUntil = remoteProfile.verified_until.orEmpty()
@@ -24719,7 +25227,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val current = _userProfile.value
         if (current.id.isNotBlank() && current.id != userId) return
-        val remote = prefetchedProfile ?: SupabaseClient.fetchProfileById(userId)
+        if (_p39VerificationState.value.isVerifiedSuccess && prefetchedProfile == null) return
+        val remote = prefetchedProfile ?: SupabaseClient.fetchProfileById(userId, forceRefresh = true)
         val today = java.time.LocalDate.now()
         val todayStr = today.toString()
         val targetUntil = remote?.verified_until?.takeIf {
@@ -24730,12 +25239,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             ?: current.verifiedSince.takeIf { it.isNotBlank() }
             ?: todayStr
         val remoteVerifiedAt = remote?.verified_at?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val shouldSetNewVerifiedAt = remoteVerifiedAt == null || !p39WasAlreadyVerifiedOnEntry
-        val targetVerifiedAtIso = if (shouldSetNewVerifiedAt) {
-            java.time.Instant.now().toString()
-        } else {
-            remoteVerifiedAt
-        }
+        val (targetVerifiedAtIso, shouldSetNewVerifiedAt) = resolveVerifiedAtOnConfirmation(
+            existingVerifiedAt = remoteVerifiedAt,
+            wasAlreadyActivelyVerified = p39WasAlreadyVerifiedOnEntry,
+            nowIso = java.time.Instant.now().toString()
+        )
 
         runCatching {
             SupabaseClient.activateProfileMonthlyVerification(
@@ -24752,11 +25260,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 hasPurchasedVerifiedBadge = true,
                 verifiedUntil = targetUntil,
                 verifiedSince = targetSince,
-                verifiedAt = targetVerifiedAtIso.orEmpty()
+                verifiedAt = targetVerifiedAtIso
             )
             persistUserProfile(updated)
             updated
         }
+        p39WasAlreadyVerifiedOnEntry = true
 
         p39PollingJob?.cancel()
         p39PollingJob = null

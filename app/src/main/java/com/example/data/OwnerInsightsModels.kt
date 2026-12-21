@@ -285,9 +285,20 @@ object DobAgeHelper {
     fun parseLocalDate(raw: String?): LocalDate? {
         val clean = raw?.trim().orEmpty()
         if (clean.isBlank() || clean.equals("null", ignoreCase = true)) return null
-        runCatching { return LocalDate.parse(clean.take(10)) }
         runCatching { return Instant.parse(clean).atZone(ZoneId.systemDefault()).toLocalDate() }
-        runCatching { return OffsetDateTime.parse(clean).toLocalDate() }
+        runCatching { return OffsetDateTime.parse(clean).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate() }
+        runCatching {
+            val normalized = if (clean.contains(" ") && !clean.contains("T")) clean.replace(" ", "T") else clean
+            val shortOffsetFixed = normalized.replace(Regex("([+-]\\d{2})$"), "$1:00")
+            if (shortOffsetFixed.contains("T")) {
+                return OffsetDateTime.parse(shortOffsetFixed).atZoneSameInstant(ZoneId.systemDefault()).toLocalDate()
+            }
+        }
+        runCatching {
+            if (clean.length >= 10 && clean[4] == '-' && clean[7] == '-') {
+                return LocalDate.parse(clean.substring(0, 10))
+            }
+        }
         return null
     }
 

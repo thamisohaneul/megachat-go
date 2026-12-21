@@ -77,17 +77,190 @@ fun ChatWallpaperBackground(
         com.example.ui.theme.MegaAppearanceCatalog.findThemeById(chatBackgroundId)
     }
 
+    if (resolvedTheme.tier == com.example.ui.theme.AppearanceTier.OWNER) {
+        val isAnimActive = rememberIsAnimationActive()
+        val shift: Float
+        if (isAnimActive) {
+            val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "owner_wp_${resolvedTheme.id}")
+            val animatedShift by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(4800, easing = androidx.compose.animation.core.LinearEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+                ),
+                label = "owner_wp_shift"
+            )
+            shift = animatedShift
+        } else {
+            shift = 0.35f
+        }
+        val topCol = if (isDarkMode) resolvedTheme.darkBgTop else resolvedTheme.bgTop
+        val botCol = if (isDarkMode) resolvedTheme.darkBgBottom else resolvedTheme.bgBottom
+        val wavePhase = shift * 2f * Math.PI.toFloat()
+        Box(
+            modifier = modifier.background(
+                Brush.linearGradient(
+                    colors = listOf(topCol, botCol, resolvedTheme.accentStart.copy(alpha = if (isDarkMode) 0.58f else 0.78f)),
+                    start = Offset(0f, 0f),
+                    end = Offset(480f + 220f * kotlin.math.sin(wavePhase.toDouble()).toFloat(), 1080f)
+                )
+            )
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val pulse = 0.55f + 0.45f * kotlin.math.sin(wavePhase.toDouble()).toFloat()
+                when (resolvedTheme.id) {
+                    "owner_theme_spiderweb" -> {
+                        val origin = Offset(w, 0f)
+                        val maxR = maxOf(w, h) * 0.85f
+                        val spokeCount = 8
+                        for (i in 0 until spokeCount) {
+                            val angle = (Math.PI / 2.0) * (i.toDouble() / (spokeCount - 1)) + 0.08 * kotlin.math.sin(wavePhase.toDouble())
+                            val ex = origin.x - kotlin.math.cos(angle).toFloat() * maxR
+                            val ey = origin.y + kotlin.math.sin(angle).toFloat() * maxR
+                            drawLine(
+                                color = resolvedTheme.accentEnd.copy(alpha = 0.24f + 0.14f * pulse),
+                                start = origin,
+                                end = Offset(ex, ey),
+                                strokeWidth = 1.4.dp.toPx()
+                            )
+                        }
+                        listOf(0.24f, 0.45f, 0.68f, 0.90f).forEach { ring ->
+                            val r = maxR * ring
+                            drawArc(
+                                color = resolvedTheme.accentStart.copy(alpha = 0.22f + 0.14f * pulse),
+                                startAngle = 90f,
+                                sweepAngle = 90f,
+                                useCenter = false,
+                                topLeft = Offset(origin.x - r, origin.y - r),
+                                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
+                                style = Stroke(width = 1.2.dp.toPx())
+                            )
+                        }
+                    }
+                    "owner_theme_phoenix_fire", "owner_theme_crimson_embers" -> {
+                        for (i in 0..14) {
+                            val frac = ((shift + i * 0.07f) % 1f)
+                            val x = w * (((i * 37) % 96) / 100f + 0.02f) + 18f * kotlin.math.sin((wavePhase + i).toDouble()).toFloat()
+                            val y = h * (1f - frac)
+                            drawCircle(
+                                color = (if (i % 2 == 0) resolvedTheme.accentEnd else resolvedTheme.accentStart).copy(alpha = (1f - frac) * 0.7f),
+                                radius = (2.5f + (i % 3) * 1.4f).dp.toPx(),
+                                center = Offset(x, y)
+                            )
+                        }
+                        drawCircle(
+                            color = resolvedTheme.accentStart.copy(alpha = 0.25f * pulse),
+                            radius = w * 0.55f,
+                            center = Offset(w * 0.5f, h * 0.9f)
+                        )
+                    }
+                    "owner_theme_lightning_storm" -> {
+                        val flash = if (((shift * 12f).toInt() % 5) == 0) 0.55f else 0.16f
+                        val bolt = Path().apply {
+                            moveTo(w * 0.62f, 0f)
+                            lineTo(w * 0.48f, h * 0.28f)
+                            lineTo(w * 0.58f, h * 0.31f)
+                            lineTo(w * 0.42f, h * 0.64f)
+                        }
+                        drawPath(bolt, color = resolvedTheme.accentEnd.copy(alpha = flash), style = Stroke(width = 2.6.dp.toPx()))
+                        drawCircle(resolvedTheme.accentStart.copy(alpha = 0.22f * pulse), radius = w * 0.48f, center = Offset(w * 0.3f, h * 0.2f))
+                    }
+                    "owner_theme_aurora_matrix" -> {
+                        for (i in 0..10) {
+                            val cx = w * ((i + 0.5f) / 11f)
+                            val headY = ((shift * h * 1.3f + i * 95f) % (h * 1.15f))
+                            drawLine(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, resolvedTheme.accentStart.copy(alpha = 0.55f)),
+                                    startY = headY - 90.dp.toPx(),
+                                    endY = headY
+                                ),
+                                start = Offset(cx, headY - 90.dp.toPx()),
+                                end = Offset(cx, headY),
+                                strokeWidth = 2.2.dp.toPx()
+                            )
+                        }
+                    }
+                    "owner_theme_neon_waves" -> {
+                        for (layer in 0..3) {
+                            val yBase = h * (0.28f + layer * 0.18f)
+                            val wave = Path().apply {
+                                moveTo(0f, yBase)
+                                var px = 0f
+                                while (px <= w + 24f) {
+                                    val py = yBase + 22.dp.toPx() * kotlin.math.sin((px / w * 4f + wavePhase + layer).toDouble()).toFloat()
+                                    lineTo(px, py)
+                                    px += 24f
+                                }
+                            }
+                            drawPath(
+                                path = wave,
+                                color = (if (layer % 2 == 0) resolvedTheme.accentStart else resolvedTheme.accentEnd).copy(alpha = 0.32f),
+                                style = Stroke(width = 2.4.dp.toPx())
+                            )
+                        }
+                    }
+                    "owner_theme_frost_crystal" -> {
+                        for (i in 0..16) {
+                            val x = w * (((i * 53) % 94) / 100f + 0.03f) + 12f * kotlin.math.sin((wavePhase + i).toDouble()).toFloat()
+                            val y = ((shift * h + i * 70f) % (h + 20f)) - 10f
+                            val r = 4.dp.toPx()
+                            drawLine(resolvedTheme.accentEnd.copy(alpha = 0.55f), Offset(x - r, y), Offset(x + r, y), strokeWidth = 1.2.dp.toPx())
+                            drawLine(resolvedTheme.accentEnd.copy(alpha = 0.55f), Offset(x, y - r), Offset(x, y + r), strokeWidth = 1.2.dp.toPx())
+                        }
+                    }
+                    else -> {
+                        // Deep Galaxy, Royal Gold, Holographic Cosmos
+                        drawCircle(
+                            color = resolvedTheme.accentStart.copy(alpha = 0.28f * pulse),
+                            radius = w * 0.44f,
+                            center = Offset(w * (0.25f + 0.5f * kotlin.math.abs(kotlin.math.sin(wavePhase.toDouble()).toFloat())), h * 0.28f)
+                        )
+                        drawCircle(
+                            color = resolvedTheme.accentEnd.copy(alpha = 0.24f),
+                            radius = w * 0.52f,
+                            center = Offset(w * (0.75f - 0.45f * kotlin.math.abs(kotlin.math.cos(wavePhase.toDouble()).toFloat())), h * 0.72f)
+                        )
+                        for (i in 0..18) {
+                            val sx = w * (((i * 71) % 96) / 100f + 0.02f)
+                            val sy = h * (((i * 43) % 94) / 100f + 0.03f)
+                            val a = 0.35f + 0.55f * kotlin.math.abs(kotlin.math.sin((wavePhase + i * 0.7f).toDouble()).toFloat())
+                            drawCircle(Color.White.copy(alpha = a), radius = if (i % 3 == 0) 2.5.dp.toPx() else 1.5.dp.toPx(), center = Offset(sx, sy))
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (isDarkMode) 0.22f else 0.06f))
+            )
+            content()
+        }
+        return
+    }
+
     if (resolvedTheme.tier == com.example.ui.theme.AppearanceTier.PREMIUM) {
-        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "prem_wp_${resolvedTheme.id}")
-        val shift by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = androidx.compose.animation.core.tween(6200, easing = androidx.compose.animation.core.LinearEasing),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-            ),
-            label = "prem_wp_shift"
-        )
+        val isAnimActive = rememberIsAnimationActive()
+        val shift: Float
+        if (isAnimActive) {
+            val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "prem_wp_${resolvedTheme.id}")
+            val animatedShift by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(6200, easing = androidx.compose.animation.core.LinearEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "prem_wp_shift"
+            )
+            shift = animatedShift
+        } else {
+            shift = 0.4f
+        }
         val topCol = if (isDarkMode) resolvedTheme.darkBgTop else resolvedTheme.bgTop
         val botCol = if (isDarkMode) resolvedTheme.darkBgBottom else resolvedTheme.bgBottom
         Box(

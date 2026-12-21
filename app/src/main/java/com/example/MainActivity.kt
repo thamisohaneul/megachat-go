@@ -988,6 +988,7 @@ fun MegaChatGoApp(
     val activelyBannedUserIds by megaViewModel.activelyBannedUserIds.collectAsStateWithLifecycle()
     val bannedUntilByUserId by megaViewModel.bannedUntilByUserId.collectAsStateWithLifecycle()
     val savedAccountBanStates by megaViewModel.savedAccountBanStates.collectAsStateWithLifecycle()
+    val unseenImpersonationReportsCount by megaViewModel.unseenImpersonationReportsCount.collectAsStateWithLifecycle()
     LaunchedEffect(userProfile.id, userProfile.isAuthenticated) {
         if (userProfile.isAuthenticated) {
             megaViewModel.refreshMyBlockedUsers()
@@ -1131,6 +1132,12 @@ fun MegaChatGoApp(
                 MegaNavRoutes.tabForRoute(currentRoute)?.let { mappedTab ->
                     if (selectedTab != mappedTab) {
                         megaViewModel.selectTab(mappedTab)
+                    } else if (mappedTab == MegaBottomTab.UPDATES) {
+                        val restoringPost = !navBackStackEntry?.savedStateHandle?.get<String>("restore_post_id").isNullOrBlank() ||
+                            !pendingRestorePostId.isNullOrBlank()
+                        if (!restoringPost && !showSplashScreen) {
+                            megaViewModel.refreshUpdatesOnReturn()
+                        }
                     }
                 }
             }
@@ -1689,6 +1696,11 @@ fun MegaChatGoApp(
     }
 
     val maintScope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(showOwnerReportsScreen, userProfile.isOwner) {
+        if (showOwnerReportsScreen && userProfile.isOwner) {
+            megaViewModel.markImpersonationReportsSeen()
+        }
+    }
     if (userProfile.isOwner && showOwnerReportsScreen) {
         MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
             com.example.ui.screens.OwnerImpersonationReportsScreen(
@@ -1705,6 +1717,9 @@ fun MegaChatGoApp(
                     maintScope.launch {
                         megaViewModel.restoreUnbannedUserToPeeps(unbannedUserId)
                     }
+                },
+                onReportsSeen = {
+                    megaViewModel.markImpersonationReportsSeen()
                 }
             )
         }
@@ -2664,6 +2679,9 @@ fun MegaChatGoApp(
                             megaViewModel.evaluateMaintenanceOnEntry(allowBypassForOwnerLogin = false)
                             megaViewModel.fetchNotifications()
                             megaViewModel.subscribeNotifications()
+                            if (pendingRestorePostId.isNullOrBlank()) {
+                                megaViewModel.refreshUpdatesOnReturn()
+                            }
                         }
                         renderUpdatesHome()
                     }
@@ -3287,6 +3305,9 @@ fun MegaChatGoApp(
                                 followersCount = megaViewModel.getFollowersCount(effectiveUserId)
                                 followingCount = megaViewModel.getFollowingCount(effectiveUserId)
                             }
+                            if (userProfile.isOwner) {
+                                megaViewModel.refreshUnseenImpersonationReportsCount()
+                            }
                         }
 
                         ProfileScreen(
@@ -3311,6 +3332,7 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            showSettingsRedDot = userProfile.isOwner && unseenImpersonationReportsCount > 0,
                             onToggleDarkMode = { megaViewModel.toggleDarkMode() },
                             onToggleDataSaver = { megaViewModel.toggleDataSaver() },
                             onOpenAuthScreen = navigateToAuth,
@@ -3439,6 +3461,11 @@ fun MegaChatGoApp(
 
                     // Settings View
                     composable(MegaNavRoutes.ROUTE_SETTINGS) {
+                        LaunchedEffect(userProfile.id, userProfile.isOwner) {
+                            if (userProfile.isOwner) {
+                                megaViewModel.refreshUnseenImpersonationReportsCount()
+                            }
+                        }
                         SettingsScreen(
                             profile = userProfile,
                             savedAccounts = savedAccounts,
@@ -3525,6 +3552,10 @@ fun MegaChatGoApp(
                                 }
                             },
                             isOwnerToolsVisible = isOwnerToolsAllowed,
+                            unseenImpersonationReportsCount = if (userProfile.isOwner) unseenImpersonationReportsCount else 0,
+                            onOwnerReportsOpened = {
+                                megaViewModel.markImpersonationReportsSeen()
+                            },
                             onUserUnbanned = { unbannedUserId ->
                                 maintScope.launch {
                                     megaViewModel.restoreUnbannedUserToPeeps(unbannedUserId)
@@ -3679,6 +3710,9 @@ fun MegaChatGoApp(
                     }
 
                     composable(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.checkAndEnforceVerificationExpiry()
+                        }
                         VerificationInsightScreen(
                             profile = userProfile,
                             onOpenGetVerified = {
@@ -4949,10 +4983,12 @@ fun MegaChatGoApp(
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
+                val isDarkPopup = userProfile.isDarkMode || com.example.ui.theme.LocalIsDarkTheme.current
+                val popupTint = if (isDarkPopup) Color(0xFFD8B4FE) else Color(0xFF4A0E8A)
                 Surface(
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(20.dp),
-                    shadowElevation = 10.dp,
+                    shadowElevation = if (isDarkPopup) 0.dp else 10.dp,
                     border = androidx.compose.foundation.BorderStroke(
                         1.2.dp,
                         androidx.compose.ui.graphics.Brush.linearGradient(
@@ -4972,7 +5008,7 @@ fun MegaChatGoApp(
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Filled.Verified,
                             contentDescription = "Verified",
-                            tint = Color(0xFF4A0E8A),
+                            tint = popupTint,
                             modifier = Modifier.size(26.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -4980,7 +5016,7 @@ fun MegaChatGoApp(
                             text = celebrationMessage.orEmpty(),
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF4A0E8A),
+                            color = popupTint,
                             modifier = Modifier.weight(1f)
                         )
                     }

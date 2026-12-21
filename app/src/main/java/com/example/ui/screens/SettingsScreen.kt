@@ -135,6 +135,8 @@ fun SettingsScreen(
     onOpenProfile: ((String) -> Unit)? = null,
     onOpenOwnerReportsScreen: (() -> Unit)? = null,
     onOpenOwnerInsightsScreen: (() -> Unit)? = null,
+    unseenImpersonationReportsCount: Int = 0,
+    onOwnerReportsOpened: (() -> Unit)? = null,
     isOwnerToolsVisible: Boolean = profile.isOwner,
     onUserUnbanned: ((String) -> Unit)? = null,
     onOpenAuthScreen: () -> Unit,
@@ -186,10 +188,14 @@ fun SettingsScreen(
     }
 
     if (showOwnerAdmin && showInlineImpersonationReports) {
+        LaunchedEffect(Unit) {
+            onOwnerReportsOpened?.invoke()
+        }
         OwnerImpersonationReportsScreen(
             onBack = { showInlineImpersonationReports = false },
             onOpenProfile = onOpenProfile,
-            onUserUnbanned = onUserUnbanned
+            onUserUnbanned = onUserUnbanned,
+            onReportsSeen = onOwnerReportsOpened
         )
         return
     }
@@ -480,6 +486,7 @@ fun SettingsScreen(
                             title = "Impersonation reports",
                             subtitle = "Review flagged accounts & impersonation queue",
                             badgeColor = Color(0xFF4A0E8A),
+                            notificationBadgeCount = if (profile.isOwner) unseenImpersonationReportsCount else 0,
                             iconContent = {
                                 Icon(
                                     imageVector = Icons.Filled.Security,
@@ -489,6 +496,7 @@ fun SettingsScreen(
                                 )
                             },
                             onClick = {
+                                onOwnerReportsOpened?.invoke()
                                 if (onOpenOwnerReportsScreen != null) {
                                     onOpenOwnerReportsScreen()
                                 } else {
@@ -1058,6 +1066,7 @@ private fun WhatsAppStyleSettingsRow(
     subtitle: String?,
     badgeColor: Color,
     titleColor: Color = MaterialTheme.colorScheme.onBackground,
+    notificationBadgeCount: Int = 0,
     iconContent: @Composable () -> Unit,
     onClick: () -> Unit,
     testTag: String
@@ -1103,6 +1112,26 @@ private fun WhatsAppStyleSettingsRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (notificationBadgeCount > 0) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFFDC2626))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                    .testTag("${testTag}_badge")
+            ) {
+                Text(
+                    text = if (notificationBadgeCount > 99) "99+" else notificationBadgeCount.toString(),
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
         }

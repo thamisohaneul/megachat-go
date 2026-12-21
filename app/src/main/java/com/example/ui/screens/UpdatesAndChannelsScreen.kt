@@ -1347,7 +1347,12 @@ fun UpdatesScreen(
             val isReaction = notif.type.name.contains("REACTION", ignoreCase = true) ||
                 notif.titleText.contains("reacted", ignoreCase = true) ||
                 notif.previewText.contains("reacted", ignoreCase = true)
-            !notif.isRead && !isExcludedSender && matchesRecipient && !isMessage && !isReaction
+            val isImpersonationReport = notif.type.name.contains("IMPERSONAT", ignoreCase = true) ||
+                notif.commentId.contains("impersonat", ignoreCase = true) ||
+                notif.titleText.contains("impersonation", ignoreCase = true) ||
+                notif.previewText.contains("tried to use your name", ignoreCase = true) ||
+                notif.previewText.contains("protected account report", ignoreCase = true)
+            !notif.isRead && !isExcludedSender && matchesRecipient && !isMessage && !isReaction && !isImpersonationReport
         }
     }
 
@@ -2355,6 +2360,8 @@ fun WavesScreen(
 
     val targetWaveId by (viewModel?.targetWaveIdToOpen ?: kotlinx.coroutines.flow.flowOf(null)).collectAsStateWithLifecycle(null)
     val highlightedWavePostId by (viewModel?.highlightedWavePostId ?: kotlinx.coroutines.flow.flowOf(null)).collectAsStateWithLifecycle(null)
+    val waveHighlightRequestNonce by (viewModel?.waveHighlightRequestNonce ?: kotlinx.coroutines.flow.flowOf(0L)).collectAsStateWithLifecycle(0L)
+    val isLoadingTargetWavePost by (viewModel?.isLoadingTargetWavePost ?: kotlinx.coroutines.flow.flowOf(false)).collectAsStateWithLifecycle(false)
     LaunchedEffect(targetWaveId, allMergedWaves) {
         if (!targetWaveId.isNullOrBlank()) {
             val found = allMergedWaves.find { it.id == targetWaveId }
@@ -2409,6 +2416,8 @@ fun WavesScreen(
             userProfile = userProfile,
             isDarkMode = isDarkMode,
             highlightedPostId = highlightedWavePostId,
+            highlightRequestNonce = waveHighlightRequestNonce,
+            isLoadingTargetWavePost = isLoadingTargetWavePost,
             onBack = {
                 selectedWaveForRoom = null
                 viewModel?.clearTargetWave()
@@ -3987,7 +3996,9 @@ fun WaveRoomFullScreen(
     onDeleteWave: (ChannelEntity, String) -> Unit = { _, _ -> },
     onOpenChat: ((String) -> Unit)? = null,
     userOwnedChannelIds: Set<String> = emptySet(),
-    highlightedPostId: String? = null
+    highlightedPostId: String? = null,
+    highlightRequestNonce: Long = 0L,
+    isLoadingTargetWavePost: Boolean = false
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -4035,7 +4046,11 @@ fun WaveRoomFullScreen(
     var adminPostText by remember(wave.id) { mutableStateOf("") }
 
     LaunchedEffect(wave.id) {
-        viewModel?.syncWavePosts(wave.id)
+        if (highlightedPostId.isNullOrBlank()) {
+            viewModel?.syncWavePosts(wave.id)
+        } else if (viewModel != null && !viewModel.isLoadingTargetWavePost.value) {
+            viewModel.syncWavePostsForTarget(wave.id, highlightedPostId)
+        }
     }
     
     // States for custom broadcasts including text, media, voice/video notes & polls
@@ -5414,17 +5429,23 @@ fun WaveRoomFullScreen(
 
     var inputAreaHeightPx by remember { mutableIntStateOf(0) }
     val bottomInputBarPadding = with(density) { inputAreaHeightPx.toDp() }
-    var activeHighlightedPostId by remember(wave.id, highlightedPostId) { mutableStateOf(highlightedPostId) }
-    val highlightAlpha = remember(wave.id, highlightedPostId) { Animatable(0f) }
-    LaunchedEffect(wave.id, highlightedPostId) {
-        if (!highlightedPostId.isNullOrBlank()) {
-            activeHighlightedPostId = highlightedPostId
+    var glowTargetPostId by remember(wave.id) { mutableStateOf<String?>(null) }
+    var glowTriggerKey by remember(wave.id) { mutableIntStateOf(0) }
+    var lastHandledTargetKey by remember(wave.id) { mutableStateOf<Pair<String, Long>?>(null) }
+    var notifiedMissingTargetKey by remember(wave.id) { mutableStateOf<Pair<String, Long>?>(null) }
+    var didInitialBottomScroll by remember(wave.id) { mutableStateOf(false) }
+    var suppressBottomAutoScrollForJump by remember(wave.id) { mutableStateOf(!highlightedPostId.isNullOrBlank()) }
+    val highlightAlpha = remember(wave.id) { Animatable(0f) }
+    LaunchedEffect(wave.id, glowTriggerKey) {
+        if (glowTriggerKey > 0 && !glowTargetPostId.isNullOrBlank()) {
             highlightAlpha.snapTo(1f)
-            delay(2000L)
-            highlightAlpha.animateTo(0f, animationSpec = tween(durationMillis = 600))
-            activeHighlightedPostId = null
+            delay(MegaJumpHighlightDefaults.HoldDurationMs)
+            highlightAlpha.animateTo(
+                0f,
+                animationSpec = tween(durationMillis = MegaJumpHighlightDefaults.FadeDurationMs)
+            )
+            glowTargetPostId = null
         } else {
-            activeHighlightedPostId = null
             highlightAlpha.snapTo(0f)
         }
     }
@@ -5731,24 +5752,58 @@ fun WaveRoomFullScreen(
                 ) + allWavePosts.map { it.timestamp.ifBlank { currentDeviceTime } }
             }
 
-            LaunchedEffect(allWavePosts, activeHighlightedPostId) {
-                val targetPostId = activeHighlightedPostId
-                if (!targetPostId.isNullOrBlank()) {
-                    val idxInCustom = allWavePosts.indexOfFirst { it.id == targetPostId }
-                    if (idxInCustom >= 0) {
-                        val headerOffset = (if ("wave_card_hero_item" !in deletedDefaultCardIds) 1 else 0) +
-                            (if ("wave_card_compact_item" !in deletedDefaultCardIds) 1 else 0) +
-                            (if ("wave_card_poll_item" !in deletedDefaultCardIds) 1 else 0)
-                        waveFeedListState.animateScrollToItem((headerOffset + idxInCustom).coerceAtLeast(0))
+            var lastKnownCustomPostsCount by remember(wave.id) { mutableIntStateOf(allWavePosts.size) }
+            LaunchedEffect(wave.id, highlightedPostId, highlightRequestNonce, allWavePosts, deletedDefaultCardIds, isLoadingTargetWavePost) {
+                val hasHero = "wave_card_hero_item" !in deletedDefaultCardIds
+                val hasCompact = "wave_card_compact_item" !in deletedDefaultCardIds
+                val hasPoll = "wave_card_poll_item" !in deletedDefaultCardIds
+                val headerOffset = (if (hasHero) 1 else 0) + (if (hasCompact) 1 else 0) + (if (hasPoll) 1 else 0)
+                val targetPostId = highlightedPostId?.trim()?.takeIf { it.isNotBlank() }
+                val targetKey = targetPostId?.let { it to highlightRequestNonce }
+                val resolvedTargetIndex: Int? = if (targetPostId != null) {
+                    when {
+                        targetPostId == "wave_card_hero_item" && hasHero -> 0
+                        targetPostId == "wave_card_compact_item" && hasCompact -> if (hasHero) 1 else 0
+                        targetPostId == "wave_card_poll_item" && hasPoll -> (if (hasHero) 1 else 0) + (if (hasCompact) 1 else 0)
+                        else -> {
+                            val idxInCustom = allWavePosts.indexOfFirst { it.id == targetPostId }
+                            if (idxInCustom >= 0) headerOffset + idxInCustom else null
+                        }
+                    }
+                } else null
+
+                if (targetPostId != null && targetKey != null && lastHandledTargetKey != targetKey) {
+                    suppressBottomAutoScrollForJump = true
+                    if (resolvedTargetIndex != null) {
+                        lastHandledTargetKey = targetKey
+                        didInitialBottomScroll = true
+                        lastKnownCustomPostsCount = allWavePosts.size
+                        glowTargetPostId = targetPostId
+                        withFrameNanos { }
+                        waveFeedListState.scrollToItemCentered(resolvedTargetIndex, animate = true)
+                        glowTriggerKey += 1
                         return@LaunchedEffect
                     }
+                    if (isLoadingTargetWavePost) {
+                        return@LaunchedEffect
+                    }
+                    if (viewModel == null && notifiedMissingTargetKey != targetKey) {
+                        notifiedMissingTargetKey = targetKey
+                        lastHandledTargetKey = targetKey
+                        Toast.makeText(context, "Wave not available", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                if (allWavePosts.isNotEmpty() && activeHighlightedPostId.isNullOrBlank()) {
-                    val totalCards = (if ("wave_card_hero_item" !in deletedDefaultCardIds) 1 else 0) +
-                        (if ("wave_card_compact_item" !in deletedDefaultCardIds) 1 else 0) +
-                        (if ("wave_card_poll_item" !in deletedDefaultCardIds) 1 else 0) +
-                        allWavePosts.size
-                    waveFeedListState.animateScrollToItem((totalCards - 1).coerceAtLeast(0))
+
+                val totalCards = headerOffset + allWavePosts.size
+                val grewCustomPosts = allWavePosts.size > lastKnownCustomPostsCount
+                lastKnownCustomPostsCount = allWavePosts.size
+                if ((targetPostId == null || (resolvedTargetIndex == null && !isLoadingTargetWavePost)) && totalCards > 0) {
+                    if ((!suppressBottomAutoScrollForJump && (!didInitialBottomScroll || grewCustomPosts)) ||
+                        (suppressBottomAutoScrollForJump && !didInitialBottomScroll)
+                    ) {
+                        didInitialBottomScroll = true
+                        waveFeedListState.animateScrollToItem((totalCards - 1).coerceAtLeast(0))
+                    }
                 }
             }
             val topWaveDateHeader by remember(allWaveBubbleTimestamps) {
@@ -5835,6 +5890,7 @@ fun WaveRoomFullScreen(
                     if ("wave_card_hero_item" !in deletedDefaultCardIds) {
                         item(key = "wave_card_hero_item") {
                             val heroReaction = waveItemReactions["wave_card_hero_item"].orEmpty()
+                            val heroGlow = if (glowTargetPostId == "wave_card_hero_item") highlightAlpha.value else 0f
                             WaveBubbleWithReactionOverlayAndForward(
                                 postId = "wave_card_hero_item",
                                 reactions = wavePostReactionsMap["wave_card_hero_item"].orEmpty(),
@@ -5852,7 +5908,8 @@ fun WaveRoomFullScreen(
                                         mediaTitle = "Wave Photo",
                                         timestamp = "09:41"
                                     )
-                                }
+                                },
+                                modifier = Modifier.megaTargetHighlight(heroGlow)
                             ) {
                                 Surface(
                                     color = if (isDarkMode) Color(0xFF22173B) else Color.White,
@@ -5956,6 +6013,7 @@ fun WaveRoomFullScreen(
                     if ("wave_card_compact_item" !in deletedDefaultCardIds) {
                         item(key = "wave_card_compact_item") {
                             val compactReaction = waveItemReactions["wave_card_compact_item"].orEmpty()
+                            val compactGlow = if (glowTargetPostId == "wave_card_compact_item") highlightAlpha.value else 0f
                             WaveBubbleWithReactionOverlayAndForward(
                                 postId = "wave_card_compact_item",
                                 reactions = wavePostReactionsMap["wave_card_compact_item"].orEmpty(),
@@ -5973,7 +6031,8 @@ fun WaveRoomFullScreen(
                                         mediaTitle = "Wave Photo",
                                         timestamp = "10:15"
                                     )
-                                }
+                                },
+                                modifier = Modifier.megaTargetHighlight(compactGlow)
                             ) {
                                 Surface(
                                     color = if (isDarkMode) Color(0xFF22173B) else Color.White,
@@ -6074,6 +6133,7 @@ fun WaveRoomFullScreen(
                     if ("wave_card_poll_item" !in deletedDefaultCardIds) {
                         item(key = "wave_card_poll_item") {
                             val pollReaction = waveItemReactions["wave_card_poll_item"].orEmpty()
+                            val pollGlow = if (glowTargetPostId == "wave_card_poll_item") highlightAlpha.value else 0f
                             WaveBubbleWithReactionOverlayAndForward(
                                 postId = "wave_card_poll_item",
                                 reactions = wavePostReactionsMap["wave_card_poll_item"].orEmpty(),
@@ -6091,7 +6151,8 @@ fun WaveRoomFullScreen(
                                         mediaTitle = "Wave Poll",
                                         timestamp = "11:00"
                                     )
-                                }
+                                },
+                                modifier = Modifier.megaTargetHighlight(pollGlow)
                             ) {
                                 Surface(
                                     color = if (isDarkMode) Color(0xFF22173B) else Color.White,
@@ -6269,29 +6330,13 @@ fun WaveRoomFullScreen(
                             viewModel?.recordWavePostView(post.id, isWaveAdmin)
                         }
 
-                        val isPostHighlighted = !activeHighlightedPostId.isNullOrBlank() && activeHighlightedPostId == post.id
+                        val isPostHighlighted = !glowTargetPostId.isNullOrBlank() && glowTargetPostId == post.id
                         val glowStrength = if (isPostHighlighted) highlightAlpha.value else 0f
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(
-                                    if (glowStrength > 0.01f) {
-                                        Modifier
-                                            .shadow(
-                                                elevation = (10.dp * glowStrength),
-                                                shape = RoundedCornerShape(20.dp),
-                                                ambientColor = DeepPurplePrimary.copy(alpha = 0.7f * glowStrength),
-                                                spotColor = DeepPurplePrimary.copy(alpha = 0.85f * glowStrength)
-                                            )
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .border(2.dp, DeepPurplePrimary.copy(alpha = glowStrength), RoundedCornerShape(20.dp))
-                                            .background(DeepPurplePrimary.copy(alpha = 0.14f * glowStrength))
-                                            .padding(4.dp)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                                .megaTargetHighlight(glowStrength)
                         ) {
                             if (post.mediaType == MessageMediaType.VOICE_NOTE.name) {
                                 val voiceSource = post.images.firstOrNull().orEmpty()
