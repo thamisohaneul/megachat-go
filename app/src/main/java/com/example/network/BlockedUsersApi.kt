@@ -1,7 +1,7 @@
 package com.example.network
 
 import android.util.Log
-import com.example.BuildConfig
+import com.megachatgo.data.Supabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -35,11 +35,11 @@ object BlockedUsersApi {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private fun baseUrl(): String = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
-    private fun anonKey(): String = BuildConfig.SUPABASE_ANON_KEY.trim()
+    private fun baseUrl(): String = Supabase.supabaseUrl.trim().trimEnd('/')
+    private fun anonKey(): String = Supabase.supabaseKey.trim()
 
-    private suspend fun activeToken(): String {
-        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+    private suspend fun activeToken(forceRefresh: Boolean = false): String {
+        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = forceRefresh) }
         return SupabaseClient.currentAccessToken?.takeIf { it.isNotBlank() } ?: anonKey()
     }
 
@@ -47,7 +47,8 @@ object BlockedUsersApi {
 
     fun isBlockedUserErrorMessage(raw: String?): Boolean {
         if (raw.isNullOrBlank()) return false
-        return raw.contains("BLOCKED_USER", ignoreCase = true)
+        return raw.contains("BLOCKED_USER", ignoreCase = true) ||
+            raw.contains("P0001", ignoreCase = true)
     }
 
     /**

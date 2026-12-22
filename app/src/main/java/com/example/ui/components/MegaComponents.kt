@@ -3152,56 +3152,57 @@ fun Modifier.megaTargetHighlight(
         .padding(MegaJumpHighlightDefaults.InnerPadding)
 }
 
-suspend fun LazyListState.scrollToItemCentered(
+suspend fun LazyListState.scrollToItemSmart(
     targetIndex: Int,
+    edgeMarginPx: Int = 28,
+    comfortableJumpMarginPx: Int = 120,
     animate: Boolean = true
 ) {
     if (targetIndex < 0) return
-    val visibleAlready = layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
-    if (visibleAlready == null) {
-        val distance = kotlin.math.abs(targetIndex - firstVisibleItemIndex)
-        if (animate && distance <= 12) {
-            animateScrollToItem(targetIndex, 0)
-        } else {
-            scrollToItem(targetIndex, 0)
+    val info = layoutInfo
+    val safeTop = info.viewportStartOffset + info.beforeContentPadding + edgeMarginPx
+    val safeBottom = (info.viewportEndOffset - info.afterContentPadding - edgeMarginPx)
+        .coerceAtLeast(safeTop + 1)
+    val safeHeight = (safeBottom - safeTop).coerceAtLeast(1)
+
+    val visibleItem = info.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+    if (visibleItem != null) {
+        val itemTop = visibleItem.offset
+        val itemBottom = itemTop + visibleItem.size
+        // Already fully visible within unoccluded bounds: do not scroll at all.
+        if (itemTop >= safeTop && itemBottom <= safeBottom) {
+            return
         }
-        withFrameNanos { }
-    }
-    val vpStart = layoutInfo.viewportStartOffset
-    val vpEnd = layoutInfo.viewportEndOffset
-    val vpHeight = (vpEnd - vpStart).coerceAtLeast(0)
-    val measuredItem = layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
-    if (measuredItem != null && vpHeight > 0) {
-        val desiredTop = if (measuredItem.size >= vpHeight) {
-            vpStart
-        } else {
-            vpStart + (vpHeight - measuredItem.size) / 2
+        // Partially visible (cut off at top/bottom): scroll only the minimum needed amount.
+        val delta = when {
+            visibleItem.size >= safeHeight -> itemTop - safeTop
+            itemTop < safeTop -> itemTop - safeTop
+            else -> itemBottom - safeBottom
         }
-        val delta = measuredItem.offset - desiredTop
-        if (kotlin.math.abs(delta) > 4) {
+        if (kotlin.math.abs(delta) > 2) {
             if (animate) {
                 animateScrollBy(delta.toFloat())
             } else {
                 scrollBy(delta.toFloat())
             }
         }
-        withFrameNanos { }
-        val settledItem = layoutInfo.visibleItemsInfo.find { it.index == targetIndex }
-        val settledVpStart = layoutInfo.viewportStartOffset
-        val settledVpHeight = (layoutInfo.viewportEndOffset - settledVpStart).coerceAtLeast(0)
-        if (settledItem != null && settledVpHeight > 0) {
-            val settledDesiredTop = if (settledItem.size >= settledVpHeight) {
-                settledVpStart
-            } else {
-                settledVpStart + (settledVpHeight - settledItem.size) / 2
-            }
-            val settleDelta = settledItem.offset - settledDesiredTop
-            if (kotlin.math.abs(settleDelta) > 10 &&
-                ((settleDelta > 0 && canScrollForward) || (settleDelta < 0 && canScrollBackward))
-            ) {
-                scrollBy(settleDelta.toFloat())
-            }
-        }
+        return
     }
+
+    // Off-screen (above or below): single smooth or direct jump with comfortable top margin, no centering or re-scroll.
+    val comfortableOffset = minOf(comfortableJumpMarginPx, safeHeight / 4).coerceAtLeast(edgeMarginPx)
+    val distance = kotlin.math.abs(targetIndex - firstVisibleItemIndex)
+    if (animate && distance <= 20) {
+        animateScrollToItem(targetIndex, -comfortableOffset)
+    } else {
+        scrollToItem(targetIndex, -comfortableOffset)
+    }
+}
+
+suspend fun LazyListState.scrollToItemCentered(
+    targetIndex: Int,
+    animate: Boolean = true
+) {
+    scrollToItemSmart(targetIndex = targetIndex, animate = animate)
 }
 

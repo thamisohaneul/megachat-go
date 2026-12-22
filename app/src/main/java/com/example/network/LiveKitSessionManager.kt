@@ -255,6 +255,9 @@ class LiveKitSessionManager(context: Context) {
             _isMicMuted.value = !publishAudio
             _isCameraEnabled.value = publishVideo
             _isFrontCamera.value = true
+            if (publishAudio) {
+                com.example.audio.CallAudioCleanupHelper.acquireCallAudioFocus(appContext)
+            }
             setSpeakerphone(speakerDefault)
 
             eventJob = scope.launch {
@@ -446,10 +449,7 @@ class LiveKitSessionManager(context: Context) {
     }
 
     fun ensureCallAudioActive() {
-        runCatching {
-            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-        }
+        com.example.audio.CallAudioCleanupHelper.acquireCallAudioFocus(appContext)
         if (!_isMicMuted.value) {
             scope.launch {
                 runCatching { activeRoom?.localParticipant?.setMicrophoneEnabled(true) }
@@ -521,10 +521,7 @@ class LiveKitSessionManager(context: Context) {
             runCatching { room.disconnect() }
             runCatching { room.release() }
         }
-        runCatching {
-            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            am?.mode = AudioManager.MODE_NORMAL
-        }
+        com.example.audio.CallAudioCleanupHelper.resetSystemAudioState(appContext)
     }
 
     private fun refreshTrackSnapshots(room: Room) {

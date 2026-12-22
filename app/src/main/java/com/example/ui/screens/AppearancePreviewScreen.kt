@@ -92,6 +92,8 @@ fun AppearancePreviewScreen(
     initialDarkMode: Boolean,
     isPremium: Boolean,
     isOwner: Boolean,
+    isLaunchGiftClaimed: Boolean = false,
+    onOpenLaunchGift: (() -> Unit)? = null,
     onBack: () -> Unit,
     onApplyTheme: (String) -> Unit,
     onApplyChatBubble: (String) -> Unit,
@@ -127,12 +129,20 @@ fun AppearancePreviewScreen(
         AppearancePreviewKind.COMMENT_BUBBLE -> currentBubbleSpec?.name.orEmpty()
     }
 
+    val isCurrentLaunchGift = when (request.kind) {
+        AppearancePreviewKind.THEME -> currentThemeSpec?.tier == AppearanceTier.LAUNCH_GIFT
+        AppearancePreviewKind.CHAT_BUBBLE,
+        AppearancePreviewKind.COMMENT_BUBBLE -> currentBubbleSpec?.tier == AppearanceTier.LAUNCH_GIFT
+    }
+
     val isCurrentLocked = when (request.kind) {
         AppearancePreviewKind.THEME ->
-            currentThemeSpec?.tier == AppearanceTier.PREMIUM && !isPremium
+            (currentThemeSpec?.tier == AppearanceTier.PREMIUM && !isPremium) ||
+                (currentThemeSpec?.tier == AppearanceTier.LAUNCH_GIFT && !isLaunchGiftClaimed)
         AppearancePreviewKind.CHAT_BUBBLE,
         AppearancePreviewKind.COMMENT_BUBBLE ->
-            currentBubbleSpec?.tier == AppearanceTier.PREMIUM && !isPremium
+            (currentBubbleSpec?.tier == AppearanceTier.PREMIUM && !isPremium) ||
+                (currentBubbleSpec?.tier == AppearanceTier.LAUNCH_GIFT && !isLaunchGiftClaimed)
     }
 
     val applyButtonLabel = when (request.kind) {
@@ -147,7 +157,11 @@ fun AppearancePreviewScreen(
 
     fun handleApplyClick() {
         if (isCurrentLocked) {
-            showUnlockSheet = true
+            if (isCurrentLaunchGift) {
+                onOpenLaunchGift?.invoke()
+            } else {
+                showUnlockSheet = true
+            }
             return
         }
         when (request.kind) {
@@ -241,12 +255,12 @@ fun AppearancePreviewScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Lock,
-                                            contentDescription = "Premium locked",
+                                            contentDescription = if (isCurrentLaunchGift) "Launch Gift locked" else "Premium locked",
                                             tint = if (previewDarkMode) Color(0xFFD8B4FE) else DeepPurplePrimary,
                                             modifier = Modifier.size(11.dp)
                                         )
                                         Text(
-                                            text = "Premium",
+                                            text = if (isCurrentLaunchGift) "Launch Gift" else "Premium",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (previewDarkMode) Color(0xFFD8B4FE) else DeepPurplePrimary
@@ -395,7 +409,7 @@ fun AppearancePreviewScreen(
         }
     }
 
-    if (showUnlockSheet && isCurrentLocked) {
+    if (showUnlockSheet && isCurrentLocked && !isCurrentLaunchGift) {
         val unlockTitle = when (request.kind) {
             AppearancePreviewKind.THEME -> "Unlock custom chat themes"
             AppearancePreviewKind.CHAT_BUBBLE -> "Unlock custom chat bubbles"

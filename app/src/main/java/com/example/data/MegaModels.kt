@@ -377,8 +377,39 @@ data class ChannelEntity(
     val postsCount: Int = 0,
     val createdAt: String = "",
     val updatedAt: String = "",
-    val isDeleted: Boolean = false
-)
+    val isDeleted: Boolean = false,
+    val suspendedUntil: String? = null,
+    val suspensionMessage: String? = null,
+    val suspendedAt: String? = null,
+    val suspendedBy: String? = null,
+    val appealMessage: String? = null,
+    val appealAt: String? = null,
+    val appealStatus: String? = null,
+    val appealReply: String? = null
+) {
+    fun isPermanentlySuspended(): Boolean {
+        val raw = suspendedUntil?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", true)) return false
+        if (raw.equals("forever", true) || raw.equals("permanent", true)) return true
+        val ms = com.example.security.ModerationConstants.parseIsoEpochMs(raw) ?: return false
+        return ms >= 4_000_000_000_000L
+    }
+
+    fun isEffectivelySuspended(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val raw = suspendedUntil?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", true)) return false
+        if (raw.equals("forever", true) || raw.equals("permanent", true)) return true
+        val untilMs = com.example.security.ModerationConstants.parseIsoEpochMs(raw) ?: return false
+        return untilMs > nowMs
+    }
+
+    fun formatSuspendedUntil(): String {
+        val raw = suspendedUntil?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", true)) return ""
+        if (isPermanentlySuspended()) return "Forever (Permanent)"
+        return DobAgeHelper.formatTimestamp(raw)
+    }
+}
 
 @Serializable
 @Entity(tableName = "peeps")
@@ -1124,6 +1155,8 @@ data class UserProfileState(
     val chatTheme: String = "classic_clean",
     val chatBubble: String = "default",
     val commentBubble: String = "default",
+    val launchGiftClaimedAt: String = "",
+    val launchGiftLastShownOn: String = "",
     val pendingPhone: String = "",
     val pendingPhoneAt: String = "",
     val notifMessages: Boolean = true,
@@ -1169,6 +1202,7 @@ data class Profile(
     val last_seen: String? = null,
     val last_seen_text: String? = null,
     val is_verified: Boolean? = false,
+    val is_official: Boolean? = false,
     val is_owner: Boolean? = false,
     val is_banned: Boolean? = false,
     val banned_until: String? = null,

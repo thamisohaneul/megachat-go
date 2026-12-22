@@ -136,8 +136,42 @@ data class OwnerWaveRow(
     val admin_username: String? = null,
     val posts_count: Int? = 0,
     val is_deleted: Boolean? = false,
-    val created_at: String? = null
-)
+    val created_at: String? = null,
+    val suspended_until: String? = null,
+    val suspension_message: String? = null,
+    val suspended_at: String? = null,
+    val suspended_by: String? = null,
+    val appeal_message: String? = null,
+    val appeal_at: String? = null,
+    val appeal_status: String? = null,
+    val appeal_reply: String? = null
+) {
+    fun isPermanentlySuspended(): Boolean {
+        val raw = suspended_until?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", true)) return false
+        if (raw.equals("forever", true) || raw.equals("permanent", true)) return true
+        val ms = com.example.security.ModerationConstants.parseIsoEpochMs(raw) ?: return false
+        return ms >= 4_000_000_000_000L // Year 2096+
+    }
+
+    fun isEffectivelySuspended(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val raw = suspended_until?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", true)) return false
+        if (raw.equals("forever", true) || raw.equals("permanent", true)) return true
+        val untilMs = com.example.security.ModerationConstants.parseIsoEpochMs(raw) ?: return false
+        return untilMs > nowMs
+    }
+
+    fun hasPendingAppeal(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isEffectivelySuspended(nowMs) && appeal_status.equals("pending", ignoreCase = true)
+
+    fun formatSuspendedUntil(): String {
+        val raw = suspended_until?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("null", true)) return ""
+        if (isPermanentlySuspended()) return "Forever (Permanent)"
+        return DobAgeHelper.formatTimestamp(raw)
+    }
+}
 
 @Serializable
 data class OwnerCommentRow(
@@ -258,8 +292,8 @@ object WarningConstants {
         return if (contextType.equals("wave_admin", ignoreCase = true) ||
             (contextType.equals("wave", ignoreCase = true) && !waveName.isNullOrBlank())
         ) {
-            val wn = waveName?.ifBlank { "your wave" } ?: "your wave"
-            "Your wave $wn has reported content. Please moderate your wave. Repeated reports may lead to wave removal."
+            val wn = waveName?.trim().takeIf { !it.isNullOrBlank() } ?: "your wave"
+            "Your wave $wn has reported content ($cleanReason). Please moderate your wave. Repeated reports may lead to suspension."
         } else {
             val label = when (contextType.lowercase(Locale.US)) {
                 "post" -> "post"
@@ -273,6 +307,97 @@ object WarningConstants {
                 else -> "content"
             }
             "Your $label was reported for $cleanReason. Please follow MegaChat Go rules. Repeated violations may lead to suspension."
+        }
+    }
+
+    fun buildWaveWarnMessage(waveName: String, message: String): String {
+        val wn = waveName.trim().ifBlank { "Your wave" }
+        val cleanMsg = message.trim()
+        val prefix = "Warning for $wn:"
+        return if (cleanMsg.startsWith(prefix, ignoreCase = true)) {
+            cleanMsg
+        } else {
+            "$prefix $cleanMsg".trim()
+        }
+    }
+
+    fun buildWaveSuspendMessage(waveName: String, durationLabel: String): String {
+        val wn = waveName.trim().ifBlank { "This wave" }
+        val dur = durationLabel.trim().ifBlank { "a temporary period" }
+        return "$wn has been suspended for $dur as it violated our community standards."
+    }
+
+    fun buildWaveUnsuspendMessage(waveName: String, message: String = ""): String {
+        val wn = waveName.trim().ifBlank { "Your wave" }
+        val cleanMsg = message.trim()
+        val prefix = "$wn has been unsuspended."
+        return when {
+            cleanMsg.isBlank() -> prefix
+            cleanMsg.startsWith(prefix, ignoreCase = true) -> cleanMsg
+            else -> "$prefix $cleanMsg"
+        }
+    }
+
+    fun buildWaveAppealRejectedMessage(waveName: String, reply: String): String {
+        val wn = waveName.trim().ifBlank { "your wave" }
+        val cleanReply = reply.trim()
+        val prefix = "Appeal for $wn was rejected."
+        return when {
+            cleanReply.isBlank() -> prefix
+            cleanReply.startsWith(prefix, ignoreCase = true) -> cleanReply
+            else -> "$prefix $cleanReply"
+        }
+    }
+
+    fun buildWaveAppealApprovedMessage(waveName: String, extraReply: String = ""): String {
+        val wn = waveName.trim().ifBlank { "your wave" }
+        val base = "Appeal for $wn was approved. $wn has been unsuspended."
+        val cleanExtra = extraReply.trim()
+        return if (cleanExtra.isBlank() ||
+            cleanExtra.equals("Your wave has been unsuspended", ignoreCase = true) ||
+            cleanExtra.equals(base, ignoreCase = true) ||
+            cleanExtra.equals("$wn has been unsuspended.", ignoreCase = true)
+        ) {
+            base
+        } else {
+            "$base $cleanExtra"
+        }
+    }
+
+    private val WAVE_NAME_PATTERNS = listOf(
+        Regex("""^Warning for (.+?):""", RegexOption.IGNORE_CASE),
+        Regex("""^Appeal for (.+?) was (?:rejected|approved)\.""", RegexOption.IGNORE_CASE),
+        Regex("""^Appeal rejected for (.+?):""", RegexOption.IGNORE_CASE),
+        Regex("""^(.+?) has been suspended(?:\s+for\b|\.)""", RegexOption.IGNORE_CASE),
+        Regex("""^(.+?) has been unsuspended\.""", RegexOption.IGNORE_CASE)
+    )
+
+    fun extractWaveNameFromWarningText(warningText: String?): String? {
+        val clean = warningText?.trim().orEmpty()
+        if (clean.isBlank()) return null
+        for (regex in WAVE_NAME_PATTERNS) {
+            val match = regex.find(clean)?.groupValues?.getOrNull(1)?.trim()
+            if (!match.isNullOrBlank() &&
+                !match.equals("This wave", ignoreCase = true) &&
+                !match.equals("Your wave", ignoreCase = true)
+            ) {
+                return match
+            }
+        }
+        return null
+    }
+
+    fun formatWarningContextChip(contextType: String?, waveName: String?): String {
+        val base = contextType?.trim().orEmpty()
+            .replace("_", " ")
+            .replaceFirstChar { it.uppercase() }
+        val wn = waveName?.trim().orEmpty()
+        return when {
+            base.isBlank() && wn.isNotBlank() -> "Wave admin • $wn"
+            base.equals("Wave admin", ignoreCase = true) && wn.isNotBlank() -> "Wave admin • $wn"
+            base.equals("Wave", ignoreCase = true) && wn.isNotBlank() -> "Wave • $wn"
+            base.equals("Wave post", ignoreCase = true) && wn.isNotBlank() -> "Wave post • $wn"
+            else -> base
         }
     }
 }

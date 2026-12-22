@@ -58,13 +58,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DobAgeHelper
+import com.example.data.OwnerWaveRow
 import com.example.data.WarningAppealRow
+import com.example.data.WarningConstants
+import com.example.network.OFFICIAL_SUBTITLE
+import com.example.network.OfficialAnnouncement
+import com.example.network.OfficialChannelApi
+import com.example.network.OfficialProfile
 import com.example.network.OwnerInsightsApi
 import com.example.network.SupabaseClient
-import com.example.network.SupabaseProfileRow
 import com.example.security.UserWarningRow
-import com.example.ui.components.MegaAvatar
-import com.example.ui.components.OwnerNameBadge
+import com.example.ui.components.OfficialAvatar
+import com.example.ui.components.OfficialDeepPurpleBadge
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.launch
@@ -86,7 +91,20 @@ fun UserWarningsScreen(
     var isLoading by remember { mutableStateOf(true) }
     var warnings by remember { mutableStateOf<List<UserWarningRow>>(emptyList()) }
     var appeals by remember { mutableStateOf<List<WarningAppealRow>>(emptyList()) }
-    var ownerProfile by remember { mutableStateOf<SupabaseProfileRow?>(null) }
+    var wavesById by remember { mutableStateOf<Map<String, OwnerWaveRow>>(emptyMap()) }
+    var officialProfile by remember {
+        mutableStateOf(
+            OfficialProfile(
+                username = "megachat-go",
+                fullName = "MegaChat Go",
+                displayName = "MegaChat Go",
+                isOfficial = true,
+                isVerified = true
+            )
+        )
+    }
+    var officialAnnouncements by remember { mutableStateOf<List<OfficialAnnouncement>>(emptyList()) }
+    var showOfficialProfile by remember { mutableStateOf(false) }
     var selectedWarning by remember { mutableStateOf<UserWarningRow?>(null) }
 
     fun loadAll() {
@@ -94,22 +112,25 @@ fun UserWarningsScreen(
             isLoading = true
             val w = OwnerInsightsApi.fetchUserWarningsForUser(currentUserId, limit = 100)
             val a = OwnerInsightsApi.fetchMyWarningAppeals(currentUserId)
-            val owner = runCatching {
-                SupabaseClient.fetchOwnerProfile()
-            }.getOrNull()
+            val official = OfficialChannelApi.fetchOfficialProfile().getOrNull()
+            val waveIds = w.mapNotNull { it.wave_id?.takeIf { id -> id.isNotBlank() } }.distinct()
+            val waveMap = if (waveIds.isNotEmpty()) OwnerInsightsApi.fetchWavesByIds(waveIds) else emptyMap()
             warnings = w
             appeals = a
-            if (owner != null) {
-                ownerProfile = SupabaseProfileRow(
-                    id = owner.id,
-                    full_name = owner.full_name,
-                    username = owner.username,
-                    avatar_url = owner.avatar_url,
-                    is_verified = owner.is_verified,
-                    is_owner = owner.is_owner
-                )
+            wavesById = waveMap
+            if (official != null) {
+                officialProfile = official
             }
             isLoading = false
+        }
+    }
+
+    fun openOfficialProfile() {
+        showOfficialProfile = true
+        if (officialAnnouncements.isEmpty()) {
+            scope.launch {
+                officialAnnouncements = OfficialChannelApi.fetchAnnouncements().getOrDefault(emptyList())
+            }
         }
     }
 
@@ -118,20 +139,37 @@ fun UserWarningsScreen(
     }
 
     BackHandler {
-        if (selectedWarning != null) {
-            selectedWarning = null
-        } else {
-            onBack()
+        when {
+            showOfficialProfile -> showOfficialProfile = false
+            selectedWarning != null -> selectedWarning = null
+            else -> onBack()
         }
+    }
+
+    if (showOfficialProfile) {
+        OfficialPublicProfileScreen(
+            officialProfile = officialProfile,
+            announcements = officialAnnouncements,
+            isMuted = false,
+            isDarkMode = isDark,
+            onToggleMute = {},
+            onOpenAllMedia = {},
+            onBack = { showOfficialProfile = false }
+        )
+        return
     }
 
     val active = selectedWarning
     if (active != null) {
+        val activeWaveName = active.wave_id?.let { wavesById[it]?.wave_name }
+            ?: WarningConstants.extractWaveNameFromWarningText(active.warning_text)
         WarningDetailView(
             warning = active,
-            ownerProfile = ownerProfile,
+            officialProfile = officialProfile,
+            resolvedWaveName = activeWaveName,
             appealsForWarning = appeals.filter { it.warning_id == active.id },
             currentUserId = currentUserId,
+            onOpenOfficialProfile = { openOfficialProfile() },
             onBack = { selectedWarning = null },
             onMarkedRead = {
                 warnings = warnings.map { if (it.id == active.id) it.copy(is_read = true) else it }
@@ -140,7 +178,7 @@ fun UserWarningsScreen(
             },
             onAppealSent = { newAppeal ->
                 appeals = listOf(newAppeal) + appeals
-                Toast.makeText(context, "Appeal sent to owner", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Appeal sent to MegaChat Go", Toast.LENGTH_SHORT).show()
             }
         )
         return
@@ -188,7 +226,7 @@ fun UserWarningsScreen(
             }
         }
 
-        // Owner Header Card
+        // Official MegaChat Go Header Card (NEVER owner personal profile)
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(16.dp),
@@ -196,34 +234,47 @@ fun UserWarningsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clickable { openOfficialProfile() }
+                .testTag("warnings_official_header_card")
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(12.dp)
             ) {
-                MegaAvatar(
-                    avatarResName = ownerProfile?.avatar_url.orEmpty(),
-                    name = ownerProfile?.full_name.orEmpty().ifBlank { "MegaChat Go Owner" },
+                OfficialAvatar(
+                    avatarUrl = officialProfile.avatarUrl,
                     size = 44.dp
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    OwnerNameBadge(
-                        name = ownerProfile?.full_name.orEmpty().ifBlank { "MegaChat Go" },
-                        isVerified = true,
-                        isOwner = true,
-                        handle = ownerProfile?.username,
-                        userId = ownerProfile?.id,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        badgeSize = 15.dp
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = officialProfile.effectiveName,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        OfficialDeepPurpleBadge(size = 15.dp)
+                    }
+                    Text(
+                        text = officialProfile.handleWithAt,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = ownerProfile?.username?.let { if (it.startsWith("@")) it else "@$it" }
-                            ?: "Official Moderation",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = OFFICIAL_SUBTITLE,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = DeepPurplePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -324,16 +375,21 @@ fun UserWarningsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
+                                val resolvedWaveName = w.wave_id?.let { wavesById[it]?.wave_name }
+                                    ?: WarningConstants.extractWaveNameFromWarningText(w.warning_text)
+                                val contextChipLabel = WarningConstants.formatWarningContextChip(w.context_type, resolvedWaveName)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (!w.context_type.isNullOrBlank()) {
+                                    if (contextChipLabel.isNotBlank()) {
                                         Surface(
                                             color = MaterialTheme.colorScheme.surfaceVariant,
                                             shape = RoundedCornerShape(999.dp)
                                         ) {
                                             Text(
-                                                text = w.context_type.replace("_", " ").replaceFirstChar { it.uppercase() },
+                                                text = contextChipLabel,
                                                 fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }
@@ -342,7 +398,7 @@ fun UserWarningsScreen(
                                         val (chipLabel, chipColor) = when {
                                             latestAppeal.status.equals("accepted", true) -> "Accepted" to AcceptedGreen
                                             latestAppeal.status.equals("rejected", true) -> "Rejected" to WarningRed
-                                            !latestAppeal.owner_reply.isNullOrBlank() -> "Owner replied" to accent
+                                            !latestAppeal.owner_reply.isNullOrBlank() -> "MegaChat Go replied" to accent
                                             latestAppeal.status.equals("pending", true) -> "Pending" to Color(0xFFD97706)
                                             else -> "Reviewed" to accent
                                         }
@@ -372,9 +428,11 @@ fun UserWarningsScreen(
 @Composable
 private fun WarningDetailView(
     warning: UserWarningRow,
-    ownerProfile: SupabaseProfileRow?,
+    officialProfile: OfficialProfile,
+    resolvedWaveName: String?,
     appealsForWarning: List<WarningAppealRow>,
     currentUserId: String,
+    onOpenOfficialProfile: () -> Unit,
     onBack: () -> Unit,
     onMarkedRead: () -> Unit,
     onAppealSent: (WarningAppealRow) -> Unit
@@ -429,28 +487,44 @@ private fun WarningDetailView(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        MegaAvatar(
-                            avatarResName = ownerProfile?.avatar_url.orEmpty(),
-                            name = ownerProfile?.full_name.orEmpty().ifBlank { "MegaChat Go Owner" },
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onOpenOfficialProfile() }
+                            .testTag("warning_detail_official_header")
+                    ) {
+                        OfficialAvatar(
+                            avatarUrl = officialProfile.avatarUrl,
                             size = 42.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            OwnerNameBadge(
-                                name = ownerProfile?.full_name.orEmpty().ifBlank { "MegaChat Go" },
-                                isVerified = true,
-                                isOwner = true,
-                                handle = ownerProfile?.username,
-                                userId = ownerProfile?.id,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                badgeSize = 14.dp
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = officialProfile.effectiveName,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                OfficialDeepPurpleBadge(size = 14.dp)
+                            }
+                            Text(
+                                text = "${officialProfile.handleWithAt} • $OFFICIAL_SUBTITLE",
+                                fontSize = 11.5.sp,
+                                color = DeepPurplePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = DobAgeHelper.formatTimestamp(warning.created_at),
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -469,15 +543,18 @@ private fun WarningDetailView(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
-                        if (!warning.context_type.isNullOrBlank()) {
+                        val detailContextChip = WarningConstants.formatWarningContextChip(warning.context_type, resolvedWaveName)
+                        if (detailContextChip.isNotBlank()) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(999.dp)
                             ) {
                                 Text(
-                                    text = warning.context_type.replace("_", " ").replaceFirstChar { it.uppercase() },
+                                    text = detailContextChip,
                                     fontSize = 11.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -555,7 +632,7 @@ private fun WarningDetailView(
                             appealError = null
                         },
                         enabled = !hasPendingAppeal && !isSendingAppeal,
-                        placeholder = { Text("Write your apology or appeal to the owner...") },
+                        placeholder = { Text("Write your apology or appeal to MegaChat Go...") },
                         minLines = 3,
                         maxLines = 5,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -608,7 +685,7 @@ private fun WarningDetailView(
                             CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         } else {
                             Text(
-                                text = if (hasPendingAppeal) "Appeal pending owner review" else "Send apology / appeal",
+                                text = if (hasPendingAppeal) "Appeal pending review" else "Send apology / appeal",
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -625,7 +702,7 @@ private fun WarningDetailView(
                             "accepted" -> "Accepted"
                             "rejected" -> "Rejected"
                             "reviewed" -> "Reviewed"
-                            else -> "Pending owner review"
+                            else -> "Pending review"
                         }
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -664,7 +741,7 @@ private fun WarningDetailView(
                                     ) {
                                         Column(modifier = Modifier.padding(10.dp)) {
                                             Text(
-                                                text = "Owner reply: ${appeal.owner_reply}",
+                                                text = "MegaChat Go reply: ${appeal.owner_reply}",
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.onSurface

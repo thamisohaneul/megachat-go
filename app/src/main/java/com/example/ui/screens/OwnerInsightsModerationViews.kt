@@ -26,11 +26,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,11 +61,14 @@ import com.example.data.OwnerCommentRow
 import com.example.data.OwnerWaveRow
 import com.example.data.UniversalReportRow
 import com.example.data.WarningAppealRow
+import com.example.data.WarningConstants
 import com.example.data.str
 import com.example.network.OwnerInsightsApi
 import com.example.network.SupabaseClient
 import com.example.network.SupabaseProfileRow
+import androidx.compose.ui.platform.testTag
 import com.example.security.ImpersonationReportRow
+import com.example.security.ModerationConstants
 import com.example.security.UserWarningRow
 import com.example.ui.components.MegaAvatar
 import com.example.ui.components.OwnerNameBadge
@@ -165,6 +170,19 @@ internal fun OwnerWavesListView(
                                     fontSize = 11.5.sp,
                                     color = DeepPurplePrimary
                                 )
+                                val isSuspended = wave.isEffectivelySuspended()
+                                val hasPendingAppeal = wave.hasPendingAppeal()
+                                if (isSuspended || hasPendingAppeal) {
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (isSuspended) {
+                                            StatusPill("Suspended", InsightsRed)
+                                        }
+                                        if (hasPendingAppeal) {
+                                            StatusPill("Appeal pending", InsightsAmber)
+                                        }
+                                    }
+                                }
                             }
                             Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
@@ -186,31 +204,318 @@ internal fun OwnerWavesListView(
 internal fun OwnerWaveMonitorView(
     wave: OwnerWaveRow,
     ownerUserId: String,
+    ownerIsVerified: Boolean = false,
     profileCache: Map<String, SupabaseProfileRow>,
     onLoadProfiles: suspend (List<String>) -> Unit,
     onOpenProfile: (String) -> Unit,
     onWarnUser: (WarningTargetInfo) -> Unit,
+    onWaveUpdated: (OwnerWaveRow) -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var currentWave by remember(wave.wave_id) { mutableStateOf(wave) }
     var followerIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var waveReports by remember { mutableStateOf<List<UniversalReportRow>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var actionBusy by remember { mutableStateOf(false) }
+
+    // Suspend dialog state
+    var showSuspendDialog by remember { mutableStateOf(false) }
+    var selectedDuration by remember { mutableStateOf(ModerationConstants.BAN_DURATION_OPTIONS[1]) } // 24 Hours default
+    var suspendMessage by remember {
+        mutableStateOf(
+            WarningConstants.buildWaveSuspendMessage(
+                waveName = wave.wave_name,
+                durationLabel = ModerationConstants.BAN_DURATION_OPTIONS[1].first
+            )
+        )
+    }
+    var suspendMessageEdited by remember { mutableStateOf(false) }
+
+    // Appeal reply dialog state
+    var showRejectAppealDialog by remember { mutableStateOf(false) }
+    var rejectReplyText by remember { mutableStateOf("Your appeal was reviewed, and the wave remains suspended as it violated our community standards.") }
+    var approveReplyText by remember {
+        mutableStateOf(WarningConstants.buildWaveAppealApprovedMessage(wave.wave_name))
+    }
+    var showApproveAppealDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(wave.wave_id) {
         scope.launch {
             loading = true
-            wave.admin_id?.let { onLoadProfiles(listOf(it)) }
-            followerIds = OwnerInsightsApi.fetchWaveFollowerIds(wave.wave_id, 100)
+            OwnerInsightsApi.fetchSingleOwnerWave(wave.wave_id)?.let { fresh ->
+                currentWave = fresh
+                onWaveUpdated(fresh)
+            }
+            currentWave.admin_id?.let { onLoadProfiles(listOf(it)) }
+            followerIds = OwnerInsightsApi.fetchWaveFollowerIds(currentWave.wave_id, 100)
             onLoadProfiles(followerIds)
             waveReports = OwnerInsightsApi.fetchAllUniversalReports(100, 0)
-                .filter { it.wave_id == wave.wave_id }
+                .filter { it.wave_id == currentWave.wave_id }
             loading = false
         }
     }
 
-    val admin = wave.admin_id?.let { profileCache[it] }
+    val admin = currentWave.admin_id?.let { profileCache[it] }
+    val isSuspended = currentWave.isEffectivelySuspended()
+    val hasPendingAppeal = currentWave.hasPendingAppeal()
+
+    if (showSuspendDialog && ownerIsVerified) {
+        AlertDialog(
+            onDismissRequest = { if (!actionBusy) showSuspendDialog = false },
+            title = { Text("Suspend ${currentWave.wave_name}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Select suspension duration:", fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ModerationConstants.BAN_DURATION_OPTIONS.forEach { option ->
+                            val isSel = selectedDuration.second == option.second
+                            FilterChip(
+                                selected = isSel,
+                                onClick = {
+                                    selectedDuration = option
+                                    if (!suspendMessageEdited) {
+                                        suspendMessage = WarningConstants.buildWaveSuspendMessage(
+                                            waveName = currentWave.wave_name,
+                                            durationLabel = option.first
+                                        )
+                                    }
+                                },
+                                label = { Text(option.first, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = DeepPurplePrimary,
+                                    selectedLabelColor = Color.White
+                                ),
+                                modifier = Modifier.testTag("suspend_duration_${option.second}")
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = suspendMessage,
+                        onValueChange = {
+                            suspendMessage = it
+                            suspendMessageEdited = true
+                        },
+                        label = { Text("Suspension message") },
+                        minLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("suspend_wave_message_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = DeepPurplePrimary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        )
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !actionBusy && suspendMessage.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = InsightsRed),
+                    modifier = Modifier.testTag("confirm_suspend_wave_button"),
+                    onClick = {
+                        scope.launch {
+                            actionBusy = true
+                            val finalMsg = suspendMessage.trim()
+                            OwnerInsightsApi.suspendWave(
+                                waveId = currentWave.wave_id,
+                                ownerId = ownerUserId,
+                                durationCode = selectedDuration.second,
+                                message = finalMsg
+                            ).fold(
+                                onSuccess = { updated ->
+                                    currentWave = updated
+                                    onWaveUpdated(updated)
+                                    val adminId = updated.admin_id ?: currentWave.admin_id
+                                    if (!adminId.isNullOrBlank() && adminId != ownerUserId) {
+                                        val wn = updated.wave_name.ifBlank { currentWave.wave_name }
+                                        val warningBody = when {
+                                            finalMsg.contains(wn, ignoreCase = true) &&
+                                                finalMsg.contains(selectedDuration.first, ignoreCase = true) -> finalMsg
+                                            finalMsg.contains(wn, ignoreCase = true) ->
+                                                "$finalMsg (Duration: ${selectedDuration.first})"
+                                            else -> WarningConstants.buildWaveSuspendMessage(
+                                                waveName = wn,
+                                                durationLabel = selectedDuration.first
+                                            )
+                                        }
+                                        OwnerInsightsApi.insertOwnerWarning(
+                                            targetUserId = adminId,
+                                            ownerUserId = ownerUserId,
+                                            warningText = warningBody,
+                                            severity = "final",
+                                            contextType = "wave_admin",
+                                            contextId = updated.wave_id,
+                                            waveId = updated.wave_id
+                                        )
+                                    }
+                                    showSuspendDialog = false
+                                    Toast.makeText(context, "Wave suspended (${selectedDuration.first})", Toast.LENGTH_SHORT).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(context, err.message ?: "Failed to suspend wave", Toast.LENGTH_LONG).show()
+                                }
+                            )
+                            actionBusy = false
+                        }
+                    }
+                ) {
+                    Text(if (actionBusy) "Suspending..." else "Suspend wave", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !actionBusy, onClick = { showSuspendDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showApproveAppealDialog && ownerIsVerified) {
+        AlertDialog(
+            onDismissRequest = { if (!actionBusy) showApproveAppealDialog = false },
+            title = { Text("Unsuspend / Approve appeal", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = approveReplyText,
+                    onValueChange = { approveReplyText = it },
+                    label = { Text("Message to admin") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth().testTag("approve_appeal_reply_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !actionBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = InsightsGreen),
+                    modifier = Modifier.testTag("confirm_approve_appeal_button"),
+                    onClick = {
+                        scope.launch {
+                            actionBusy = true
+                            val wn = currentWave.wave_name
+                            val reply = WarningConstants.buildWaveAppealApprovedMessage(
+                                waveName = wn,
+                                extraReply = approveReplyText.trim()
+                            )
+                            OwnerInsightsApi.unsuspendWave(
+                                waveId = currentWave.wave_id,
+                                setAppealApproved = true,
+                                replyMessage = reply
+                            ).fold(
+                                onSuccess = { updated ->
+                                    currentWave = updated
+                                    onWaveUpdated(updated)
+                                    val adminId = updated.admin_id ?: currentWave.admin_id
+                                    if (!adminId.isNullOrBlank() && adminId != ownerUserId) {
+                                        val finalReply = WarningConstants.buildWaveAppealApprovedMessage(
+                                            waveName = updated.wave_name.ifBlank { wn },
+                                            extraReply = approveReplyText.trim()
+                                        )
+                                        OwnerInsightsApi.insertOwnerWarning(
+                                            targetUserId = adminId,
+                                            ownerUserId = ownerUserId,
+                                            warningText = finalReply,
+                                            severity = "warning",
+                                            contextType = "wave_admin",
+                                            contextId = updated.wave_id,
+                                            waveId = updated.wave_id
+                                        )
+                                    }
+                                    showApproveAppealDialog = false
+                                    Toast.makeText(context, "Wave unsuspended & appeal approved", Toast.LENGTH_SHORT).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(context, err.message ?: "Failed to approve appeal", Toast.LENGTH_LONG).show()
+                                }
+                            )
+                            actionBusy = false
+                        }
+                    }
+                ) {
+                    Text(if (actionBusy) "Saving..." else "Approve & Unsuspend", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !actionBusy, onClick = { showApproveAppealDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRejectAppealDialog && ownerIsVerified) {
+        AlertDialog(
+            onDismissRequest = { if (!actionBusy) showRejectAppealDialog = false },
+            title = { Text("Reject appeal", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = rejectReplyText,
+                    onValueChange = { rejectReplyText = it },
+                    label = { Text("Reply message to admin") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth().testTag("reject_appeal_reply_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !actionBusy && rejectReplyText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = InsightsRed),
+                    modifier = Modifier.testTag("confirm_reject_appeal_button"),
+                    onClick = {
+                        scope.launch {
+                            actionBusy = true
+                            val wn = currentWave.wave_name
+                            val reply = WarningConstants.buildWaveAppealRejectedMessage(
+                                waveName = wn,
+                                reply = rejectReplyText.trim()
+                            )
+                            OwnerInsightsApi.rejectWaveAppeal(
+                                waveId = currentWave.wave_id,
+                                replyMessage = reply
+                            ).fold(
+                                onSuccess = { updated ->
+                                    currentWave = updated
+                                    onWaveUpdated(updated)
+                                    val adminId = updated.admin_id ?: currentWave.admin_id
+                                    if (!adminId.isNullOrBlank() && adminId != ownerUserId) {
+                                        OwnerInsightsApi.insertOwnerWarning(
+                                            targetUserId = adminId,
+                                            ownerUserId = ownerUserId,
+                                            warningText = WarningConstants.buildWaveAppealRejectedMessage(
+                                                waveName = updated.wave_name.ifBlank { wn },
+                                                reply = rejectReplyText.trim()
+                                            ),
+                                            severity = "final",
+                                            contextType = "wave_admin",
+                                            contextId = updated.wave_id,
+                                            waveId = updated.wave_id
+                                        )
+                                    }
+                                    showRejectAppealDialog = false
+                                    Toast.makeText(context, "Appeal rejected", Toast.LENGTH_SHORT).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(context, err.message ?: "Failed to reject appeal", Toast.LENGTH_LONG).show()
+                                }
+                            )
+                            actionBusy = false
+                        }
+                    }
+                ) {
+                    Text(if (actionBusy) "Saving..." else "Reject appeal", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !actionBusy, onClick = { showRejectAppealDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -218,8 +523,8 @@ internal fun OwnerWaveMonitorView(
             .navigationBarsPadding()
     ) {
         InsightsSubScreenTopBar(
-            title = wave.wave_name,
-            subtitle = "Wave Monitor • ${wave.subscribers_count ?: 0} followers",
+            title = currentWave.wave_name,
+            subtitle = "Wave Monitor • ${currentWave.subscribers_count ?: 0} followers",
             onBack = onBack
         )
         LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -231,23 +536,33 @@ internal fun OwnerWaveMonitorView(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Wave Admin", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Wave Admin", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isSuspended) StatusPill("Suspended", InsightsRed)
+                                if (hasPendingAppeal) StatusPill("Appeal pending", InsightsAmber)
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.clickable { admin?.id?.let(onOpenProfile) }
                         ) {
                             MegaAvatar(
                                 avatarResName = admin?.avatar_url.orEmpty(),
-                                name = admin?.bestName() ?: wave.admin_full_name ?: "Admin",
+                                name = admin?.bestName() ?: currentWave.admin_full_name ?: "Admin",
                                 size = 46.dp
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 OwnerNameBadge(
-                                    name = admin?.bestName() ?: wave.admin_full_name ?: "Admin",
+                                    name = admin?.bestName() ?: currentWave.admin_full_name ?: "Admin",
                                     isVerified = admin?.isEffectivelyVerified() == true,
                                     isOwner = admin?.is_owner == true,
-                                    handle = admin?.bestHandle() ?: wave.admin_username,
+                                    handle = admin?.bestHandle() ?: currentWave.admin_username,
                                     userId = admin?.id,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
@@ -260,23 +575,23 @@ internal fun OwnerWaveMonitorView(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (wave.admin_id != null && wave.admin_id != ownerUserId && admin?.is_owner != true) {
+                            if (currentWave.admin_id != null && currentWave.admin_id != ownerUserId && admin?.is_owner != true) {
                                 Button(
                                     onClick = {
                                         onWarnUser(
                                             WarningTargetInfo(
-                                                userId = wave.admin_id,
-                                                name = admin?.bestName() ?: wave.admin_full_name ?: "Admin",
-                                                username = admin?.bestHandle() ?: wave.admin_username.orEmpty(),
+                                                userId = currentWave.admin_id!!,
+                                                name = admin?.bestName() ?: currentWave.admin_full_name ?: "Admin",
+                                                username = admin?.bestHandle() ?: currentWave.admin_username.orEmpty(),
                                                 avatarUrl = admin?.avatar_url,
                                                 dob = admin?.dob,
                                                 isVerified = admin?.isEffectivelyVerified() == true,
                                                 isOwner = admin?.is_owner == true,
                                                 contextType = "wave_admin",
-                                                contextLabel = "Wave admin (${wave.wave_name})",
-                                                contextId = wave.wave_id,
-                                                waveId = wave.wave_id,
-                                                waveName = wave.wave_name
+                                                contextLabel = "Wave admin (${currentWave.wave_name})",
+                                                contextId = currentWave.wave_id,
+                                                waveId = currentWave.wave_id,
+                                                waveName = currentWave.wave_name
                                             )
                                         )
                                     },
@@ -288,14 +603,217 @@ internal fun OwnerWaveMonitorView(
                                 }
                             }
                         }
-                        if (!wave.wave_info.isNullOrBlank()) {
-                            Text(wave.wave_info, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (!currentWave.wave_info.isNullOrBlank()) {
+                            Text(currentWave.wave_info!!, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(
-                            text = "${wave.posts_count ?: 0} posts • ${waveReports.size} reports • Created ${DobAgeHelper.formatTimestamp(wave.created_at)}",
+                            text = "${currentWave.posts_count ?: 0} posts • ${waveReports.size} reports • Created ${DobAgeHelper.formatTimestamp(currentWave.created_at)}",
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (ownerIsVerified) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            if (!isSuspended) {
+                                Button(
+                                    onClick = {
+                                        selectedDuration = ModerationConstants.BAN_DURATION_OPTIONS[1]
+                                        suspendMessage = WarningConstants.buildWaveSuspendMessage(
+                                            waveName = currentWave.wave_name,
+                                            durationLabel = selectedDuration.first
+                                        )
+                                        suspendMessageEdited = false
+                                        showSuspendDialog = true
+                                    },
+                                    enabled = !actionBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = InsightsRed),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("suspend_wave_button")
+                                ) {
+                                    Text("Suspend wave", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            actionBusy = true
+                                            val wn = currentWave.wave_name
+                                            val msgText = if (hasPendingAppeal) {
+                                                WarningConstants.buildWaveAppealApprovedMessage(wn)
+                                            } else {
+                                                WarningConstants.buildWaveUnsuspendMessage(wn)
+                                            }
+                                            OwnerInsightsApi.unsuspendWave(
+                                                waveId = currentWave.wave_id,
+                                                setAppealApproved = hasPendingAppeal,
+                                                replyMessage = msgText
+                                            ).fold(
+                                                onSuccess = { updated ->
+                                                    currentWave = updated
+                                                    onWaveUpdated(updated)
+                                                    val adminId = updated.admin_id ?: currentWave.admin_id
+                                                    if (!adminId.isNullOrBlank() && adminId != ownerUserId) {
+                                                        val updatedName = updated.wave_name.ifBlank { wn }
+                                                        val finalText = if (hasPendingAppeal) {
+                                                            WarningConstants.buildWaveAppealApprovedMessage(updatedName)
+                                                        } else {
+                                                            WarningConstants.buildWaveUnsuspendMessage(updatedName)
+                                                        }
+                                                        OwnerInsightsApi.insertOwnerWarning(
+                                                            targetUserId = adminId,
+                                                            ownerUserId = ownerUserId,
+                                                            warningText = finalText,
+                                                            severity = "warning",
+                                                            contextType = "wave_admin",
+                                                            contextId = updated.wave_id,
+                                                            waveId = updated.wave_id
+                                                        )
+                                                    }
+                                                    Toast.makeText(context, "Wave unsuspended", Toast.LENGTH_SHORT).show()
+                                                },
+                                                onFailure = { err ->
+                                                    Toast.makeText(context, err.message ?: "Failed to unsuspend", Toast.LENGTH_LONG).show()
+                                                }
+                                            )
+                                            actionBusy = false
+                                        }
+                                    },
+                                    enabled = !actionBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, InsightsGreen),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("unsuspend_wave_button")
+                                ) {
+                                    Text("Unsuspend", color = InsightsGreen, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isSuspended) {
+                item {
+                    Surface(
+                        color = InsightsRed.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, InsightsRed.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("${currentWave.wave_name} — Suspended", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = InsightsRed)
+                            Text(
+                                text = currentWave.suspension_message?.takeIf { it.isNotBlank() }
+                                    ?: "${currentWave.wave_name} has been suspended as it violated our community standards.",
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Suspended until: ${currentWave.formatSuspendedUntil()}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!currentWave.appeal_message.isNullOrBlank()) {
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasPendingAppeal) InsightsAmber.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Admin Appeal • ${currentWave.wave_name}", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary, modifier = Modifier.weight(1f))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                val appealStatus = currentWave.appeal_status?.lowercase().orEmpty()
+                                val statusColor = when (appealStatus) {
+                                    "pending" -> InsightsAmber
+                                    "approved" -> InsightsGreen
+                                    "rejected" -> InsightsRed
+                                    else -> DeepPurplePrimary
+                                }
+                                StatusPill(appealStatus.replaceFirstChar { it.uppercase() }.ifBlank { "Submitted" }, statusColor)
+                            }
+                            Text(
+                                text = "Wave: ${currentWave.wave_name}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepPurplePrimary
+                            )
+                            Text(
+                                text = "From: ${admin?.bestName() ?: currentWave.admin_full_name ?: "Admin"} ${admin?.bestHandle() ?: currentWave.admin_username?.let { "@${it.removePrefix("@")}" }.orEmpty()}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Submitted: ${DobAgeHelper.formatTimestamp(currentWave.appeal_at)}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = currentWave.appeal_message.orEmpty(),
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (!currentWave.appeal_reply.isNullOrBlank()) {
+                                Text(
+                                    text = "MegaChat Go reply: ${currentWave.appeal_reply}",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (ownerIsVerified && hasPendingAppeal) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            approveReplyText = WarningConstants.buildWaveAppealApprovedMessage(currentWave.wave_name)
+                                            showApproveAppealDialog = true
+                                        },
+                                        enabled = !actionBusy,
+                                        colors = ButtonDefaults.buttonColors(containerColor = InsightsGreen),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("approve_appeal_button")
+                                    ) {
+                                        Text("Unsuspend / Approve appeal", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            showRejectAppealDialog = true
+                                        },
+                                        enabled = !actionBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, InsightsRed),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("reject_appeal_button")
+                                    ) {
+                                        Text("Reject appeal", color = InsightsRed, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -830,6 +1348,7 @@ internal fun OwnerWarningsAndAppealsView(
     var tab by remember { mutableStateOf("appeals_pending") }
     var warnings by remember { mutableStateOf<List<UserWarningRow>>(emptyList()) }
     var appeals by remember { mutableStateOf<List<WarningAppealRow>>(emptyList()) }
+    var wavesById by remember { mutableStateOf<Map<String, OwnerWaveRow>>(emptyMap()) }
     var replyDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
 
@@ -838,6 +1357,8 @@ internal fun OwnerWarningsAndAppealsView(
             loading = true
             warnings = OwnerInsightsApi.fetchAllUserWarnings(100, 0)
             appeals = OwnerInsightsApi.fetchAllWarningAppeals(100, 0)
+            val wIds = warnings.mapNotNull { it.wave_id?.takeIf { id -> id.isNotBlank() } }.distinct()
+            wavesById = if (wIds.isNotEmpty()) OwnerInsightsApi.fetchWavesByIds(wIds) else emptyMap()
             onLoadProfiles((warnings.map { it.user_id } + appeals.map { it.user_id }).distinct())
             loading = false
         }
@@ -945,24 +1466,36 @@ internal fun OwnerWarningsAndAppealsView(
                                     )
                                 }
                                 if (linkedWarning != null) {
+                                    val linkedWaveName = linkedWarning.wave_id?.let { wavesById[it]?.wave_name }
+                                        ?: WarningConstants.extractWaveNameFromWarningText(linkedWarning.warning_text)
+                                    val chipLabel = WarningConstants.formatWarningContextChip(linkedWarning.context_type, linkedWaveName)
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = "Warning: ${linkedWarning.warning_text}",
-                                            fontSize = 11.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(8.dp)
-                                        )
+                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            if (chipLabel.isNotBlank()) {
+                                                Text(
+                                                    text = chipLabel,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = DeepPurplePrimary
+                                                )
+                                            }
+                                            Text(
+                                                text = "Warning: ${linkedWarning.warning_text}",
+                                                fontSize = 11.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                                 Text(ap.message, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
                                 OutlinedTextField(
                                     value = draft,
                                     onValueChange = { txt -> replyDrafts = replyDrafts + (ap.id to txt) },
-                                    label = { Text("Owner reply") },
+                                    label = { Text("MegaChat Go reply") },
                                     minLines = 2,
                                     maxLines = 4,
                                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = DeepPurplePrimary),
@@ -1050,6 +1583,23 @@ internal fun OwnerWarningsAndAppealsView(
                                         if (w.severity.equals("final", true)) "Final" else "Warning",
                                         if (w.severity.equals("final", true)) InsightsRed else InsightsAmber
                                     )
+                                }
+                                val resolvedWaveName = w.wave_id?.let { wavesById[it]?.wave_name }
+                                    ?: WarningConstants.extractWaveNameFromWarningText(w.warning_text)
+                                val chipLabel = WarningConstants.formatWarningContextChip(w.context_type, resolvedWaveName)
+                                if (chipLabel.isNotBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = chipLabel,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = DeepPurplePrimary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                                 Text(w.warning_text, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
                                 Text(

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -142,6 +143,14 @@ fun SettingsScreen(
     onOpenAuthScreen: () -> Unit,
     onLogout: (() -> Unit)? = null,
     onOpenAppearanceScreen: (() -> Unit)? = null,
+    launchGiftSettings: com.example.network.LaunchGiftSettings? = null,
+    onLaunchGiftSettingsUpdated: (com.example.network.LaunchGiftSettings) -> Unit = {},
+    officialProfile: com.example.network.OfficialProfile? = null,
+    officialSettings: com.example.network.OfficialSettings? = null,
+    officialAnnouncementsCount: Int = 0,
+    onOfficialProfileUpdated: (com.example.network.OfficialProfile) -> Unit = {},
+    onOfficialSettingsUpdated: (com.example.network.OfficialSettings) -> Unit = {},
+    onOpenOfficialChat: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -173,9 +182,40 @@ fun SettingsScreen(
     var showInlineVerificationInsight by remember { mutableStateOf(false) }
     var showInlineImpersonationReports by remember { mutableStateOf(false) }
     var showInlineMaintenanceUpdates by remember { mutableStateOf(false) }
+    var showInlineLaunchGiftSettings by remember { mutableStateOf(false) }
+    var showInlineOfficialManagement by remember { mutableStateOf(false) }
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
 
     val showOwnerAdmin = profile.isOwner || isOwnerToolsVisible
+
+    if (profile.isOwner && showInlineOfficialManagement) {
+        OwnerOfficialManagementScreen(
+            isOwner = profile.isOwner,
+            isDarkMode = profile.isDarkMode,
+            officialProfile = officialProfile ?: com.example.network.OfficialProfile(),
+            officialSettings = officialSettings ?: com.example.network.OfficialSettings(),
+            totalAnnouncements = officialAnnouncementsCount,
+            onProfileUpdated = onOfficialProfileUpdated,
+            onSettingsUpdated = onOfficialSettingsUpdated,
+            onOpenSendAnnouncement = {
+                showInlineOfficialManagement = false
+                onOpenOfficialChat?.invoke()
+            },
+            onBack = { showInlineOfficialManagement = false }
+        )
+        return
+    }
+
+    if (profile.isOwner && showInlineLaunchGiftSettings) {
+        OwnerLaunchGiftSettingsScreen(
+            isOwner = profile.isOwner,
+            isDarkMode = profile.isDarkMode,
+            initialSettings = launchGiftSettings,
+            onSaved = onLaunchGiftSettingsUpdated,
+            onBack = { showInlineLaunchGiftSettings = false }
+        )
+        return
+    }
 
     if (profile.isOwner && showInlineMaintenanceUpdates) {
         MaintenanceUpdatesScreen(
@@ -569,6 +609,70 @@ fun SettingsScreen(
                                 },
                                 onClick = { onOpenOwnerInsightsScreen?.invoke() },
                                 testTag = "settings_row_owner_megachat_insights"
+                            )
+                            SettingsRowDivider(dividerColor)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showInlineOfficialManagement = true }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("settings_row_owner_official_account")
+                            ) {
+                                com.example.ui.components.OfficialAvatar(
+                                    avatarUrl = officialProfile?.avatarUrl.orEmpty(),
+                                    size = 40.dp
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = officialProfile?.effectiveName ?: "MegaChat Go",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        com.example.ui.components.OfficialDeepPurpleBadge(
+                                            size = 15.dp
+                                        )
+                                    }
+                                    Text(
+                                        text = "@megachat-go • Official announcements",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Manage Official MegaChat Go",
+                                    tint = ChevronGray,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            SettingsRowDivider(dividerColor)
+                            WhatsAppStyleSettingsRow(
+                                title = "Launch Gift",
+                                subtitle = launchGiftSettings?.formattedRange()?.takeIf { it.isNotBlank() }
+                                    ?: "Edit gift claim start and end dates",
+                                badgeColor = Color(0xFF4A0E8A),
+                                iconContent = {
+                                    Icon(
+                                        imageVector = Icons.Filled.CardGiftcard,
+                                        contentDescription = "Launch Gift",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                },
+                                onClick = { showInlineLaunchGiftSettings = true },
+                                testTag = "settings_row_owner_launch_gift"
                             )
                         }
                     }

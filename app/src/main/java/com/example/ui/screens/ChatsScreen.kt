@@ -71,6 +71,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.SelectAll
@@ -224,6 +226,7 @@ fun ChatsScreen(
     onDeleteChat: ((String) -> Unit)? = null,
     onNavigateToPeeps: () -> Unit = {},
     onTogglePinChat: (String) -> Unit = {},
+    onToggleMuteOfficial: () -> Unit = {},
     userProfile: UserProfileState,
     peeps: List<PeepEntity> = emptyList(),
     followerIds: Set<String> = emptySet(),
@@ -344,6 +347,7 @@ fun ChatsScreen(
             onDeleteChat = onDeleteChat,
             onNavigateToPeeps = onNavigateToPeeps,
             onTogglePinChat = onTogglePinChat,
+            onToggleMuteOfficial = onToggleMuteOfficial,
             userProfile = userProfile,
             peeps = peeps,
             followerIds = followerIds,
@@ -410,6 +414,7 @@ private fun ChatsScreenContent(
     onDeleteChat: ((String) -> Unit)?,
     onNavigateToPeeps: () -> Unit,
     onTogglePinChat: (String) -> Unit,
+    onToggleMuteOfficial: () -> Unit = {},
     userProfile: UserProfileState,
     peeps: List<PeepEntity>,
     followerIds: Set<String>,
@@ -605,9 +610,16 @@ private fun ChatsScreenContent(
                 onStoryClick = onStoryClick,
                 onShowContextMenuChange = { showContextMenuFor = it },
                 onAssignFolder = { chatNeedingFolderAssignment = it },
-                onViewDetail = { viewingDetailChat = it },
+                onViewDetail = { target ->
+                    if (target.id == com.example.network.OFFICIAL_CHAT_ID) {
+                        onChatClick(target.id)
+                    } else {
+                        viewingDetailChat = target
+                    }
+                },
                 onPendingBlock = { pendingBlockChat = it },
                 onTogglePinChat = onTogglePinChat,
+                onToggleMuteOfficial = onToggleMuteOfficial,
                 onLockChat = { showLockChatFullScreenFor = it },
                 onDeleteChat = onDeleteChat,
                 onRemoveFromFolder = { target ->
@@ -863,7 +875,7 @@ internal fun filterAndSortChats(
 ): List<ChatThreadEntity> {
     val myHandleNorm = myHandle.removePrefix("@").trim().lowercase()
     val nonEmptiedChats = chats.filter {
-        if (it.id == "chat_mega_ai" || it.id == "chat_self") return@filter true
+        if (it.id == "chat_mega_ai" || it.id == "chat_self" || it.id == com.example.network.OFFICIAL_CHAT_ID) return@filter true
         it.lastMessagePreview.isNotBlank() || it.draft.isNotBlank() || it.lastMessage != null
     }.sortedWith(
         compareByDescending<ChatThreadEntity> { it.isPinned }
@@ -872,6 +884,7 @@ internal fun filterAndSortChats(
     ).distinctBy { chat ->
         when {
             chat.id == "chat_mega_ai" -> "chat_mega_ai"
+            chat.id == com.example.network.OFFICIAL_CHAT_ID -> com.example.network.OFFICIAL_CHAT_ID
             isSelfChatThreadEntry(chat, myUserId, myHandleNorm) -> "dm_self"
             chat.isGroup -> "group_${chat.id}"
             else -> {
@@ -1646,6 +1659,7 @@ private fun ChatsListArea(
     onViewDetail: (ChatThreadEntity) -> Unit,
     onPendingBlock: (ChatThreadEntity) -> Unit,
     onTogglePinChat: (String) -> Unit,
+    onToggleMuteOfficial: () -> Unit = {},
     onLockChat: (String) -> Unit,
     onDeleteChat: ((String) -> Unit)?,
     onRemoveFromFolder: ((ChatThreadEntity) -> Unit)? = null,
@@ -1987,6 +2001,10 @@ private fun ChatsListArea(
                                 onShowContextMenuChange(null)
                                 onTogglePinChat(target.id)
                             },
+                            onToggleMuteOfficial = {
+                                onShowContextMenuChange(null)
+                                onToggleMuteOfficial()
+                            },
                             onLockChat = {
                                 val target = showContextMenuFor ?: chat
                                 onShowContextMenuChange(null)
@@ -2049,6 +2067,7 @@ private fun ChatsRowContextMenu(
     onViewDetail: () -> Unit,
     onBlockPeep: () -> Unit,
     onTogglePin: () -> Unit,
+    onToggleMuteOfficial: () -> Unit = {},
     onLockChat: () -> Unit,
     onDeleteChat: () -> Unit,
     onAssignFolder: () -> Unit,
@@ -2059,6 +2078,39 @@ private fun ChatsRowContextMenu(
         onDismissRequest = onDismiss,
         modifier = Modifier.testTag("chat_context_menu_${chat.id}")
     ) {
+        val isOfficialAccount = chat.id == com.example.network.OFFICIAL_CHAT_ID
+        if (isOfficialAccount) {
+            DropdownMenuItem(
+                text = { Text("View") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Verified, contentDescription = null, tint = Color(0xFF4A0E8A))
+                },
+                onClick = onViewDetail,
+                modifier = Modifier.testTag("chat_context_menu_official_view")
+            )
+            DropdownMenuItem(
+                text = { Text(if (chat.isPinned) "Unpin" else "Pin to top") },
+                leadingIcon = {
+                    Icon(Icons.Filled.PushPin, contentDescription = null, tint = Color(0xFF4A0E8A))
+                },
+                onClick = onTogglePin,
+                modifier = Modifier.testTag("chat_context_menu_official_pin")
+            )
+            DropdownMenuItem(
+                text = { Text(if (chat.isMuted) "Unmute" else "Mute") },
+                leadingIcon = {
+                    Icon(
+                        if (chat.isMuted) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                        contentDescription = null,
+                        tint = Color(0xFF4A0E8A)
+                    )
+                },
+                onClick = onToggleMuteOfficial,
+                modifier = Modifier.testTag("chat_context_menu_official_mute")
+            )
+            return@DropdownMenu
+        }
+
         val isMegaAi = chat.isAiBot || chat.id == "chat_mega_ai"
 
         DropdownMenuItem(
@@ -3022,19 +3074,27 @@ private fun CompactChatRowItem(
                     onClick = { onAvatarClick?.invoke() }
                 )
         ) {
+            val isOfficialRow = chat.id == com.example.network.OFFICIAL_CHAT_ID
             val isAiContact = chat.isAiBot || chat.id == "chat_mega_ai" || chat.name.contains("MegaAI", ignoreCase = true)
-            MegaAvatar(
-                avatarResName = chat.avatarResName,
-                name = chat.name,
-                size = 48.dp,
-                isOnline = if (isAiContact || isSelfChat || !suspendedStatusText.isNullOrBlank()) false else chat.isOnline,
-                hasStoryRing = hasStoryRing,
-                isStoryViewed = isStoryViewed,
-                isGroup = chat.isGroup,
-                groupInitials = chat.groupMemberInitials,
-                isAiBot = isAiContact,
-                onlineDotSize = 11.dp
-            )
+            if (isOfficialRow) {
+                com.example.ui.components.OfficialAvatar(
+                    avatarUrl = chat.avatarResName,
+                    size = 48.dp
+                )
+            } else {
+                MegaAvatar(
+                    avatarResName = chat.avatarResName,
+                    name = chat.name,
+                    size = 48.dp,
+                    isOnline = if (isAiContact || isSelfChat || !suspendedStatusText.isNullOrBlank()) false else chat.isOnline,
+                    hasStoryRing = hasStoryRing,
+                    isStoryViewed = isStoryViewed,
+                    isGroup = chat.isGroup,
+                    groupInitials = chat.groupMemberInitials,
+                    isAiBot = isAiContact,
+                    onlineDotSize = 11.dp
+                )
+            }
             if (selectionCountLabel != null) {
                 Surface(
                     color = DeepPurplePrimary,
@@ -3085,23 +3145,45 @@ private fun CompactChatRowItem(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
+                    val isOfficialRow = chat.id == com.example.network.OFFICIAL_CHAT_ID
                     val isMegaAi = chat.isAiBot || chat.id == "chat_mega_ai" || chat.name.contains("MegaAI", ignoreCase = true)
-                    val isChatOwner = !chat.isGroup && isAccountOwner
-                    com.example.ui.components.OwnerNameBadge(
-                        name = chat.name,
-                        isVerified = !chat.isGroup && (isAccountVerified || isMegaAi || isChatOwner),
-                        isOwner = isChatOwner,
-                        handle = chat.handle,
-                        userId = peerUserId,
-                        isOwnerOverride = if (chat.isGroup) false else null,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        badgeSize = 16.dp,
-                        badgeLeadingSpacing = 6.dp,
-                        verifiedTestTag = "chat_verified_badge_${chat.id}",
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
+                    val isChatOwner = !chat.isGroup && !isOfficialRow && isAccountOwner
+                    if (isOfficialRow) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
+                            Text(
+                                text = chat.name,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            com.example.ui.components.OfficialDeepPurpleBadge(
+                                size = 16.dp
+                            )
+                        }
+                    } else {
+                        com.example.ui.components.OwnerNameBadge(
+                            name = chat.name,
+                            isVerified = !chat.isGroup && (isAccountVerified || isMegaAi || isChatOwner),
+                            isOwner = isChatOwner,
+                            handle = chat.handle,
+                            userId = peerUserId,
+                            isOwnerOverride = if (chat.isGroup) false else null,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            badgeSize = 16.dp,
+                            badgeLeadingSpacing = 6.dp,
+                            verifiedTestTag = "chat_verified_badge_${chat.id}",
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
                     if (chat.isAiBot) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(

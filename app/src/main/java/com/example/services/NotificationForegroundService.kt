@@ -6,21 +6,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import com.example.MainActivity
-import com.megachatgo.data.EncryptedPrefs
+import com.example.audio.CallAudioCleanupHelper
 import com.example.data.formatRecentlyLeftText
 import com.example.network.SupabaseClient
+import com.example.ui.components.MegaCallNotificationHelper
 import com.example.ui.components.MegaNotificationHelper
+import com.megachatgo.data.EncryptedPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 class NotificationForegroundService : Service() {
 
@@ -30,27 +31,54 @@ class NotificationForegroundService : Service() {
         const val ACTION_STOP_CALL_SERVICE = "com.example.ACTION_STOP_CALL_SERVICE"
         const val EXTRA_PEER_NAME = "extra_peer_name"
         const val EXTRA_IS_VIDEO = "extra_is_video"
+        const val EXTRA_CALL_ID = "extra_call_id"
+        const val EXTRA_ROOM_NAME = "extra_room_name"
+        const val EXTRA_PEER_ID = "extra_peer_id"
+        const val EXTRA_CONNECTED_START_MS = "extra_connected_start_ms"
 
-        fun startCallForeground(context: Context, peerName: String, isVideo: Boolean) {
-            val intent = Intent(context, NotificationForegroundService::class.java).apply {
+        fun startCallForeground(
+            context: Context,
+            peerName: String,
+            isVideo: Boolean,
+            callId: String = "",
+            roomName: String = "",
+            peerId: String = "",
+            connectedStartEpochMs: Long = 0L
+        ) {
+            val appContext = context.applicationContext
+            CallAudioCleanupHelper.persistActiveCallSnapshot(
+                context = appContext,
+                callId = callId,
+                roomName = roomName,
+                peerId = peerId,
+                peerName = peerName,
+                isVideo = isVideo,
+                connectedStartEpochMs = connectedStartEpochMs
+            )
+            val intent = Intent(appContext, NotificationForegroundService::class.java).apply {
                 action = ACTION_START_CALL_SERVICE
                 putExtra(EXTRA_PEER_NAME, peerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
+                putExtra(EXTRA_CALL_ID, callId)
+                putExtra(EXTRA_ROOM_NAME, roomName)
+                putExtra(EXTRA_PEER_ID, peerId)
+                putExtra(EXTRA_CONNECTED_START_MS, connectedStartEpochMs)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
+                    appContext.startForegroundService(intent)
                 } else {
-                    context.startService(intent)
+                    appContext.startService(intent)
                 }
             }
         }
 
         fun stopCallForeground(context: Context) {
-            val intent = Intent(context, NotificationForegroundService::class.java).apply {
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, NotificationForegroundService::class.java).apply {
                 action = ACTION_STOP_CALL_SERVICE
             }
-            runCatching { context.startService(intent) }
+            runCatching { appContext.startService(intent) }
         }
     }
 
@@ -62,21 +90,8 @@ class NotificationForegroundService : Service() {
         MegaNotificationHelper.ensureChannels(this)
     }
 
-    private fun buildCallNotification(peerName: String, isVideo: Boolean): Notification {
-        val label = if (isVideo) "Ongoing Video Call" else "Ongoing Voice Call"
-        val title = if (peerName.isNotBlank()) "$label • $peerName" else label
-        return NotificationCompat.Builder(this, MegaNotificationHelper.CHANNEL_GENERAL)
-            .setContentTitle(title)
-            .setContentText("Tap to return to call — audio active in background")
-            .setSmallIcon(MegaNotificationHelper.NOTIFICATION_TRANSPARENT_ICON_RES)
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(PendingIntent.getActivity(this, 1003, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
-            .build()
-    }
-
     private fun promoteForeground(notification: Notification, allowMediaTypes: Boolean, isVideo: Boolean) {
+        val notifId = MegaCallNotificationHelper.ONGOING_CALL_NOTIFICATION_ID
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var fgType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             if (allowMediaTypes) {
@@ -90,14 +105,14 @@ class NotificationForegroundService : Service() {
                 }
             }
             runCatching {
-                startForeground(1002, notification, fgType)
+                startForeground(notifId, notification, fgType)
             }.onFailure {
                 runCatching {
-                    startForeground(1002, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    startForeground(notifId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
                 }
             }
         } else {
-            startForeground(1002, notification)
+            startForeground(notifId, notification)
         }
     }
 
@@ -106,11 +121,25 @@ class NotificationForegroundService : Service() {
             ACTION_START_CALL_SERVICE -> {
                 val peerName = intent.getStringExtra(EXTRA_PEER_NAME).orEmpty()
                 val isVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, false)
-                promoteForeground(buildCallNotification(peerName, isVideo), allowMediaTypes = true, isVideo = isVideo)
+                val callId = intent.getStringExtra(EXTRA_CALL_ID).orEmpty()
+                val roomName = intent.getStringExtra(EXTRA_ROOM_NAME).orEmpty()
+                val connectedStartMs = intent.getLongExtra(EXTRA_CONNECTED_START_MS, 0L)
+                val notification = MegaCallNotificationHelper.buildOngoingCallNotification(
+                    context = this,
+                    peerName = peerName,
+                    callId = callId,
+                    roomName = roomName,
+                    isVideo = isVideo,
+                    connectedStartEpochMs = connectedStartMs
+                )
+                promoteForeground(notification, allowMediaTypes = true, isVideo = isVideo)
                 acquireCallAudioLocks()
+                return START_STICKY
             }
             ACTION_STOP_CALL_SERVICE -> {
+                CallAudioCleanupHelper.clearActiveCallSnapshot(this)
                 releaseCallAudioLocks()
+                CallAudioCleanupHelper.resetSystemAudioState(this, scheduleDelayedSafetyReset = false)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 } else {
@@ -118,6 +147,31 @@ class NotificationForegroundService : Service() {
                     stopForeground(true)
                 }
                 stopSelf()
+                return START_NOT_STICKY
+            }
+            null -> {
+                // System restarted STICKY service after transient kill: restore call notification if active call persisted
+                val prefs = EncryptedPrefs(applicationContext)
+                val persistedCallId = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_ID)?.trim().orEmpty()
+                val persistedRoom = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_ROOM)?.trim().orEmpty()
+                if (persistedCallId.isNotBlank() || persistedRoom.isNotBlank()) {
+                    val peerName = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_PEER_NAME).orEmpty()
+                    val isVideo = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_IS_VIDEO) == "true"
+                    val startMs = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_START_MS)?.toLongOrNull() ?: 0L
+                    val notification = MegaCallNotificationHelper.buildOngoingCallNotification(
+                        context = this,
+                        peerName = peerName,
+                        callId = persistedCallId,
+                        roomName = persistedRoom,
+                        isVideo = isVideo,
+                        connectedStartEpochMs = startMs
+                    )
+                    promoteForeground(notification, allowMediaTypes = true, isVideo = isVideo)
+                    acquireCallAudioLocks()
+                    return START_STICKY
+                }
+                stopSelf()
+                return START_NOT_STICKY
             }
         }
         return START_NOT_STICKY
@@ -134,10 +188,7 @@ class NotificationForegroundService : Service() {
                 callWakeLock?.acquire(4 * 60 * 60 * 1000L)
             }
         }
-        runCatching {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            am?.mode = AudioManager.MODE_IN_COMMUNICATION
-        }
+        CallAudioCleanupHelper.acquireCallAudioFocus(this)
     }
 
     private fun releaseCallAudioLocks() {
@@ -156,6 +207,46 @@ class NotificationForegroundService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         val prefs = EncryptedPrefs(applicationContext)
+        val activeCallId = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_ID)?.trim().orEmpty()
+        val activeRoomName = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_ROOM)?.trim().orEmpty()
+        val activePeerId = prefs.get(CallAudioCleanupHelper.PREF_ACTIVE_CALL_PEER_ID)?.trim().orEmpty()
+
+        if (activeCallId.isNotBlank() || activeRoomName.isNotBlank()) {
+            CallAudioCleanupHelper.cleanupCallResources(
+                context = applicationContext,
+                callId = activeCallId,
+                roomName = activeRoomName
+            )
+            presenceScope.launch {
+                runCatching { SupabaseClient.initSessionContext(applicationContext) }
+                runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+                if (activeCallId.isNotBlank()) {
+                    runCatching {
+                        SupabaseClient.updateCallStatus(
+                            callId = activeCallId,
+                            status = "ended",
+                            endedAt = runCatching { java.time.Instant.now().toString() }.getOrNull()
+                        )
+                    }
+                }
+                if (activePeerId.isNotBlank() && SupabaseClient.isValidUuid(activePeerId)) {
+                    val safePeer = SupabaseClient.ensureValidUuidString(activePeerId)
+                    val payload = buildJsonObject {
+                        put("type", "call_ended")
+                        put("call_id", activeCallId)
+                        put("room_name", activeRoomName)
+                    }
+                    runCatching {
+                        SupabaseClient.sendRealtimeBroadcast(
+                            topic = "calls-$safePeer",
+                            event = "call_signal",
+                            payload = payload
+                        )
+                    }
+                }
+            }
+        }
+
         val activeHostLiveId = prefs.get(KEY_ACTIVE_HOST_LIVE_ID)?.trim().orEmpty()
         if (activeHostLiveId.isNotBlank()) {
             prefs.remove(KEY_ACTIVE_HOST_LIVE_ID)

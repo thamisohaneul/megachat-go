@@ -1,8 +1,8 @@
 package com.example.network
 
 import android.util.Log
-import com.example.BuildConfig
 import com.example.data.OwnerCommentRow
+import com.megachatgo.data.Supabase
 import com.example.data.OwnerInsightsResponse
 import com.example.data.OwnerLiveStreamRow
 import com.example.data.OwnerP39PaymentRow
@@ -49,71 +49,88 @@ object OwnerInsightsApi {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    private fun baseUrl(): String = BuildConfig.SUPABASE_URL.trim().trimEnd('/')
-    private fun anonKey(): String = BuildConfig.SUPABASE_ANON_KEY.trim()
+    private fun baseUrl(): String = Supabase.supabaseUrl.trim().trimEnd('/')
+    private fun anonKey(): String = Supabase.supabaseKey.trim()
 
-    private suspend fun activeToken(): String {
-        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+    private suspend fun activeToken(forceRefresh: Boolean = false): String {
+        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = forceRefresh) }
         return SupabaseClient.currentAccessToken?.takeIf { it.isNotBlank() } ?: anonKey()
     }
 
     private fun encode(v: String): String = URLEncoder.encode(v, "UTF-8")
 
+    private suspend fun executeWithAuthRetry(
+        buildRequest: (token: String) -> Request
+    ): Pair<Int, String> {
+        val initialToken = activeToken(forceRefresh = false)
+        val firstResp = httpClient.newCall(buildRequest(initialToken)).execute().use { resp ->
+            resp.code to resp.body?.string().orEmpty()
+        }
+        if (firstResp.first == 401) {
+            Log.w("OWNER_INSIGHTS", "HTTP 401 received; retrying once after forced token refresh")
+            val refreshedToken = activeToken(forceRefresh = true)
+            if (refreshedToken.isNotBlank() && refreshedToken != anonKey()) {
+                return httpClient.newCall(buildRequest(refreshedToken)).execute().use { resp ->
+                    resp.code to resp.body?.string().orEmpty()
+                }
+            }
+        }
+        return firstResp
+    }
+
     private suspend fun getRaw(pathWithQuery: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val token = activeToken()
             val url = "${baseUrl()}/rest/v1/$pathWithQuery"
-            val req = Request.Builder()
-                .url(url)
-                .header("apikey", anonKey())
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/json")
-                .get()
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    error("HTTP ${resp.code}: $body")
-                }
-                body
+            val (code, body) = executeWithAuthRetry { token ->
+                Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $token")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
             }
+            if (code !in 200..299) {
+                error("HTTP $code: $body")
+            }
+            body
         }
     }
 
     private suspend fun postRaw(path: String, jsonBody: String, prefer: String = "return=representation"): Result<Pair<Int, String>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val token = activeToken()
                 val url = "${baseUrl()}/rest/v1/$path"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("apikey", anonKey())
-                    .header("Authorization", "Bearer $token")
-                    .header("Content-Type", "application/json")
-                    .header("Prefer", prefer)
-                    .post(jsonBody.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    resp.code to resp.body?.string().orEmpty()
+                executeWithAuthRetry { token ->
+                    Request.Builder()
+                        .url(url)
+                        .header("apikey", anonKey())
+                        .header("Authorization", "Bearer $token")
+                        .header("Content-Type", "application/json")
+                        .header("Prefer", prefer)
+                        .post(jsonBody.toRequestBody("application/json".toMediaType()))
+                        .build()
                 }
             }
         }
 
-    private suspend fun patchRaw(pathWithQuery: String, jsonBody: String): Result<Pair<Int, String>> =
+    private suspend fun patchRaw(
+        pathWithQuery: String,
+        jsonBody: String,
+        prefer: String = "return=minimal"
+    ): Result<Pair<Int, String>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val token = activeToken()
                 val url = "${baseUrl()}/rest/v1/$pathWithQuery"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("apikey", anonKey())
-                    .header("Authorization", "Bearer $token")
-                    .header("Content-Type", "application/json")
-                    .header("Prefer", "return=minimal")
-                    .patch(jsonBody.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    resp.code to resp.body?.string().orEmpty()
+                executeWithAuthRetry { token ->
+                    Request.Builder()
+                        .url(url)
+                        .header("apikey", anonKey())
+                        .header("Authorization", "Bearer $token")
+                        .header("Content-Type", "application/json")
+                        .header("Prefer", prefer)
+                        .patch(jsonBody.toRequestBody("application/json".toMediaType()))
+                        .build()
                 }
             }
         }
@@ -383,9 +400,10 @@ object OwnerInsightsApi {
     // Owner monitoring lists (profiles, waves, comments, payments, posts, stories, live)
     // -------------------------------------------------------------------------
     suspend fun fetchOwnerProfiles(limit: Int = 100, offset: Int = 0): List<SupabaseProfileRow> {
-        val query = "profiles?select=*&order=created_at.desc&limit=$limit&offset=$offset"
+        val query = "profiles?select=*&or=(is_official.is.null,is_official.eq.false)&order=created_at.desc&limit=$limit&offset=$offset"
         return getRaw(query).mapCatching { body ->
             json.decodeFromString<List<SupabaseProfileRow>>(body)
+                .filterNot { it.is_official == true || OfficialChannelApi.isOfficialUsername(it.username) }
         }.onFailure {
             Log.e("OWNER_INSIGHTS", "fetchOwnerProfiles: ${it.message}")
         }.getOrDefault(emptyList())
@@ -399,8 +417,24 @@ object OwnerInsightsApi {
         val inList = valid.joinToString(",") { it }
         val query = "profiles?select=*&id=in.($inList)"
         return getRaw(query).mapCatching { body ->
-            json.decodeFromString<List<SupabaseProfileRow>>(body).associateBy { it.id }
+            json.decodeFromString<List<SupabaseProfileRow>>(body)
+                .filterNot { it.is_official == true || OfficialChannelApi.isOfficialUsername(it.username) }
+                .associateBy { it.id }
         }.getOrDefault(emptyMap())
+    }
+
+    suspend fun fetchAllOwnerProfiles(maxRows: Int = 2000): List<SupabaseProfileRow> {
+        val collected = mutableListOf<SupabaseProfileRow>()
+        var offset = 0
+        val pageSize = 100
+        while (collected.size < maxRows) {
+            val batch = fetchOwnerProfiles(limit = pageSize, offset = offset)
+            if (batch.isEmpty()) break
+            collected.addAll(batch)
+            if (batch.size < pageSize) break
+            offset += pageSize
+        }
+        return collected.distinctBy { it.id }
     }
 
     suspend fun fetchOwnerWaves(limit: Int = 100, offset: Int = 0): List<OwnerWaveRow> {
@@ -410,6 +444,236 @@ object OwnerInsightsApi {
         }.onFailure {
             Log.e("OWNER_INSIGHTS", "fetchOwnerWaves: ${it.message}")
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchTotalWavesCount(): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${baseUrl()}/rest/v1/profiles_waves?select=wave_id&or=(is_deleted.is.null,is_deleted.eq.false)"
+            val initialToken = activeToken(forceRefresh = false)
+            var response = httpClient.newCall(
+                Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $initialToken")
+                    .header("Accept", "application/json")
+                    .header("Prefer", "count=exact")
+                    .get()
+                    .build()
+            ).execute()
+            if (response.code == 401) {
+                response.close()
+                val refreshed = activeToken(forceRefresh = true)
+                response = httpClient.newCall(
+                    Request.Builder()
+                        .url(url)
+                        .header("apikey", anonKey())
+                        .header("Authorization", "Bearer $refreshed")
+                        .header("Accept", "application/json")
+                        .header("Prefer", "count=exact")
+                        .get()
+                        .build()
+                ).execute()
+            }
+            response.use { resp ->
+                if (resp.code !in 200..299) {
+                    Log.w("OWNER_INSIGHTS", "fetchTotalWavesCount HTTP ${resp.code}")
+                    return@runCatching null
+                }
+                val contentRange = resp.header("Content-Range").orEmpty()
+                val exact = contentRange.substringAfter("/", "").trim().toIntOrNull()
+                if (exact != null) return@runCatching exact
+                val body = resp.body?.string().orEmpty()
+                json.decodeFromString<List<JsonObject>>(body).size
+            }
+        }.onFailure {
+            Log.e("OWNER_INSIGHTS", "fetchTotalWavesCount: ${it.message}")
+        }.getOrNull()
+    }
+
+    suspend fun fetchWavesByIds(ids: List<String>): Map<String, OwnerWaveRow> {
+        val cleanIds = ids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanIds.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, OwnerWaveRow>()
+        val encodedIn = cleanIds.joinToString(",") { encode(it) }
+        val byWaveId = getRaw("profiles_waves?select=*&wave_id=in.($encodedIn)")
+            .mapCatching { json.decodeFromString<List<OwnerWaveRow>>(it) }
+            .getOrDefault(emptyList())
+        byWaveId.forEach { row ->
+            if (row.wave_id.isNotBlank()) result[row.wave_id] = row
+        }
+        val missingUuids = cleanIds.filter { it !in result && SupabaseClient.isValidUuid(it) }
+        if (missingUuids.isNotEmpty()) {
+            val uuidIn = missingUuids.joinToString(",") { encode(it) }
+            val byPk = getRaw("profiles_waves?select=*&id=in.($uuidIn)")
+                .mapCatching { json.decodeFromString<List<JsonObject>>(it) }
+                .getOrDefault(emptyList())
+            byPk.forEach { obj ->
+                val pk = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val row = runCatching { json.decodeFromString<OwnerWaveRow>(obj.toString()) }.getOrNull()
+                if (row != null) {
+                    if (pk.isNotBlank()) result[pk] = row
+                    if (row.wave_id.isNotBlank()) result[row.wave_id] = row
+                }
+            }
+        }
+        return result
+    }
+
+    suspend fun fetchSingleOwnerWave(waveId: String): OwnerWaveRow? {
+        val clean = waveId.trim()
+        if (clean.isBlank()) return null
+        val byWaveId = getRaw("profiles_waves?select=*&wave_id=eq.${encode(clean)}&limit=1")
+            .mapCatching { json.decodeFromString<List<OwnerWaveRow>>(it).firstOrNull() }
+            .getOrNull()
+        if (byWaveId != null) return byWaveId
+        if (SupabaseClient.isValidUuid(clean)) {
+            return getRaw("profiles_waves?select=*&id=eq.${encode(clean)}&limit=1")
+                .mapCatching { json.decodeFromString<List<OwnerWaveRow>>(it).firstOrNull() }
+                .getOrNull()
+        }
+        return null
+    }
+
+    private suspend fun patchProfileWaveReturning(
+        waveId: String,
+        payloadJson: String
+    ): Result<OwnerWaveRow> {
+        val clean = waveId.trim()
+        if (clean.isBlank()) return Result.failure(IllegalArgumentException("Invalid wave ID"))
+        val primary = patchRaw(
+            "profiles_waves?wave_id=eq.${encode(clean)}",
+            payloadJson,
+            prefer = "return=representation"
+        )
+        primary.fold(
+            onSuccess = { (code, body) ->
+                if (code in 200..299) {
+                    val row = runCatching { json.decodeFromString<List<OwnerWaveRow>>(body).firstOrNull() }.getOrNull()
+                    if (row != null) return Result.success(row)
+                } else {
+                    return Result.failure(IllegalStateException("HTTP $code: ${body.take(180)}"))
+                }
+            },
+            onFailure = { return Result.failure(it) }
+        )
+        if (SupabaseClient.isValidUuid(clean)) {
+            val fallback = patchRaw(
+                "profiles_waves?id=eq.${encode(clean)}",
+                payloadJson,
+                prefer = "return=representation"
+            )
+            fallback.fold(
+                onSuccess = { (code, body) ->
+                    if (code in 200..299) {
+                        val row = runCatching { json.decodeFromString<List<OwnerWaveRow>>(body).firstOrNull() }.getOrNull()
+                        if (row != null) return Result.success(row)
+                    } else {
+                        return Result.failure(IllegalStateException("HTTP $code: ${body.take(180)}"))
+                    }
+                },
+                onFailure = { return Result.failure(it) }
+            )
+        }
+        return Result.failure(IllegalStateException("Wave update blocked or wave not found (check RLS policy)."))
+    }
+
+    suspend fun suspendWave(
+        waveId: String,
+        ownerId: String,
+        durationCode: String,
+        message: String
+    ): Result<OwnerWaveRow> {
+        val now = Instant.now()
+        val suspendedUntilIso = when (durationCode.trim().lowercase()) {
+            "1h" -> now.plusSeconds(3600L).toString()
+            "24h" -> now.plusSeconds(24L * 3600L).toString()
+            "168h" -> now.plusSeconds(168L * 3600L).toString()
+            "720h" -> now.plusSeconds(720L * 3600L).toString()
+            "forever", "permanent" -> "2099-12-31T23:59:59Z"
+            else -> now.plusSeconds(24L * 3600L).toString()
+        }
+        val cleanOwner = ownerId.trim().removePrefix("peep_")
+        val payload = buildJsonObject {
+            put("suspended_until", suspendedUntilIso)
+            put("suspension_message", message.trim())
+            put("suspended_at", now.toString())
+            if (SupabaseClient.isValidUuid(cleanOwner)) {
+                put("suspended_by", cleanOwner)
+            } else {
+                put("suspended_by", JsonNull)
+            }
+            put("appeal_message", JsonNull)
+            put("appeal_at", JsonNull)
+            put("appeal_status", JsonNull)
+            put("appeal_reply", JsonNull)
+        }.toString()
+        return patchProfileWaveReturning(waveId, payload)
+    }
+
+    suspend fun unsuspendWave(
+        waveId: String,
+        setAppealApproved: Boolean = false,
+        replyMessage: String = "Your wave has been unsuspended"
+    ): Result<OwnerWaveRow> {
+        val payload = buildJsonObject {
+            put("suspended_until", JsonNull)
+            put("suspension_message", JsonNull)
+            put("suspended_at", JsonNull)
+            put("suspended_by", JsonNull)
+            if (setAppealApproved) {
+                put("appeal_status", "approved")
+                put("appeal_reply", replyMessage.trim().ifBlank { "Your wave has been unsuspended" })
+            }
+        }.toString()
+        return patchProfileWaveReturning(waveId, payload)
+    }
+
+    suspend fun rejectWaveAppeal(
+        waveId: String,
+        replyMessage: String
+    ): Result<OwnerWaveRow> {
+        val payload = buildJsonObject {
+            put("appeal_status", "rejected")
+            put("appeal_reply", replyMessage.trim())
+        }.toString()
+        return patchProfileWaveReturning(waveId, payload)
+    }
+
+    suspend fun submitWaveAppeal(
+        waveId: String,
+        appealMessage: String
+    ): Result<OwnerWaveRow> = withContext(Dispatchers.IO) {
+        val cleanWaveId = waveId.trim()
+        val cleanMsg = appealMessage.trim()
+        if (cleanWaveId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid wave ID"))
+        }
+        if (cleanMsg.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Please enter an appeal message"))
+        }
+        val payload = buildJsonObject {
+            put("wave_id", cleanWaveId)
+            put("message", cleanMsg)
+        }.toString()
+        postRaw("rpc/submit_wave_appeal", payload, prefer = "return=representation").mapCatching { (code, body) ->
+            if (code !in 200..299) {
+                error("Could not submit appeal (HTTP $code): ${body.take(180)}")
+            }
+            val trimmed = body.trim()
+            val parsed = runCatching {
+                when {
+                    trimmed.startsWith("[") -> json.decodeFromString<List<OwnerWaveRow>>(trimmed).firstOrNull()
+                    trimmed.startsWith("{") -> json.decodeFromString<OwnerWaveRow>(trimmed)
+                    else -> null
+                }
+            }.getOrNull()
+            parsed ?: fetchSingleOwnerWave(cleanWaveId) ?: OwnerWaveRow(
+                wave_id = cleanWaveId,
+                appeal_message = cleanMsg,
+                appeal_at = Instant.now().toString(),
+                appeal_status = "pending"
+            )
+        }
     }
 
     suspend fun fetchWaveFollowerIds(waveId: String, limit: Int = 100): List<String> {

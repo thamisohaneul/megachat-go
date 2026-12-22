@@ -71,8 +71,12 @@ object MaintenanceManager {
     private const val MAX_BROADCASTS = 100
 
     const val TYPE_MAINTENANCE = "maintenance"
+    const val TYPE_MAINTENANCE_WARNING = "maintenance_warning"
+    const val TYPE_PRESET_WARNING = "preset_warning"
     const val TYPE_MAINTENANCE_DONE = "maintenance_done"
+    const val TYPE_PRESET_DONE = "preset_done"
     const val TYPE_ANNOUNCEMENT = "announcement"
+    const val TYPE_OFFICIAL_ANNOUNCEMENT = "official_announcement"
 
     const val DEFAULT_TITLE = "🛠️ MegaChat Go Maintenance"
     const val DEFAULT_MESSAGE =
@@ -141,23 +145,33 @@ object MaintenanceManager {
 
     fun isBroadcastPushType(rawType: String?): Boolean {
         return when (rawType?.trim()?.lowercase()) {
-            TYPE_MAINTENANCE, TYPE_MAINTENANCE_DONE, TYPE_ANNOUNCEMENT -> true
+            TYPE_MAINTENANCE,
+            TYPE_MAINTENANCE_WARNING,
+            TYPE_PRESET_WARNING,
+            TYPE_MAINTENANCE_DONE,
+            TYPE_PRESET_DONE,
+            TYPE_ANNOUNCEMENT,
+            TYPE_OFFICIAL_ANNOUNCEMENT -> true
             else -> false
         }
     }
 
     fun isMaintenanceBroadcastType(rawType: String?): Boolean {
         return when (rawType?.trim()?.lowercase()) {
-            TYPE_MAINTENANCE, TYPE_MAINTENANCE_DONE -> true
+            TYPE_MAINTENANCE,
+            TYPE_MAINTENANCE_WARNING,
+            TYPE_PRESET_WARNING,
+            TYPE_MAINTENANCE_DONE,
+            TYPE_PRESET_DONE -> true
             else -> false
         }
     }
 
     fun broadcastIconEmoji(rawType: String?): String {
         return when (rawType?.trim()?.lowercase()) {
-            TYPE_MAINTENANCE -> "🛠️"
-            TYPE_MAINTENANCE_DONE -> "✅"
-            TYPE_ANNOUNCEMENT -> "📢"
+            TYPE_MAINTENANCE, TYPE_MAINTENANCE_WARNING, TYPE_PRESET_WARNING -> "🛠️"
+            TYPE_MAINTENANCE_DONE, TYPE_PRESET_DONE -> "✅"
+            TYPE_ANNOUNCEMENT, TYPE_OFFICIAL_ANNOUNCEMENT -> "📢"
             else -> "📢"
         }
     }

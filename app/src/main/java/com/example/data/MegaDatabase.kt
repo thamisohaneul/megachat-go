@@ -36,7 +36,7 @@ class MegaTypeConverters {
         UserAppearanceEntity::class,
         PostCommentEntity::class
     ],
-    version = 34,
+    version = 35,
     exportSchema = false
 )
 @TypeConverters(MegaTypeConverters::class)

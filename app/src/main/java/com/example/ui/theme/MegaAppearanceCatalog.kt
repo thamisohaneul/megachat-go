@@ -68,14 +68,16 @@ object MegaPremiumHelper {
 enum class AppearanceTier {
     FREE,
     PREMIUM,
-    OWNER
+    OWNER,
+    LAUNCH_GIFT
 }
 
 enum class ThemeSection {
     UNIQUE_COLORS,
     LANDSCAPE,
     PREMIUM,
-    OWNER
+    OWNER,
+    LAUNCH_GIFT
 }
 
 data class MegaChatThemeSpec(
@@ -124,7 +126,9 @@ enum class BubbleShapeKind {
     TECH_SQUARE,
     HEART_PILL,
     SHELL_EDGE,
-    DOTTED_HEART_PILL
+    DOTTED_HEART_PILL,
+    NOEL_DIAMOND_FACET,
+    CHRISTMAS_STAR_GLASS
 }
 
 enum class BorderEffectKind {
@@ -155,7 +159,9 @@ enum class BorderEffectKind {
     SHADOW_AURA,
     SOLAR_RAYS,
     SWIRL,
-    RIBBON
+    RIBBON,
+    NOEL_DIAMOND,
+    CHRISTMAS_STAR_CONSTELLATION
 }
 
 data class MegaBubbleStyleSpec(
@@ -181,6 +187,83 @@ object MegaAppearanceCatalog {
     const val DEFAULT_COMMENT_BUBBLE_ID = "default"
     const val OWNER_DEFAULT_CHAT_BUBBLE_ID = "owner_spiderweb"
     const val OWNER_DEFAULT_COMMENT_BUBBLE_ID = "owner_comment_spiderweb"
+
+    // Exact Launch Gift IDs
+    const val LAUNCH_GIFT_CHAT_BUBBLE_ID = "noel_diamond"
+    const val LAUNCH_GIFT_COMMENT_BUBBLE_ID = "christmas_star"
+    const val LAUNCH_GIFT_THEME_LIGHTNING_ID = "launch_lightning_live"
+    const val LAUNCH_GIFT_THEME_AURORA_ID = "beyond_limits_aurora_live"
+
+    val launchGiftThemes: List<MegaChatThemeSpec> = listOf(
+        MegaChatThemeSpec(
+            id = LAUNCH_GIFT_THEME_LIGHTNING_ID,
+            name = "Launch Lightning",
+            section = ThemeSection.LAUNCH_GIFT,
+            tier = AppearanceTier.LAUNCH_GIFT,
+            bgTopHex = 0xFF0A0B24L,
+            bgBottomHex = 0xFF26094DL,
+            darkBgTopHex = 0xFF07071BL,
+            darkBgBottomHex = 0xFF1A0538L,
+            accentStartHex = 0xFF4A0E8AL,
+            accentEndHex = 0xFFD8B4FEL,
+            isLiveGradient = true
+        ),
+        MegaChatThemeSpec(
+            id = LAUNCH_GIFT_THEME_AURORA_ID,
+            name = "Beyond Limits Aurora",
+            section = ThemeSection.LAUNCH_GIFT,
+            tier = AppearanceTier.LAUNCH_GIFT,
+            bgTopHex = 0xFF08051DL,
+            bgBottomHex = 0xFF220A48L,
+            darkBgTopHex = 0xFF050314L,
+            darkBgBottomHex = 0xFF160530L,
+            accentStartHex = 0xFF4A0E8AL,
+            accentEndHex = 0xFFC084FCL,
+            isLiveGradient = true
+        )
+    )
+
+    val noelDiamondChatBubble = MegaBubbleStyleSpec(
+        id = LAUNCH_GIFT_CHAT_BUBBLE_ID,
+        name = "Noël Diamond",
+        tier = AppearanceTier.LAUNCH_GIFT,
+        isCommentStyle = false,
+        gradientColorsHex = listOf(0xFF4A0E8AL, 0xFF6D28D9L, 0xFFB8860BL, 0xFFE6BE4AL),
+        borderColorsHex = listOf(0xFFFDE68AL, 0xFFFFFFFFL, 0xFFD4AF37L),
+        shapeKind = BubbleShapeKind.NOEL_DIAMOND_FACET,
+        borderEffect = BorderEffectKind.NOEL_DIAMOND,
+        useLightText = true,
+        animDurationMs = 2800
+    )
+
+    val christmasStarCommentBubble = MegaBubbleStyleSpec(
+        id = LAUNCH_GIFT_COMMENT_BUBBLE_ID,
+        name = "Christmas Star",
+        tier = AppearanceTier.LAUNCH_GIFT,
+        isCommentStyle = true,
+        gradientColorsHex = listOf(0xE62E0959L, 0xEB4A0E8AL, 0xE63B0A75L),
+        borderColorsHex = listOf(0xFFFDE047L, 0xFFD4AF37L, 0xFFFFF7D6L),
+        shapeKind = BubbleShapeKind.CHRISTMAS_STAR_GLASS,
+        borderEffect = BorderEffectKind.CHRISTMAS_STAR_CONSTELLATION,
+        useLightText = true,
+        animDurationMs = 2900
+    )
+
+    val launchGiftChatBubbles: List<MegaBubbleStyleSpec> = listOf(noelDiamondChatBubble)
+    val launchGiftCommentBubbles: List<MegaBubbleStyleSpec> = listOf(christmasStarCommentBubble)
+
+    fun isLaunchGiftClaimed(claimedAt: String?): Boolean {
+        val raw = claimedAt?.trim().orEmpty()
+        return raw.isNotBlank() && !raw.equals("null", ignoreCase = true)
+    }
+
+    fun isLaunchGiftItemId(rawId: String?): Boolean {
+        val clean = rawId?.trim()?.lowercase().orEmpty()
+        return clean == LAUNCH_GIFT_CHAT_BUBBLE_ID ||
+            clean == LAUNCH_GIFT_COMMENT_BUBBLE_ID ||
+            clean == LAUNCH_GIFT_THEME_LIGHTNING_ID ||
+            clean == LAUNCH_GIFT_THEME_AURORA_ID
+    }
 
     // -------------------------------------------------------------------------
     // CHAT THEMES: 9 Unique Colors + 12 Landscapes (FREE) + 20 Premium
@@ -311,7 +394,7 @@ object MegaAppearanceCatalog {
         MegaChatThemeSpec("owner_theme_holographic_cosmos", "Holographic Cosmos", ThemeSection.OWNER, AppearanceTier.OWNER, 0xFF3B0764L, 0xFFBE185DL, 0xFF1B0330L, 0xFF0F274AL, 0xFFE879F9L, 0xFF38BDF8L, isLiveGradient = true)
     )
 
-    val allThemes: List<MegaChatThemeSpec> = uniqueColorThemes + landscapeThemes + premiumThemes + ownerThemes
+    val allThemes: List<MegaChatThemeSpec> = launchGiftThemes + uniqueColorThemes + landscapeThemes + premiumThemes + ownerThemes
 
     fun findThemeById(rawId: String?): MegaChatThemeSpec {
         val clean = rawId?.trim().orEmpty()
@@ -331,6 +414,7 @@ object MegaAppearanceCatalog {
     /**
      * Resolves the effective chat theme to render on screen.
      * - Free themes always apply.
+     * - Launch Gift themes apply when claimed OR when displayed as a shared chat theme (For everyone).
      * - Premium themes apply only if user is actively premium (verified_until in future OR is_owner).
      * - Owner themes apply only when isOwner == true.
      * - Expired premium keeps saved ID in DB/prefs but renders Classic Clean until renewed.
@@ -338,11 +422,17 @@ object MegaAppearanceCatalog {
     fun resolveEffectiveTheme(
         savedThemeId: String?,
         isPremium: Boolean,
-        isOwner: Boolean = false
+        isOwner: Boolean = false,
+        isLaunchGiftClaimed: Boolean = false,
+        allowSharedLaunchGift: Boolean = true
     ): MegaChatThemeSpec {
         val spec = findThemeById(savedThemeId)
         return when (spec.tier) {
             AppearanceTier.FREE -> spec
+            AppearanceTier.LAUNCH_GIFT -> {
+                if (isLaunchGiftClaimed || allowSharedLaunchGift) spec
+                else uniqueColorThemes.first { it.id == DEFAULT_THEME_ID }
+            }
             AppearanceTier.PREMIUM -> {
                 if (isPremium || isOwner) spec else uniqueColorThemes.first { it.id == DEFAULT_THEME_ID }
             }
@@ -548,7 +638,8 @@ object MegaAppearanceCatalog {
     fun findChatBubbleById(rawId: String?): MegaBubbleStyleSpec {
         val clean = rawId?.trim().orEmpty()
         if (clean.isBlank() || clean.equals("default", ignoreCase = true)) return defaultChatBubble
-        return premiumChatBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        return launchGiftChatBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+            ?: premiumChatBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
             ?: ownerChatBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
             ?: defaultChatBubble
     }
@@ -560,7 +651,8 @@ object MegaAppearanceCatalog {
         if (clean.equals("owner_spiderweb", ignoreCase = true)) {
             return ownerCommentBubbles.first { it.id == OWNER_DEFAULT_COMMENT_BUBBLE_ID }
         }
-        return premiumCommentBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+        return launchGiftCommentBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
+            ?: premiumCommentBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
             ?: ownerCommentBubbles.firstOrNull { it.id.equals(clean, ignoreCase = true) }
             ?: defaultCommentBubble
     }
@@ -571,18 +663,23 @@ object MegaAppearanceCatalog {
     fun resolveOutgoingChatBubbleId(
         savedBubbleId: String?,
         isPremium: Boolean,
-        isOwner: Boolean
+        isOwner: Boolean,
+        isLaunchGiftClaimed: Boolean = false
     ): String {
         val clean = savedBubbleId?.trim().orEmpty()
+        val found = findChatBubbleById(clean)
+        if (found.tier == AppearanceTier.LAUNCH_GIFT) {
+            return if (isLaunchGiftClaimed) found.id else {
+                if (isOwner) OWNER_DEFAULT_CHAT_BUBBLE_ID else DEFAULT_CHAT_BUBBLE_ID
+            }
+        }
         if (isOwner) {
             if (clean.isBlank() || clean.equals("default", ignoreCase = true)) {
                 return OWNER_DEFAULT_CHAT_BUBBLE_ID
             }
-            val found = findChatBubbleById(clean)
             return found.id
         }
         if (isPremium) {
-            val found = findChatBubbleById(clean)
             return if (found.tier == AppearanceTier.OWNER) DEFAULT_CHAT_BUBBLE_ID else found.id
         }
         return DEFAULT_CHAT_BUBBLE_ID
@@ -594,18 +691,23 @@ object MegaAppearanceCatalog {
     fun resolveOutgoingCommentBubbleId(
         savedBubbleId: String?,
         isPremium: Boolean,
-        isOwner: Boolean
+        isOwner: Boolean,
+        isLaunchGiftClaimed: Boolean = false
     ): String {
         val clean = savedBubbleId?.trim().orEmpty()
+        val found = findCommentBubbleById(clean)
+        if (found.tier == AppearanceTier.LAUNCH_GIFT) {
+            return if (isLaunchGiftClaimed) found.id else {
+                if (isOwner) OWNER_DEFAULT_COMMENT_BUBBLE_ID else DEFAULT_COMMENT_BUBBLE_ID
+            }
+        }
         if (isOwner) {
             if (clean.isBlank() || clean.equals("default", ignoreCase = true)) {
                 return OWNER_DEFAULT_COMMENT_BUBBLE_ID
             }
-            val found = findCommentBubbleById(clean)
             return found.id
         }
         if (isPremium) {
-            val found = findCommentBubbleById(clean)
             return if (found.tier == AppearanceTier.OWNER) DEFAULT_COMMENT_BUBBLE_ID else found.id
         }
         return DEFAULT_COMMENT_BUBBLE_ID
@@ -655,28 +757,40 @@ object MegaAppearanceCatalog {
     fun resolveEffectivePickerChatBubbleId(
         savedBubbleId: String?,
         isPremium: Boolean,
-        isOwner: Boolean
+        isOwner: Boolean,
+        isLaunchGiftClaimed: Boolean = false
     ): String {
         val clean = savedBubbleId?.trim().orEmpty()
+        val spec = findChatBubbleById(clean)
+        if (spec.tier == AppearanceTier.LAUNCH_GIFT) {
+            return if (isLaunchGiftClaimed) spec.id else {
+                if (isOwner) OWNER_DEFAULT_CHAT_BUBBLE_ID else DEFAULT_CHAT_BUBBLE_ID
+            }
+        }
         if (isOwner) {
-            return if (clean.isBlank()) OWNER_DEFAULT_CHAT_BUBBLE_ID else findChatBubbleById(clean).id
+            return if (clean.isBlank()) OWNER_DEFAULT_CHAT_BUBBLE_ID else spec.id
         }
         if (!isPremium) return DEFAULT_CHAT_BUBBLE_ID
-        val spec = findChatBubbleById(clean)
         return if (spec.tier == AppearanceTier.OWNER) DEFAULT_CHAT_BUBBLE_ID else spec.id
     }
 
     fun resolveEffectivePickerCommentBubbleId(
         savedBubbleId: String?,
         isPremium: Boolean,
-        isOwner: Boolean
+        isOwner: Boolean,
+        isLaunchGiftClaimed: Boolean = false
     ): String {
         val clean = savedBubbleId?.trim().orEmpty()
+        val spec = findCommentBubbleById(clean)
+        if (spec.tier == AppearanceTier.LAUNCH_GIFT) {
+            return if (isLaunchGiftClaimed) spec.id else {
+                if (isOwner) OWNER_DEFAULT_COMMENT_BUBBLE_ID else DEFAULT_COMMENT_BUBBLE_ID
+            }
+        }
         if (isOwner) {
-            return if (clean.isBlank()) OWNER_DEFAULT_COMMENT_BUBBLE_ID else findCommentBubbleById(clean).id
+            return if (clean.isBlank()) OWNER_DEFAULT_COMMENT_BUBBLE_ID else spec.id
         }
         if (!isPremium) return DEFAULT_COMMENT_BUBBLE_ID
-        val spec = findCommentBubbleById(clean)
         return if (spec.tier == AppearanceTier.OWNER) DEFAULT_COMMENT_BUBBLE_ID else spec.id
     }
 }

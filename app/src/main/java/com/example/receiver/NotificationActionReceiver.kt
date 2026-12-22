@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
+import com.example.audio.CallAudioCleanupHelper
 import com.example.audio.CallRingtoneController
 import com.example.data.MegaDatabase
 import com.example.network.SupabaseClient
@@ -86,11 +87,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val roomName = intent.getStringExtra("room_name").orEmpty()
                 if (callId.isNotBlank()) com.example.ui.components.ringingCallIds.remove(callId.trim())
                 if (roomName.isNotBlank()) com.example.ui.components.ringingCallIds.remove(roomName.trim())
-                CallRingtoneController.stop()
                 com.example.telecom.IncomingCallTimeoutCoordinator.cancel(callId, roomName)
                 com.example.telecom.MegaCallTelecomManager.markCallEnded(callId, roomName)
-                MegaCallNotificationHelper.cancelIncomingCallNotification(context, callId, roomName)
-                MegaCallNotificationHelper.cancelOngoingCallNotification(context)
+                CallAudioCleanupHelper.cleanupCallResources(context.applicationContext, callId, roomName)
                 CallActionEventBus.emit(CallIntentAction.EndOngoing)
                 if (callId.isNotBlank()) {
                     val pendingResult = goAsync()

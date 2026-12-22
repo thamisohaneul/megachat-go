@@ -66,6 +66,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CameraAlt
@@ -3308,6 +3309,8 @@ fun FullScreenForwardPhotoScreen(
         val lowerHandle = chat.handle.lowercase()
         val lowerId = chat.id.lowercase()
         return chat.isAiBot ||
+            chat.id == com.example.network.OFFICIAL_CHAT_ID ||
+            com.example.network.OfficialChannelApi.isOfficialUsername(chat.handle) ||
             lowerId == "chat_mega_ai" ||
             lowerId.contains("mega_ai") ||
             lowerId.contains("copilot") ||
@@ -4157,12 +4160,46 @@ fun FullScreenPeepChatThemeScreen(
     currentCommentBubbleId: String = "default",
     isPremium: Boolean = false,
     isOwner: Boolean = false,
+    launchGiftClaimed: Boolean = false,
+    launchGiftSettings: com.example.network.LaunchGiftSettings? = null,
+    isOfficialAccount: Boolean = false,
+    onOpenLaunchGift: () -> Unit = {},
     onSelectChatBubble: (String) -> Unit = {},
     onSelectCommentBubble: (String) -> Unit = {},
     onOpenBenefits: () -> Unit = {},
     onApplyAll: ((themeId: String, chatBubbleId: String, commentBubbleId: String) -> Unit)? = null
 ) {
     BackHandler(onBack = onClose)
+    val context = LocalContext.current
+    val handleLockedLaunchGiftTap: () -> Unit = {
+        when {
+            isOfficialAccount -> {
+                Toast.makeText(context, "Official account cannot claim Launch Gift", Toast.LENGTH_SHORT).show()
+            }
+            isOwner || launchGiftSettings?.isInsideWindow() == true -> {
+                onOpenLaunchGift()
+            }
+            launchGiftSettings?.isAfterEndDate() == true -> {
+                Toast.makeText(context, "Launch Gift has ended", Toast.LENGTH_SHORT).show()
+            }
+            launchGiftSettings?.isBeforeStartDate() == true -> {
+                Toast.makeText(
+                    context,
+                    launchGiftSettings.formattedPickerRangeLabel(),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            else -> {
+                Toast.makeText(context, "Launch Gift is currently unavailable", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val launchGiftLockedLabel = remember(launchGiftSettings) {
+        launchGiftSettings?.formattedPickerRangeLabel() ?: "Launch Gift"
+    }
+    val showLaunchGiftBanner = !launchGiftClaimed &&
+        !isOfficialAccount &&
+        ((launchGiftSettings != null && launchGiftSettings.isInsideWindow()) || isOwner)
     val initialThemeId = remember(currentThemeId) {
         com.example.ui.theme.MegaAppearanceCatalog.findThemeById(currentThemeId).id
     }
@@ -4224,6 +4261,11 @@ fun FullScreenPeepChatThemeScreen(
             initialDarkMode = isDarkMode,
             isPremium = isPremium,
             isOwner = isOwner,
+            isLaunchGiftClaimed = launchGiftClaimed,
+            onOpenLaunchGift = {
+                activePreview = null
+                handleLockedLaunchGiftTap()
+            },
             onBack = { activePreview = null },
             onApplyTheme = { chosenThemeId ->
                 selectedPreviewTheme = chosenThemeId
@@ -4295,6 +4337,71 @@ fun FullScreenPeepChatThemeScreen(
                         fontSize = 12.sp,
                         color = DeepPurplePrimary
                     )
+                }
+            }
+
+            if (isGlobalAppearance && showLaunchGiftBanner) {
+                Surface(
+                    onClick = { handleLockedLaunchGiftTap() },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, Color(0xFFD4AF37).copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("appearance_launch_gift_banner")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(Color(0xFF340B63), Color(0xFF4A0E8A), Color(0xFF6D28D9))
+                                )
+                            )
+                            .padding(horizontal = 14.dp, vertical = 11.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CardGiftcard,
+                                contentDescription = "Launch Gift",
+                                tint = Color(0xFFFDE047),
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "\uD83C\uDF81 Launch Gift",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = launchGiftSettings?.formattedRange()?.takeIf { it.isNotBlank() }
+                                        ?.let { "Claim free bubbles & live themes • $it" }
+                                        ?: "Claim your free Christmas Launch Gift",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFE9D5FF),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = Color(0xFFFDE047),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "Open",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF2E0959),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -4710,6 +4817,137 @@ fun FullScreenPeepChatThemeScreen(
                 }
             }
 
+            // LAUNCH GIFT LIVE THEMES (2)
+            val launchGiftThemes = remember { com.example.ui.theme.MegaAppearanceCatalog.launchGiftThemes }
+            if (launchGiftThemes.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "\uD83C\uDF81 Launch Gift",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = if (launchGiftClaimed) Color(0xFFD4AF37).copy(alpha = 0.22f) else DeepPurplePrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = if (launchGiftClaimed) "\uD83C\uDF81 Launch Gift" else launchGiftLockedLabel,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (launchGiftClaimed && isDarkMode) Color(0xFFFDE047) else DeepPurplePrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("chat_theme_launch_gift_grid")
+                ) {
+                    launchGiftThemes.forEachIndexed { idx, themeSpec ->
+                        val isSelected = selectedPreviewTheme == themeSpec.id
+                        val locked = !launchGiftClaimed
+                        Surface(
+                            onClick = {
+                                if (locked) {
+                                    handleLockedLaunchGiftTap()
+                                } else {
+                                    activePreview = AppearancePreviewRequest(
+                                        kind = AppearancePreviewKind.THEME,
+                                        initialIndex = idx,
+                                        themes = launchGiftThemes
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(92.dp)
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.2.dp,
+                                    color = if (isSelected) DeepPurplePrimary else Color(0xFFD4AF37).copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .testTag("chat_theme_launch_gift_${themeSpec.id}")
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                ChatWallpaperBackground(
+                                    chatBackgroundId = themeSpec.id,
+                                    isDarkMode = isDarkMode,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(
+                                                    Color.Black.copy(alpha = if (locked) 0.20f else 0.05f),
+                                                    Color.Black.copy(alpha = 0.68f)
+                                                )
+                                            )
+                                        )
+                                        .padding(8.dp)
+                                ) {
+                                    if (locked) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CardGiftcard,
+                                            contentDescription = "Launch Gift locked",
+                                            tint = Color(0xFFFDE047),
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .align(Alignment.TopEnd)
+                                        )
+                                    } else if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = Color.White,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .align(Alignment.TopEnd)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.align(Alignment.BottomStart)) {
+                                        Text(
+                                            text = if (locked) launchGiftLockedLabel else "\uD83C\uDF81 Launch Gift",
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFFFDE68A),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = themeSpec.name,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    repeat((2 - launchGiftThemes.size).coerceAtLeast(0)) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
             if (isOwner && ownerThemes.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
@@ -4845,8 +5083,10 @@ fun FullScreenPeepChatThemeScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val launchGiftChatBubbles = remember { com.example.ui.theme.MegaAppearanceCatalog.launchGiftChatBubbles }
             val chatBubbleRows = buildList {
                 add(com.example.ui.theme.MegaAppearanceCatalog.defaultChatBubble)
+                addAll(launchGiftChatBubbles)
                 addAll(premiumChatBubbles)
             }
 
@@ -4864,21 +5104,31 @@ fun FullScreenPeepChatThemeScreen(
                     ) {
                         rowItems.forEach { bubbleSpec ->
                             val isSelected = selectedChatBubble == bubbleSpec.id
-                            val locked = bubbleSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPremium
+                            val isGiftBubble = bubbleSpec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT
+                            val locked = (bubbleSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPremium) ||
+                                (isGiftBubble && !launchGiftClaimed)
                             Surface(
                                 onClick = {
-                                    val idx = chatBubbleRows.indexOfFirst { it.id == bubbleSpec.id }.coerceAtLeast(0)
-                                    activePreview = AppearancePreviewRequest(
-                                        kind = AppearancePreviewKind.CHAT_BUBBLE,
-                                        initialIndex = idx,
-                                        bubbles = chatBubbleRows
-                                    )
+                                    if (isGiftBubble && !launchGiftClaimed) {
+                                        handleLockedLaunchGiftTap()
+                                    } else {
+                                        val idx = chatBubbleRows.indexOfFirst { it.id == bubbleSpec.id }.coerceAtLeast(0)
+                                        activePreview = AppearancePreviewRequest(
+                                            kind = AppearancePreviewKind.CHAT_BUBBLE,
+                                            initialIndex = idx,
+                                            bubbles = chatBubbleRows
+                                        )
+                                    }
                                 },
                                 color = if (isDarkMode) Color(0xFF1A1230) else Color(0xFFF6F3FD),
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) DeepPurplePrimary else DeepPurplePrimary.copy(alpha = 0.22f)
+                                    color = when {
+                                        isSelected -> DeepPurplePrimary
+                                        isGiftBubble -> Color(0xFFD4AF37).copy(alpha = 0.55f)
+                                        else -> DeepPurplePrimary.copy(alpha = 0.22f)
+                                    }
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -4906,7 +5156,7 @@ fun FullScreenPeepChatThemeScreen(
                                             .padding(horizontal = 8.dp)
                                     ) {
                                         Text(
-                                            text = "Hey! 💜",
+                                            text = "Hey! \uD83D\uDC9C",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = Color.White,
@@ -4914,9 +5164,9 @@ fun FullScreenPeepChatThemeScreen(
                                         )
                                         if (locked) {
                                             Icon(
-                                                imageVector = Icons.Filled.Lock,
+                                                imageVector = if (isGiftBubble) Icons.Filled.CardGiftcard else Icons.Filled.Lock,
                                                 contentDescription = "Locked",
-                                                tint = Color.White.copy(alpha = 0.92f),
+                                                tint = if (isGiftBubble) Color(0xFFFDE047) else Color.White.copy(alpha = 0.92f),
                                                 modifier = Modifier
                                                     .size(13.dp)
                                                     .align(Alignment.TopEnd)
@@ -4932,7 +5182,16 @@ fun FullScreenPeepChatThemeScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (locked) {
+                                    if (isGiftBubble) {
+                                        Text(
+                                            text = if (locked) launchGiftLockedLabel else "\uD83C\uDF81 Launch Gift",
+                                            fontSize = 9.sp,
+                                            color = if (isDarkMode) Color(0xFFFDE047) else DeepPurplePrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else if (locked) {
                                         Text(
                                             text = "Premium",
                                             fontSize = 9.5.sp,
@@ -5100,8 +5359,10 @@ fun FullScreenPeepChatThemeScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            val launchGiftCommentBubbles = remember { com.example.ui.theme.MegaAppearanceCatalog.launchGiftCommentBubbles }
             val commentBubbleRows = buildList {
                 add(com.example.ui.theme.MegaAppearanceCatalog.defaultCommentBubble)
+                addAll(launchGiftCommentBubbles)
                 addAll(premiumCommentBubbles)
             }
 
@@ -5119,21 +5380,31 @@ fun FullScreenPeepChatThemeScreen(
                     ) {
                         rowItems.forEach { bubbleSpec ->
                             val isSelected = selectedCommentBubble == bubbleSpec.id
-                            val locked = bubbleSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPremium
+                            val isGiftBubble = bubbleSpec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT
+                            val locked = (bubbleSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPremium) ||
+                                (isGiftBubble && !launchGiftClaimed)
                             Surface(
                                 onClick = {
-                                    val idx = commentBubbleRows.indexOfFirst { it.id == bubbleSpec.id }.coerceAtLeast(0)
-                                    activePreview = AppearancePreviewRequest(
-                                        kind = AppearancePreviewKind.COMMENT_BUBBLE,
-                                        initialIndex = idx,
-                                        bubbles = commentBubbleRows
-                                    )
+                                    if (isGiftBubble && !launchGiftClaimed) {
+                                        handleLockedLaunchGiftTap()
+                                    } else {
+                                        val idx = commentBubbleRows.indexOfFirst { it.id == bubbleSpec.id }.coerceAtLeast(0)
+                                        activePreview = AppearancePreviewRequest(
+                                            kind = AppearancePreviewKind.COMMENT_BUBBLE,
+                                            initialIndex = idx,
+                                            bubbles = commentBubbleRows
+                                        )
+                                    }
                                 },
                                 color = if (isDarkMode) Color(0xFF1A1230) else Color(0xFFF6F3FD),
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) DeepPurplePrimary else DeepPurplePrimary.copy(alpha = 0.22f)
+                                    color = when {
+                                        isSelected -> DeepPurplePrimary
+                                        isGiftBubble -> Color(0xFFD4AF37).copy(alpha = 0.55f)
+                                        else -> DeepPurplePrimary.copy(alpha = 0.22f)
+                                    }
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -5163,9 +5434,9 @@ fun FullScreenPeepChatThemeScreen(
                                         )
                                         if (locked) {
                                             Icon(
-                                                imageVector = Icons.Filled.Lock,
+                                                imageVector = if (isGiftBubble) Icons.Filled.CardGiftcard else Icons.Filled.Lock,
                                                 contentDescription = "Locked",
-                                                tint = Color.White,
+                                                tint = if (isGiftBubble) Color(0xFFFDE047) else Color.White,
                                                 modifier = Modifier
                                                     .size(13.dp)
                                                     .align(Alignment.TopEnd)
@@ -5181,7 +5452,16 @@ fun FullScreenPeepChatThemeScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (locked) {
+                                    if (isGiftBubble) {
+                                        Text(
+                                            text = if (locked) launchGiftLockedLabel else "\uD83C\uDF81 Launch Gift",
+                                            fontSize = 9.sp,
+                                            color = if (isDarkMode) Color(0xFFFDE047) else DeepPurplePrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    } else if (locked) {
                                         Text(
                                             text = "Premium",
                                             fontSize = 9.5.sp,

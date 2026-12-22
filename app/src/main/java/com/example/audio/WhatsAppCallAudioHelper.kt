@@ -63,7 +63,8 @@ object WhatsAppCallAudioHelper {
     }
 
     /**
-     * Plays the iconic WhatsApp call end sound ("tu-tu" two descending beeps).
+     * Plays the iconic WhatsApp call end sound ("tu-tu" two descending beeps) using
+     * notification-event audio usage so it never pulls AudioManager back into in-call mode.
      */
     fun playCallEndSound() {
         stopOutgoingRinging()
@@ -74,9 +75,19 @@ object WhatsAppCallAudioHelper {
                 // Tone 2: 420Hz for 160ms
                 val beep2 = generateSineWavePcm(420.0, 160)
 
-                playPcmChunk(beep1, streamType = AudioManager.STREAM_VOICE_CALL)
+                playPcmChunk(
+                    pcmData = beep1,
+                    streamType = AudioManager.STREAM_NOTIFICATION,
+                    audioUsage = AudioAttributes.USAGE_NOTIFICATION_EVENT,
+                    audioContentType = AudioAttributes.CONTENT_TYPE_SONIFICATION
+                )
                 delay(70)
-                playPcmChunk(beep2, streamType = AudioManager.STREAM_VOICE_CALL)
+                playPcmChunk(
+                    pcmData = beep2,
+                    streamType = AudioManager.STREAM_NOTIFICATION,
+                    audioUsage = AudioAttributes.USAGE_NOTIFICATION_EVENT,
+                    audioContentType = AudioAttributes.CONTENT_TYPE_SONIFICATION
+                )
             } catch (e: Exception) {
                 Log.w(TAG, "Call end sound error: ${e.message}")
             }
@@ -121,7 +132,12 @@ object WhatsAppCallAudioHelper {
         return samples
     }
 
-    private fun playPcmChunk(pcmData: ShortArray, streamType: Int) {
+    private fun playPcmChunk(
+        pcmData: ShortArray,
+        streamType: Int,
+        audioUsage: Int = AudioAttributes.USAGE_VOICE_COMMUNICATION,
+        audioContentType: Int = AudioAttributes.CONTENT_TYPE_SPEECH
+    ) {
         val bufferSize = pcmData.size * 2
         var track: AudioTrack? = null
         try {
@@ -129,8 +145,8 @@ object WhatsAppCallAudioHelper {
                 AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .setUsage(audioUsage)
+                            .setContentType(audioContentType)
                             .build()
                     )
                     .setAudioFormat(

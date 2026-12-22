@@ -229,6 +229,7 @@ object MegaNavRoutes {
     const val ROUTE_VERIFY_P39_PAYMENT = "verify_p39_payment"
     const val ROUTE_VERIFICATION_INSIGHT = "verification_insight"
     const val ROUTE_OWNER_INSIGHTS = "owner_insights"
+    const val ROUTE_OFFICIAL_CHAT = "official_chat"
     const val ROUTE_USER_WARNINGS = "user_warnings"
     const val ROUTE_STORY_SELECT_MEDIA = "story_select_media"
     const val ROUTE_LIVE_SPECTRUM_STORY = "live_spectrum_story?mediaUris={mediaUris}&mediaType={mediaType}"
@@ -312,6 +313,27 @@ class MainActivity : ComponentActivity() {
 
     private val megaViewModel: MegaViewModel by viewModels()
     val supabase = SupabaseClient
+    private var isOpeningOverlaySettings: Boolean = false
+    private var pendingOverlayDialogOnResume: Boolean = false
+    private var lastOverlayPromptCallId: String? = null
+    internal val showOverlayPermissionPromptFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    internal fun launchOverlayPermissionSettings() {
+        isOpeningOverlaySettings = true
+        showOverlayPermissionPromptFlow.value = false
+        pendingOverlayDialogOnResume = false
+        runCatching {
+            val settingsIntent = Intent(
+                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(settingsIntent)
+        }.onFailure {
+            isOpeningOverlaySettings = false
+        }
+    }
 
     override fun onStart() {
         super.onStart()
@@ -320,10 +342,57 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isOpeningOverlaySettings = false
         com.example.services.CallFloatingOverlayService.hideOverlay(this)
+        if (pendingOverlayDialogOnResume) {
+            pendingOverlayDialogOnResume = false
+            if (megaViewModel.activeCall.value != null && !android.provider.Settings.canDrawOverlays(this)) {
+                showOverlayPermissionPromptFlow.value = true
+            }
+        }
         megaViewModel.refreshModerationState()
         lifecycleScope.launch {
             megaViewModel.evaluateMaintenanceOnEntry(allowBypassForOwnerLogin = true)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isChangingConfigurations || isOpeningOverlaySettings) return
+        val callState = megaViewModel.activeCall.value ?: return
+        com.example.services.NotificationForegroundService.startCallForeground(
+            context = this,
+            peerName = callState.chatName,
+            isVideo = callState.isVideo,
+            callId = callState.callId,
+            roomName = callState.roomName,
+            peerId = callState.peerId
+        )
+        megaViewModel.liveKitManager.ensureCallAudioActive()
+        com.example.services.CallOverlayBridge.updateState(
+            callState,
+            megaViewModel.liveKitManager.roomFlow.value,
+            megaViewModel.liveKitManager.localVideoTrack.value,
+            megaViewModel.liveKitManager.remoteVideoTrack.value
+        )
+        if (android.provider.Settings.canDrawOverlays(this)) {
+            com.example.services.CallFloatingOverlayService.showOverlay(this)
+        } else {
+            val prefs = getSharedPreferences("megachat_app_prefs", android.content.Context.MODE_PRIVATE)
+            val alreadyPrompted = prefs.getBoolean("has_prompted_overlay_permission", false)
+            val callKey = callState.callId.ifBlank { callState.roomName }
+            if (!alreadyPrompted && lastOverlayPromptCallId != callKey) {
+                prefs.edit().putBoolean("has_prompted_overlay_permission", true).apply()
+                lastOverlayPromptCallId = callKey
+                pendingOverlayDialogOnResume = true
+                runCatching {
+                    android.widget.Toast.makeText(
+                        this,
+                        "Allow MegaChat Go to show floating call over other apps",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
         }
     }
 
@@ -333,9 +402,17 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             megaViewModel.setUserRecentlyLeft()
             megaViewModel.autoEndLiveIfHostBackgrounded()
-            if (megaViewModel.activeCall.value != null) {
+            val callState = megaViewModel.activeCall.value
+            if (callState != null) {
+                com.example.services.NotificationForegroundService.startCallForeground(
+                    context = this,
+                    peerName = callState.chatName,
+                    isVideo = callState.isVideo,
+                    callId = callState.callId,
+                    roomName = callState.roomName,
+                    peerId = callState.peerId
+                )
                 megaViewModel.liveKitManager.ensureCallAudioActive()
-                val callState = megaViewModel.activeCall.value
                 val room = megaViewModel.liveKitManager.roomFlow.value
                 val localTrack = megaViewModel.liveKitManager.localVideoTrack.value
                 val remoteTrack = megaViewModel.liveKitManager.remoteVideoTrack.value
@@ -761,6 +838,15 @@ fun MegaChatGoApp(
     val activeChatId by megaViewModel.activeChatId.collectAsStateWithLifecycle()
     val showAuthScreen by megaViewModel.showAuthScreen.collectAsStateWithLifecycle()
     val userProfile by megaViewModel.userProfile.collectAsStateWithLifecycle()
+    val launchGiftSettings by megaViewModel.launchGiftSettings.collectAsStateWithLifecycle()
+    val showLaunchGiftScreen by megaViewModel.showLaunchGiftScreen.collectAsStateWithLifecycle()
+    val officialProfile by megaViewModel.officialProfile.collectAsStateWithLifecycle()
+    val officialSettings by megaViewModel.officialSettings.collectAsStateWithLifecycle()
+    val officialAnnouncements by megaViewModel.officialAnnouncements.collectAsStateWithLifecycle()
+    val officialReactions by megaViewModel.officialReactions.collectAsStateWithLifecycle()
+    val officialViewCounts by megaViewModel.officialViewCounts.collectAsStateWithLifecycle()
+    val officialForwardCounts by megaViewModel.officialForwardCounts.collectAsStateWithLifecycle()
+    val officialMuteState by megaViewModel.officialMuteState.collectAsStateWithLifecycle()
     val megaAiQuota by megaViewModel.megaAiQuota.collectAsStateWithLifecycle()
     val savedAccounts by megaViewModel.savedAccounts.collectAsStateWithLifecycle()
 
@@ -1070,9 +1156,76 @@ fun MegaChatGoApp(
             act.setTurnScreenOn(inCallFlow)
         }
     }
+    androidx.compose.runtime.DisposableEffect(megaViewModel) {
+        com.example.services.CallOverlayBridge.onToggleMute = { megaViewModel.toggleCallMicMute() }
+        com.example.services.CallOverlayBridge.onEndCall = { megaViewModel.endCall() }
+        com.example.services.CallOverlayBridge.onFlipCamera = { megaViewModel.flipCallCamera() }
+        com.example.services.CallOverlayBridge.onToggleSpeaker = { megaViewModel.toggleCallSpeaker() }
+        onDispose {
+            com.example.services.CallOverlayBridge.onToggleMute = null
+            com.example.services.CallOverlayBridge.onEndCall = null
+            com.example.services.CallOverlayBridge.onFlipCamera = null
+            com.example.services.CallOverlayBridge.onToggleSpeaker = null
+        }
+    }
+    LaunchedEffect(activeCall, liveKitRoom, liveKitLocalVideoTrack, liveKitRemoteVideoTrack) {
+        com.example.services.CallOverlayBridge.updateState(
+            state = activeCall,
+            r = liveKitRoom,
+            local = liveKitLocalVideoTrack,
+            remote = liveKitRemoteVideoTrack
+        )
+        if (activeCall == null) {
+            com.example.services.CallFloatingOverlayService.hideOverlay(context)
+        }
+    }
+    LaunchedEffect(activeCall != null) {
+        (view.context as? android.app.Activity)?.volumeControlStream = if (activeCall != null) {
+            android.media.AudioManager.STREAM_VOICE_CALL
+        } else {
+            android.media.AudioManager.USE_DEFAULT_STREAM_TYPE
+        }
+    }
+    val hostMainActivity = view.context as? MainActivity
+    val showOverlayPermissionDialog by (hostMainActivity?.showOverlayPermissionPromptFlow
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) })
+        .collectAsStateWithLifecycle()
+    if (showOverlayPermissionDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                hostMainActivity?.showOverlayPermissionPromptFlow?.value = false
+            },
+            title = { Text("Floating call bubble") },
+            text = { Text("Allow MegaChat Go to show floating call over other apps") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        hostMainActivity?.launchOverlayPermissionSettings()
+                    },
+                    modifier = Modifier.testTag("allow_overlay_permission_button")
+                ) {
+                    Text("Allow")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        hostMainActivity?.showOverlayPermissionPromptFlow?.value = false
+                        if (activeCall != null) {
+                            hostMainActivity?.moveTaskToBack(true)
+                        }
+                    },
+                    modifier = Modifier.testTag("dismiss_overlay_permission_button")
+                ) {
+                    Text("Not now")
+                }
+            }
+        )
+    }
     LaunchedEffect(userProfile.isAuthenticated, selectedTab) {
         if (userProfile.isAuthenticated && selectedTab == MegaBottomTab.CHATS) {
             megaViewModel.refreshCallHistory()
+            megaViewModel.checkAndTriggerLaunchGiftOnChatsOpen()
         }
     }
 
@@ -1179,6 +1332,7 @@ fun MegaChatGoApp(
         currentRoute == MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT ||
         currentRoute == MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT ||
         currentRoute == MegaNavRoutes.ROUTE_OWNER_INSIGHTS ||
+        currentRoute == MegaNavRoutes.ROUTE_OFFICIAL_CHAT ||
         currentRoute == MegaNavRoutes.ROUTE_USER_WARNINGS ||
         currentRoute == MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA ||
         currentRoute?.startsWith("live_spectrum_story") == true
@@ -1452,15 +1606,23 @@ fun MegaChatGoApp(
     }
 
     val navigateToChatRoom: (String) -> Unit = { chatId ->
-        val chat = mainChats.find { it.id == chatId }
-        val actualIsLocked = userProfile.lockedChatPins.containsKey(chatId)
-        
-        if (actualIsLocked && chat != null) {
-            chatPendingPinUnlock = chat
-        } else {
-            megaViewModel.openChatRoom(chatId)
-            navController.navigate(MegaNavRoutes.chatRoomRoute(chatId)) {
+        if (chatId == com.example.network.OFFICIAL_CHAT_ID) {
+            megaViewModel.markOfficialRead()
+            megaViewModel.refreshOfficialChannel()
+            navController.navigate(MegaNavRoutes.ROUTE_OFFICIAL_CHAT) {
                 launchSingleTop = true
+            }
+        } else {
+            val chat = mainChats.find { it.id == chatId }
+            val actualIsLocked = userProfile.lockedChatPins.containsKey(chatId)
+            
+            if (actualIsLocked && chat != null) {
+                chatPendingPinUnlock = chat
+            } else {
+                megaViewModel.openChatRoom(chatId)
+                navController.navigate(MegaNavRoutes.chatRoomRoute(chatId)) {
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -2360,6 +2522,36 @@ fun MegaChatGoApp(
                         }
                     }
                 ) { innerPadding ->
+                    androidx.activity.compose.BackHandler(enabled = activeCall != null) {
+                        val act = view.context as? MainActivity
+                        val curCall = activeCall
+                        if (curCall != null) {
+                            com.example.services.NotificationForegroundService.startCallForeground(
+                                context = context,
+                                peerName = curCall.chatName,
+                                isVideo = curCall.isVideo,
+                                callId = curCall.callId,
+                                roomName = curCall.roomName,
+                                peerId = curCall.peerId
+                            )
+                            val alreadyPrompted = appPrefs.getBoolean("has_prompted_overlay_permission", false)
+                            if (!android.provider.Settings.canDrawOverlays(context) && !alreadyPrompted && act != null) {
+                                appPrefs.edit().putBoolean("has_prompted_overlay_permission", true).apply()
+                                act.showOverlayPermissionPromptFlow.value = true
+                            } else {
+                                if (android.provider.Settings.canDrawOverlays(context)) {
+                                    com.example.services.CallOverlayBridge.updateState(
+                                        state = curCall,
+                                        r = liveKitRoom,
+                                        local = liveKitLocalVideoTrack,
+                                        remote = liveKitRemoteVideoTrack
+                                    )
+                                    com.example.services.CallFloatingOverlayService.showOverlay(context)
+                                }
+                                act?.moveTaskToBack(true)
+                            }
+                        }
+                    }
                     NavHost(
                         navController = navController,
                         startDestination = initialStartDestination,
@@ -2563,6 +2755,7 @@ fun MegaChatGoApp(
                         val unreadWarningsCount by megaViewModel.unreadWarningsCount.collectAsStateWithLifecycle()
                         LaunchedEffect(userProfile.id) {
                             megaViewModel.refreshUserWarningCounts()
+                            megaViewModel.refreshOfficialChannel()
                         }
                         ChatsScreen(
                             chats = mainChats,
@@ -2623,6 +2816,9 @@ fun MegaChatGoApp(
                             },
                             onTogglePinChat = { chatId ->
                                 megaViewModel.togglePinChat(chatId)
+                            },
+                            onToggleMuteOfficial = {
+                                megaViewModel.toggleOfficialMute()
                             },
                             userProfile = userProfile,
                             peeps = peeps,
@@ -3062,6 +3258,14 @@ fun MegaChatGoApp(
                                         coverUrl = row.cover_url.orEmpty(),
                                         verifiedUntil = row.verified_until.orEmpty()
                                     )
+                                } else {
+                                    android.widget.Toast.makeText(currentContext, "Profile not found", android.widget.Toast.LENGTH_SHORT).show()
+                                    if (!navController.popBackStack()) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_PEEPS) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                    return@LaunchedEffect
                                 }
                             }
                             requestedPeepId?.let { id ->
@@ -3562,6 +3766,26 @@ fun MegaChatGoApp(
                                 }
                             },
                             onOpenAuthScreen = navigateToAuth,
+                            launchGiftSettings = launchGiftSettings,
+                            onLaunchGiftSettingsUpdated = { saved ->
+                                megaViewModel.onLaunchGiftSettingsUpdated(saved)
+                            },
+                            officialProfile = officialProfile,
+                            officialSettings = officialSettings,
+                            officialAnnouncementsCount = officialAnnouncements.size,
+                            onOfficialProfileUpdated = { updated ->
+                                megaViewModel.onOfficialProfileUpdated(updated)
+                            },
+                            onOfficialSettingsUpdated = { updated ->
+                                megaViewModel.onOfficialSettingsUpdated(updated)
+                            },
+                            onOpenOfficialChat = {
+                                megaViewModel.markOfficialRead()
+                                megaViewModel.refreshOfficialChannel(force = true)
+                                navController.navigate(MegaNavRoutes.ROUTE_OFFICIAL_CHAT) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onLogout = {
                                 megaViewModel.logoutCurrentAccount()
                                 navController.navigate(MegaNavRoutes.ROUTE_ACCOUNTS) {
@@ -3582,12 +3806,14 @@ fun MegaChatGoApp(
                                 ownerProfile = userProfile,
                                 onOpenProfile = { profileTarget ->
                                     val clean = profileTarget.removePrefix("@").trim()
-                                    if (clean == userProfile.id) {
+                                    if (clean.isBlank()) {
+                                        megaViewModel.showToast("Profile not found")
+                                    } else if (clean == userProfile.id) {
                                         navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
                                             launchSingleTop = true
                                         }
                                     } else {
-                                        navController.navigate("profile/$clean") {
+                                        navController.navigate(MegaNavRoutes.peepProfileRoute(clean)) {
                                             launchSingleTop = true
                                         }
                                     }
@@ -3603,6 +3829,59 @@ fun MegaChatGoApp(
                                 navController.popBackStack()
                             }
                         }
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_OFFICIAL_CHAT) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.markOfficialRead()
+                            megaViewModel.refreshOfficialChannel(force = true)
+                        }
+                        com.example.ui.screens.OfficialChatRoomScreen(
+                            officialProfile = officialProfile,
+                            officialSettings = officialSettings,
+                            announcements = officialAnnouncements,
+                            reactions = officialReactions,
+                            viewCounts = officialViewCounts,
+                            forwardCounts = officialForwardCounts,
+                            currentUserId = userProfile.id,
+                            isOwner = userProfile.isOwner,
+                            isMuted = officialMuteState.muted,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            normalChatsForForward = mainChats,
+                            onToggleMute = { megaViewModel.toggleOfficialMute() },
+                            onSendAnnouncement = { body, mediaUri, mediaType, durationSec, onProgress ->
+                                megaViewModel.sendOfficialAnnouncement(body, mediaUri, mediaType, durationSec, onProgress)
+                            },
+                            onSendAnnouncementBatch = { body, items, onProgress ->
+                                megaViewModel.sendOfficialAnnouncementBatch(body, items, 0, onProgress)
+                            },
+                            onEditAnnouncement = { id, body, newMediaUri, mediaType, durationSec, onProgress ->
+                                megaViewModel.editOfficialAnnouncement(id, body, newMediaUri, mediaType, durationSec, onProgress)
+                            },
+                            onDeleteAnnouncement = { announcement ->
+                                megaViewModel.deleteOfficialAnnouncement(announcement)
+                            },
+                            onReactAnnouncement = { id, emoji ->
+                                megaViewModel.reactOfficialAnnouncement(id, emoji)
+                            },
+                            onRecordView = { id ->
+                                megaViewModel.recordOfficialView(id)
+                            },
+                            onRecordAction = { id, action, targetUserId ->
+                                megaViewModel.recordOfficialAction(id, action, targetUserId)
+                            },
+                            onForwardToChat = { targetChatId, announcement ->
+                                megaViewModel.forwardOfficialAnnouncementToChat(targetChatId, announcement)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        )
                     }
 
                     composable(MegaNavRoutes.ROUTE_USER_WARNINGS) {
@@ -3627,6 +3906,17 @@ fun MegaChatGoApp(
                                 isOwner = userProfile.isOwner
                             )
                         }
+                        val isLaunchGiftClaimed = remember(userProfile.launchGiftClaimedAt) {
+                            com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(userProfile.launchGiftClaimedAt)
+                        }
+                        val isOfficialAccount = remember(userProfile.handle) {
+                            com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(userProfile.handle)
+                        }
+                        LaunchedEffect(Unit) {
+                            if (!isLaunchGiftClaimed && !isOfficialAccount) {
+                                megaViewModel.refreshLaunchGiftSettings()
+                            }
+                        }
                         com.example.ui.screens.FullScreenPeepChatThemeScreen(
                             chatName = "Appearance",
                             currentThemeId = userProfile.chatTheme,
@@ -3642,15 +3932,23 @@ fun MegaChatGoApp(
                             currentChatBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerChatBubbleId(
                                 savedBubbleId = userProfile.chatBubble,
                                 isPremium = isCurrentPremium,
-                                isOwner = userProfile.isOwner
+                                isOwner = userProfile.isOwner,
+                                isLaunchGiftClaimed = isLaunchGiftClaimed
                             ),
                             currentCommentBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerCommentBubbleId(
                                 savedBubbleId = userProfile.commentBubble,
                                 isPremium = isCurrentPremium,
-                                isOwner = userProfile.isOwner
+                                isOwner = userProfile.isOwner,
+                                isLaunchGiftClaimed = isLaunchGiftClaimed
                             ),
                             isPremium = isCurrentPremium,
                             isOwner = userProfile.isOwner,
+                            launchGiftClaimed = isLaunchGiftClaimed,
+                            launchGiftSettings = launchGiftSettings,
+                            isOfficialAccount = isOfficialAccount,
+                            onOpenLaunchGift = {
+                                megaViewModel.openLaunchGiftScreen()
+                            },
                             onSelectChatBubble = { bubbleId ->
                                 megaViewModel.saveAppearanceChatBubble(bubbleId)
                             },
@@ -5032,6 +5330,31 @@ fun MegaChatGoApp(
                 MegaSplashScreen(
                     isDarkMode = userProfile.isDarkMode,
                     onDismiss = { showSplashScreen = false }
+                )
+            }
+
+            // MegaChat Go Christmas Launch Gift Full-Screen Experience
+            val isLaunchGiftEligibleOverlay = showLaunchGiftScreen &&
+                !showSplashScreen &&
+                userProfile.isAuthenticated &&
+                !com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(userProfile.handle) &&
+                activeCall == null &&
+                incomingCall == null &&
+                currentLiveStream == null
+            AnimatedVisibility(
+                visible = isLaunchGiftEligibleOverlay,
+                enter = fadeIn(animationSpec = tween(durationMillis = 220)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 200))
+            ) {
+                com.example.ui.screens.ChristmasLaunchGiftScreen(
+                    currentThemeId = userProfile.chatTheme,
+                    currentChatBubbleId = userProfile.chatBubble,
+                    isDarkMode = userProfile.isDarkMode,
+                    isOwner = userProfile.isOwner,
+                    isAlreadyClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(userProfile.launchGiftClaimedAt),
+                    onDismiss = { megaViewModel.dismissLaunchGiftScreen() },
+                    onClaimAllOnly = { megaViewModel.claimLaunchGiftAllOnly() },
+                    onClaimAndApply = { itemId -> megaViewModel.claimLaunchGiftAndApply(itemId) }
                 )
             }
 

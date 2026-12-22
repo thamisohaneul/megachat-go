@@ -76,6 +76,8 @@ import com.example.data.OwnerLiveStreamRow
 import com.example.data.OwnerP39PaymentRow
 import com.example.data.OwnerPostRow
 import com.example.data.OwnerStoryRow
+import com.example.data.isReceiverProfileOnline
+import com.example.network.OfficialChannelApi
 import com.example.network.OwnerInsightsApi
 import com.example.network.SupabaseProfileRow
 import com.example.ui.components.MegaAvatar
@@ -164,6 +166,22 @@ internal fun SupabaseProfileRow.isActivelyBanned(): Boolean {
     val parsed = runCatching { Instant.parse(until) }.getOrNull()
         ?: runCatching { OffsetDateTime.parse(until).toInstant() }.getOrNull()
     return parsed == null || parsed.isAfter(Instant.now())
+}
+
+/**
+ * Single source of truth for Online Now count and Online Users list in MegaChat Insights.
+ * Excludes deleted rows and the official @megachat-go account; treats is_online/last_seen consistently.
+ */
+internal fun SupabaseProfileRow.isInsightsOnlineUser(): Boolean {
+    if (is_deleted == true) return false
+    if (is_official == true || OfficialChannelApi.isOfficialUsername(username)) return false
+    return isReceiverProfileOnline(is_online, last_seen_text)
+}
+
+internal fun computeUnifiedOnlineProfiles(profiles: List<SupabaseProfileRow>): List<SupabaseProfileRow> {
+    return profiles
+        .distinctBy { it.id }
+        .filter { it.isInsightsOnlineUser() }
 }
 
 @Composable
@@ -483,6 +501,8 @@ internal fun OwnerUsersListView(
     filterArg: String?,
     periodDays: Int,
     warningCountsByUser: Map<String, Int>,
+    sharedProfiles: List<SupabaseProfileRow> = emptyList(),
+    onProfilesUpdated: (List<SupabaseProfileRow>) -> Unit = {},
     onOpenProfile: (String) -> Unit,
     onWarnUser: (WarningTargetInfo) -> Unit,
     onBack: () -> Unit
@@ -491,35 +511,50 @@ internal fun OwnerUsersListView(
     val scope = rememberCoroutineScope()
     var filterMode by remember(initialFilter) { mutableStateOf(initialFilter) }
     var search by remember { mutableStateOf("") }
-    var allProfiles by remember { mutableStateOf<List<SupabaseProfileRow>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var allProfiles by remember(sharedProfiles.isNotEmpty()) {
+        mutableStateOf(sharedProfiles.distinctBy { it.id })
+    }
+    var loading by remember { mutableStateOf(sharedProfiles.isEmpty()) }
     var hasMore by remember { mutableStateOf(false) }
 
     fun load(reset: Boolean) {
         scope.launch {
-            if (reset) loading = true
-            val offset = if (reset) 0 else allProfiles.size
-            val batch = OwnerInsightsApi.fetchOwnerProfiles(limit = 100, offset = offset)
-            allProfiles = if (reset) batch else (allProfiles + batch).distinctBy { it.id }
-            hasMore = batch.size >= 100
+            if (reset && allProfiles.isEmpty()) loading = true
+            val merged = OwnerInsightsApi.fetchAllOwnerProfiles()
+            if (merged.isNotEmpty()) {
+                allProfiles = merged.distinctBy { it.id }
+                onProfilesUpdated(allProfiles)
+            }
+            hasMore = false
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load(true) }
+    LaunchedEffect(Unit) {
+        if (sharedProfiles.isEmpty()) {
+            load(true)
+        } else {
+            allProfiles = sharedProfiles.distinctBy { it.id }
+            loading = false
+        }
+    }
 
     val filtered = remember(allProfiles, filterMode, filterArg, search, periodDays) {
         val cutoff = Instant.now().minus(periodDays.toLong(), ChronoUnit.DAYS)
+        val nonOfficial = allProfiles.distinctBy { it.id }
+            .filterNot { it.is_official == true || OfficialChannelApi.isOfficialUsername(it.username) }
         val base = when (filterMode) {
-            UserFilterMode.ALL -> allProfiles
-            UserFilterMode.NEW -> allProfiles.filter { p ->
-                val ca = runCatching { Instant.parse(p.created_at) }.getOrNull()
-                    ?: runCatching { OffsetDateTime.parse(p.created_at).toInstant() }.getOrNull()
-                ca != null && !ca.isBefore(cutoff)
+            UserFilterMode.ALL -> nonOfficial.filter { it.is_deleted != true }
+            UserFilterMode.NEW -> nonOfficial.filter { p ->
+                p.is_deleted != true && run {
+                    val ca = runCatching { Instant.parse(p.created_at) }.getOrNull()
+                        ?: runCatching { OffsetDateTime.parse(p.created_at).toInstant() }.getOrNull()
+                    ca != null && !ca.isBefore(cutoff)
+                }
             }
-            UserFilterMode.ONLINE -> allProfiles.filter { it.is_online }
-            UserFilterMode.PREMIUM -> allProfiles.filter { it.isEffectivelyVerified() }
-            UserFilterMode.BANNED -> allProfiles.filter { it.isActivelyBanned() }
-            UserFilterMode.DELETED -> allProfiles.filter { it.is_deleted == true }
+            UserFilterMode.ONLINE -> computeUnifiedOnlineProfiles(nonOfficial)
+            UserFilterMode.PREMIUM -> nonOfficial.filter { it.is_deleted != true && it.isEffectivelyVerified() }
+            UserFilterMode.BANNED -> nonOfficial.filter { it.is_deleted != true && it.isActivelyBanned() }
+            UserFilterMode.DELETED -> nonOfficial.filter { it.is_deleted == true }
             UserFilterMode.COUNTRY -> allProfiles.filter {
                 filterArg.isNullOrBlank() || it.country.orEmpty().equals(filterArg, ignoreCase = true)
             }
@@ -606,7 +641,7 @@ internal fun OwnerUsersListView(
                                 avatarResName = p.avatar_url.orEmpty(),
                                 name = p.bestName(),
                                 size = 46.dp,
-                                isOnline = p.is_online
+                                isOnline = p.isInsightsOnlineUser()
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {

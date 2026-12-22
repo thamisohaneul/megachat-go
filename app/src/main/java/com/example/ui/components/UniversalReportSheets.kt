@@ -717,7 +717,19 @@ fun OwnerSendWarningSheet(
                             if (message.trim().isBlank()) return@Button
                             isSending = true
                             errorMsg = null
-                            val finalText = "$selectedReason: ${message.trim()}"
+                            val isWaveWarning = !waveName.isNullOrBlank() && (
+                                contextType.equals("wave_admin", ignoreCase = true) ||
+                                    contextType.equals("wave", ignoreCase = true) ||
+                                    contextType.equals("wave_post", ignoreCase = true)
+                                )
+                            val finalText = if (isWaveWarning) {
+                                WarningConstants.buildWaveWarnMessage(
+                                    waveName = waveName.orEmpty(),
+                                    message = message.trim()
+                                )
+                            } else {
+                                "$selectedReason: ${message.trim()}"
+                            }
                             scope.launch {
                                 val res = OwnerInsightsApi.insertOwnerWarning(
                                     targetUserId = targetUserId,

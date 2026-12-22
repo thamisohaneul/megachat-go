@@ -142,6 +142,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_USER_CHAT_THEME = "user_chat_theme"
         const val KEY_USER_CHAT_BUBBLE = "user_chat_bubble"
         const val KEY_USER_COMMENT_BUBBLE = "user_comment_bubble"
+        const val KEY_USER_LAUNCH_GIFT_CLAIMED_AT = "user_launch_gift_claimed_at"
+        const val KEY_USER_LAUNCH_GIFT_LAST_SHOWN_ON = "user_launch_gift_last_shown_on"
         const val KEY_APPEARANCE_PENDING_THEME = "appearance_pending_theme_sync"
         const val KEY_APPEARANCE_PENDING_CHAT_BUBBLE = "appearance_pending_chat_bubble_sync"
         const val KEY_APPEARANCE_PENDING_COMMENT_BUBBLE = "appearance_pending_comment_bubble_sync"
@@ -367,6 +369,49 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private val _userProfile = MutableStateFlow(loadPersistedUserProfile())
     val userProfile: StateFlow<UserProfileState> = _userProfile.asStateFlow()
 
+    // Launch Gift state (fetched from Supabase launch_gift_settings id=1; NEVER hardcoded)
+    private val _launchGiftSettings = MutableStateFlow<com.example.network.LaunchGiftSettings?>(null)
+    val launchGiftSettings: StateFlow<com.example.network.LaunchGiftSettings?> = _launchGiftSettings.asStateFlow()
+
+    private val _launchGiftSettingsLoaded = MutableStateFlow(false)
+    val launchGiftSettingsLoaded: StateFlow<Boolean> = _launchGiftSettingsLoaded.asStateFlow()
+
+    private val _showLaunchGiftScreen = MutableStateFlow(false)
+    val showLaunchGiftScreen: StateFlow<Boolean> = _showLaunchGiftScreen.asStateFlow()
+
+    @Volatile private var launchGiftPopupTriggeredDate: String = ""
+    @Volatile private var isFetchingLaunchGiftSettings: Boolean = false
+
+    // Official MegaChat Go Channel state (exact tables: official_settings, official_announcements, official_reactions, official_views, official_actions, official_mutes)
+    private val _officialProfile = MutableStateFlow(com.example.network.OfficialProfile())
+    val officialProfile: StateFlow<com.example.network.OfficialProfile> = _officialProfile.asStateFlow()
+
+    private val _officialSettings = MutableStateFlow(com.example.network.OfficialSettings())
+    val officialSettings: StateFlow<com.example.network.OfficialSettings> = _officialSettings.asStateFlow()
+
+    private val _officialAnnouncements = MutableStateFlow<List<com.example.network.OfficialAnnouncement>>(emptyList())
+    val officialAnnouncements: StateFlow<List<com.example.network.OfficialAnnouncement>> = _officialAnnouncements.asStateFlow()
+
+    private val _officialReactions = MutableStateFlow<List<com.example.network.OfficialReaction>>(emptyList())
+    val officialReactions: StateFlow<List<com.example.network.OfficialReaction>> = _officialReactions.asStateFlow()
+
+    private val _officialViewCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val officialViewCounts: StateFlow<Map<String, Int>> = _officialViewCounts.asStateFlow()
+
+    private val _officialForwardCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val officialForwardCounts: StateFlow<Map<String, Int>> = _officialForwardCounts.asStateFlow()
+
+    private val recordedOfficialViewSessionIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private val _officialMuteState = MutableStateFlow(com.example.network.OfficialMuteState())
+    val officialMuteState: StateFlow<com.example.network.OfficialMuteState> = _officialMuteState.asStateFlow()
+
+    private val _officialLastReadMs = MutableStateFlow(
+        application.getSharedPreferences("megachat_prefs", Context.MODE_PRIVATE)
+            .getLong("official_last_read_ms", 0L)
+    )
+    @Volatile private var isRefreshingOfficialChannel: Boolean = false
+
     private val _pendingImpersonationReports = MutableStateFlow<List<com.example.security.ImpersonationReportRow>>(emptyList())
     val pendingImpersonationReports: StateFlow<List<com.example.security.ImpersonationReportRow>> = _pendingImpersonationReports.asStateFlow()
 
@@ -401,6 +446,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _blockedEitherDirectionUserIds = MutableStateFlow<Set<String>>(emptySet())
     val blockedEitherDirectionUserIds: StateFlow<Set<String>> = _blockedEitherDirectionUserIds.asStateFlow()
+    private val blockedToastShownPeerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // Cached active ban/suspension state for Saved Accounts UI (keyed by lowercase userId or @handle)
     private val _savedAccountBanStates = MutableStateFlow<Map<String, com.example.security.BannedAccountState>>(emptyMap())
@@ -632,8 +678,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 stopIncomingRingingAndNotifications()
                 _incomingCall.value = null
             }
-            val am = getApplication<Application>().getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-            am?.mode = android.media.AudioManager.MODE_NORMAL
+            com.example.audio.CallAudioCleanupHelper.resetSystemAudioState(getApplication())
         }
         val uid = (userId ?: current.id).trim().lowercase()
         val state = com.example.security.BannedAccountState(
@@ -714,8 +759,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (activePeer.isNotBlank() && activePeer == cleanOther) {
                     withContext(Dispatchers.Main) {
                         finishAndClearCall(updateDb = false, overrideOutcome = "ended")
-                        val am = getApplication<Application>().getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                        am?.mode = android.media.AudioManager.MODE_NORMAL
                         showToast(if (byMe == true) "You blocked this user. Call ended." else "Call ended.")
                     }
                 }
@@ -1391,6 +1434,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private var outgoingCallTimeoutJob: Job? = null
     private var incomingCallTimeoutJob: Job? = null
     private var callConnectedStartMs: Long = 0L
+    @Volatile
+    private var lastCleanedCallKey: String? = null
     private val recordedCallBubbleIds = mutableSetOf<String>()
     private var callsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
     private var subscribedCallsUserId: String? = null
@@ -2631,8 +2676,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val ownerProf = SupabaseClient.fetchOwnerProfile()
                     if (ownerProf != null && ownerProf.id.isNotBlank()) {
                         val myAuthId = SupabaseClient.auth.currentUserOrNull()?.id ?: _userProfile.value.id
-                        val myEmail = SupabaseClient.auth.currentUserOrNull()?.email ?: _userProfile.value.email
-                        val isMeOwner = ownerProf.id == myAuthId || (myEmail.isNotBlank() && myEmail.equals(ownerProf.email, ignoreCase = true))
+                        val isMeOwner = ownerProf.is_owner == true && myAuthId.isNotBlank() && ownerProf.id == myAuthId
                         if (isMeOwner && !_userProfile.value.isOwner) {
                             _userProfile.update { cur ->
                                 val updated = cur.copy(isOwner = true, isVerified = true, hasPurchasedVerifiedBadge = true, verifiedUntil = "Forever")
@@ -2667,6 +2711,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             startGlobalRealtimeSync()
             listenStoriesRealtime()
             scheduleDailyVerificationExpiryCheck()
+            refreshOfficialChannel()
             if (_userProfile.value.isOwner) {
                 refreshUnseenImpersonationReportsCount()
             }
@@ -2761,7 +2806,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     .toSet()
             } else emptySet()
             list.filter { peep ->
-                peep.isOwner || peep.id.removePrefix("peep_").trim() !in bannedIds
+                !com.example.network.OfficialChannelApi.isOfficialUsername(peep.handle) &&
+                    (_officialProfile.value.id.isBlank() || peep.id.removePrefix("peep_").trim() != _officialProfile.value.id) &&
+                    (peep.isOwner || peep.id.removePrefix("peep_").trim() !in bannedIds)
             }.distinctBy { peep ->
                 val normHandle = peep.handle.trim().lowercase().removePrefix("@")
                 if (normHandle.isNotBlank()) normHandle else peep.name.trim().lowercase()
@@ -2785,7 +2832,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             emptyList()
         )
         @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-        mainChats = combine(
+        val baseMainChatsFlow = combine(
             _currentOwnerId.flatMapLatest { owner ->
                 if (owner == "logged_out" || owner.isBlank()) flowOf(emptyList())
                 else repository.observeMainChatsForOwner(owner)
@@ -2934,6 +2981,63 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+            }
+        }
+        val officialChatRowFlow = combine(
+            _officialProfile,
+            _officialAnnouncements,
+            _officialMuteState,
+            _officialLastReadMs,
+            _userProfile
+        ) { oProf, oAnns, oMute, oLastRead, uProf ->
+            if (!uProf.isAuthenticated) return@combine null
+            if (!uProf.isOwner && oAnns.isEmpty()) return@combine null
+            val latest = oAnns.maxByOrNull { it.createdAtMs }
+            val unread = if (uProf.isOwner) 0 else oAnns.count { it.createdAtMs > oLastRead }
+            val sortOrderMs = latest?.createdAtMs ?: 0L
+            val pinnedAtMs = if (oMute.pinned) {
+                com.example.network.OfficialChannelApi.parseIsoToEpochMs(oMute.updatedAt).coerceAtLeast(1L)
+            } else 0L
+            val preview = when {
+                latest != null -> latest.previewText()
+                else -> com.example.network.OFFICIAL_SUBTITLE
+            }
+            val timeLabel = if (latest != null && latest.createdAtMs > 0L) {
+                SupabaseClient.formatMegaChatListTimestamp(latest.createdAtMs)
+            } else ""
+            ChatThreadEntity(
+                id = com.example.network.OFFICIAL_CHAT_ID,
+                ownerUserId = uProf.id,
+                name = oProf.effectiveName,
+                handle = oProf.handleWithAt,
+                avatarResName = oProf.avatarUrl,
+                isGroup = false,
+                isOnline = false,
+                hasStory = false,
+                lastSeenText = com.example.network.OFFICIAL_SUBTITLE,
+                lastMessagePreview = preview,
+                previewType = "TEXT",
+                timestampText = timeLabel,
+                sortOrder = sortOrderMs,
+                unreadCount = unread,
+                isPinned = oMute.pinned,
+                pinnedAt = pinnedAtMs,
+                isMuted = oMute.muted,
+                isVerified = true,
+                isAiBot = false
+            )
+        }
+        mainChats = combine(baseMainChatsFlow, officialChatRowFlow) { baseList, officialRow ->
+            if (officialRow == null) {
+                baseList.filterNot { it.id == com.example.network.OFFICIAL_CHAT_ID }
+            } else {
+                (listOf(officialRow) + baseList.filterNot { it.id == com.example.network.OFFICIAL_CHAT_ID }).sortedWith(
+                    compareByDescending<ChatThreadEntity> { it.isPinned }
+                        .thenByDescending { it.pinnedAt }
+                        .thenByDescending { it.id == "chat_self" }
+                        .thenByDescending { it.sortOrder }
+                        .thenByDescending { !it.name.equals("User", ignoreCase = true) }
+                )
             }
         }.distinctUntilChanged().stateIn(
             viewModelScope,
@@ -3409,7 +3513,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 .toMutableMap()
             val pageSize = 200
             var offset = 0
-            while (offset < 4000) {
+            while (offset < 20000) {
                 val pageResult = SupabaseClient.fetchMessagesPageForConversation(
                     myId = myId,
                     peerId = peerId,
@@ -3596,17 +3700,21 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        val leftoverCall = _activeCall.value
+        _activeCall.value = null
         stopVoiceNotePlayback()
-        com.example.audio.CallRingtoneController.stop()
-        com.example.ui.components.MegaCallNotificationHelper.cancelIncomingCallNotification(getApplication())
-        com.example.ui.components.MegaCallNotificationHelper.cancelOngoingCallNotification(getApplication())
+        liveKitManager.disconnectFeedPreview()
+        liveKitManager.disconnect()
+        com.example.audio.CallAudioCleanupHelper.cleanupCallResources(
+            context = getApplication(),
+            callId = leftoverCall?.callId.orEmpty(),
+            roomName = leftoverCall?.roomName.orEmpty()
+        )
         callsRealtimeChannel?.unsubscribe()
         liveStreamsListChannel?.unsubscribe()
         activeLiveRoomChannel?.unsubscribe()
         activeLiveSyncJob?.cancel()
         feedPreviewConnectJob?.cancel()
-        liveKitManager.disconnectFeedPreview()
-        liveKitManager.disconnect()
         networkMonitor.unregister()
     }
 
@@ -3663,6 +3771,25 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     if (myId != null && myId.contains("-") && receiverId.contains("-")) {
+                        val normPeerUuid = receiverId.trim().lowercase()
+                        val alreadyBlockedKnown = normPeerUuid in _blockedEitherDirectionUserIds.value ||
+                            normPeerUuid in _blockedByMeUserIds.value
+                        val blockedRemote = if (alreadyBlockedKnown) true else {
+                            com.example.network.BlockedUsersApi.isBlockedBetween(myId, receiverId).getOrDefault(false)
+                        }
+                        if (blockedRemote) {
+                            Log.w("MEGA_SYNC", "Stopping retry for pending message ${msg.id}: blocked between $myId and $receiverId")
+                            runCatching { repository.updateMessageStatus(msg.id, "BLOCKED") }
+                            _blockedEitherDirectionUserIds.update { it + normPeerUuid }
+                            if (blockedToastShownPeerIds.add(normPeerUuid)) {
+                                val blockedByMe = normPeerUuid in _blockedByMeUserIds.value
+                                showToast(
+                                    if (blockedByMe) "You blocked this user. Unblock to message."
+                                    else "You can't message this user."
+                                )
+                            }
+                            continue
+                        }
                         // Upload local offline media URIs (photos or videos) before inserting into Supabase
                         var resolvedMediaString = msg.mediaDrawableName
                         var resolvedMediaType = msg.mediaType
@@ -3851,7 +3978,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             remoteMsg["media_title"] = msg.mediaTitle
                             remoteMsg["media_subtitle"] = resolvedMediaSubtitle
                         }
-                        val success = SupabaseClient.from("messages").insert(remoteMsg)
+                        val (success, insertErr) = SupabaseClient.from("messages").insertWithError(remoteMsg)
                         if (success) {
                             Log.d("MEGA_SYNC", "Synced pending message ${msg.id} to Supabase ✅")
                             val resolvedStatus = if (isPeerOnline) MessageStatus.DELIVERED.name else MessageStatus.SENT.name
@@ -3874,6 +4001,26 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                         )
                                     )
                                 }
+                            }
+                        } else {
+                            val realErr = insertErr?.takeIf { it.isNotBlank() }
+                                ?: SupabaseClient.lastInsertError?.takeIf { it.isNotBlank() }
+                                ?: ""
+                            if (com.example.network.BlockedUsersApi.isBlockedUserErrorMessage(realErr)) {
+                                Log.w("MEGA_SYNC", "Permanent BLOCKED_USER/P0001 for pending message ${msg.id}; removing from retry queue")
+                                val normPeerUuid = receiverId.trim().lowercase()
+                                runCatching { repository.updateMessageStatus(msg.id, "BLOCKED") }
+                                _blockedEitherDirectionUserIds.update { it + normPeerUuid }
+                                refreshBlockStateForPeer(normPeerUuid, msg.chatId)
+                                if (blockedToastShownPeerIds.add(normPeerUuid)) {
+                                    val blockedByMe = normPeerUuid in _blockedByMeUserIds.value
+                                    showToast(
+                                        if (blockedByMe) "You blocked this user. Unblock to message."
+                                        else "You can't message this user."
+                                    )
+                                }
+                            } else {
+                                Log.w("MEGA_SYNC", "Pending message ${msg.id} insert failed: $realErr")
                             }
                         }
                     }
@@ -4056,6 +4203,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             chatTheme = prefs.getString(KEY_USER_CHAT_THEME, defaults.chatTheme) ?: defaults.chatTheme,
             chatBubble = prefs.getString(KEY_USER_CHAT_BUBBLE, defaults.chatBubble) ?: defaults.chatBubble,
             commentBubble = prefs.getString(KEY_USER_COMMENT_BUBBLE, defaults.commentBubble) ?: defaults.commentBubble,
+            launchGiftClaimedAt = prefs.getString(KEY_USER_LAUNCH_GIFT_CLAIMED_AT, defaults.launchGiftClaimedAt) ?: defaults.launchGiftClaimedAt,
+            launchGiftLastShownOn = prefs.getString(KEY_USER_LAUNCH_GIFT_LAST_SHOWN_ON, defaults.launchGiftLastShownOn) ?: defaults.launchGiftLastShownOn,
             pendingPhone = prefs.getString(KEY_USER_PENDING_PHONE, defaults.pendingPhone) ?: defaults.pendingPhone
         )
     }
@@ -4142,6 +4291,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             .putString(KEY_USER_CHAT_THEME, state.chatTheme)
             .putString(KEY_USER_CHAT_BUBBLE, state.chatBubble)
             .putString(KEY_USER_COMMENT_BUBBLE, state.commentBubble)
+            .putString(KEY_USER_LAUNCH_GIFT_CLAIMED_AT, state.launchGiftClaimedAt)
+            .putString(KEY_USER_LAUNCH_GIFT_LAST_SHOWN_ON, state.launchGiftLastShownOn)
             .putString(KEY_USER_PENDING_PHONE, state.pendingPhone)
             .apply()
     }
@@ -5240,6 +5391,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val remoteTheme = profile.chat_theme?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                     val remoteChatBubble = profile.chat_bubble?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                     val remoteCommentBubble = profile.comment_bubble?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    val remoteLaunchClaimedAt = profile.launch_gift_claimed_at?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    val remoteLaunchLastShownOn = profile.launch_gift_last_shown_on?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                     _userProfile.update { current ->
                         val resolvedTheme = if (!remoteTheme.isNullOrBlank()) {
                             prefs.edit().putBoolean(KEY_APPEARANCE_PENDING_THEME, false).commit()
@@ -5249,7 +5404,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             current.chatTheme.ifBlank { "classic_clean" }
                         }
-                        prefs.edit().putString(KEY_USER_CHAT_THEME, resolvedTheme).putString(KEY_CHAT_BACKGROUND_ID, resolvedTheme).commit()
+                        val resolvedClaimedAt = remoteLaunchClaimedAt ?: current.launchGiftClaimedAt
+                        val resolvedLastShown = remoteLaunchLastShownOn ?: current.launchGiftLastShownOn
+                        prefs.edit()
+                            .putString(KEY_USER_CHAT_THEME, resolvedTheme)
+                            .putString(KEY_CHAT_BACKGROUND_ID, resolvedTheme)
+                            .putString(KEY_USER_LAUNCH_GIFT_CLAIMED_AT, resolvedClaimedAt)
+                            .putString(KEY_USER_LAUNCH_GIFT_LAST_SHOWN_ON, resolvedLastShown)
+                            .commit()
                         current.copy(
                             fullName = profile.full_name ?: current.fullName,
                             handle = if (profile.username?.isNotBlank() == true) effectiveHandle else current.handle,
@@ -5268,6 +5430,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             chatBackgroundId = resolvedTheme,
                             chatBubble = if (pendingChatBubble) current.chatBubble else (remoteChatBubble ?: current.chatBubble),
                             commentBubble = if (pendingCommentBubble) current.commentBubble else (remoteCommentBubble ?: current.commentBubble),
+                            launchGiftClaimedAt = resolvedClaimedAt,
+                            launchGiftLastShownOn = resolvedLastShown,
                             pendingPhone = resolvedPendingPhone,
                             pendingPhoneAt = resolvedPendingPhoneAt,
                             profileQrLink = qrTriple?.first ?: current.profileQrLink,
@@ -6086,6 +6250,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private var profilesWavesRealtimeChannel: SupabaseClient.SupabaseChannel? = null
     private var messageReactionsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
     private var wavesPostsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var officialSettingsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var officialAnnouncementsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var officialReactionsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
 
     private fun shouldPostChatNotificationForRemote(remote: SupabaseMessageRow): Boolean {
         if (remote.is_deleted == true || remote.is_edited == true) return false
@@ -6573,6 +6740,39 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             ch.subscribe()
             wavesPostsRealtimeChannel = ch
+        }
+        if (officialSettingsRealtimeChannel == null) {
+            val ch = SupabaseClient.channel("official-settings-live")
+            ch.postgresChangeFilter(schema = "public", table = "official_settings") {
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.example.network.OfficialChannelApi.fetchOfficialSettings()
+                        .onSuccess { _officialSettings.value = it }
+                }
+            }
+            ch.subscribe()
+            officialSettingsRealtimeChannel = ch
+        }
+        if (officialAnnouncementsRealtimeChannel == null) {
+            val ch = SupabaseClient.channel("official-announcements-live")
+            ch.postgresChangeFilter(schema = "public", table = "official_announcements") {
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.example.network.OfficialChannelApi.fetchAnnouncements()
+                        .onSuccess { _officialAnnouncements.value = it }
+                }
+            }
+            ch.subscribe()
+            officialAnnouncementsRealtimeChannel = ch
+        }
+        if (officialReactionsRealtimeChannel == null) {
+            val ch = SupabaseClient.channel("official-reactions-live")
+            ch.postgresChangeFilter(schema = "public", table = "official_reactions") {
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.example.network.OfficialChannelApi.fetchAllReactions()
+                        .onSuccess { _officialReactions.value = it }
+                }
+            }
+            ch.subscribe()
+            officialReactionsRealtimeChannel = ch
         }
     }
 
@@ -7497,6 +7697,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             val remoteCommentBubble = myRemote.comment_bubble?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty()
                             if (!pendingCommentBubble && remoteCommentBubble.isNotBlank() && remoteCommentBubble != current.commentBubble) {
                                 updated = updated.copy(commentBubble = remoteCommentBubble)
+                                changed = true
+                            }
+                            val remoteLaunchClaimedAt = myRemote.launch_gift_claimed_at?.trim()
+                                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty()
+                            if (remoteLaunchClaimedAt != current.launchGiftClaimedAt) {
+                                updated = updated.copy(launchGiftClaimedAt = remoteLaunchClaimedAt)
+                                prefs.edit().putString(KEY_USER_LAUNCH_GIFT_CLAIMED_AT, remoteLaunchClaimedAt).apply()
+                                changed = true
+                            }
+                            val remoteLaunchLastShownOn = myRemote.launch_gift_last_shown_on?.trim()
+                                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty()
+                            if (remoteLaunchLastShownOn.isNotBlank() && remoteLaunchLastShownOn != current.launchGiftLastShownOn) {
+                                updated = updated.copy(launchGiftLastShownOn = remoteLaunchLastShownOn)
+                                prefs.edit().putString(KEY_USER_LAUNCH_GIFT_LAST_SHOWN_ON, remoteLaunchLastShownOn).apply()
                                 changed = true
                             }
                             if (pendingTheme || pendingChatBubble || pendingCommentBubble) {
@@ -9431,6 +9645,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resetAllInMemoryAccountState() {
         _currentOwnerId.value = "logged_out"
+        _launchGiftSettings.value = null
+        _launchGiftSettingsLoaded.value = false
+        _showLaunchGiftScreen.value = false
+        launchGiftPopupTriggeredDate = ""
+        isFetchingLaunchGiftSettings = false
+        _officialAnnouncements.value = emptyList()
+        _officialReactions.value = emptyList()
+        _officialMuteState.value = com.example.network.OfficialMuteState()
         _p39VerificationState.value = P39VerificationUiState()
         _verificationCelebrationEvent.value = null
         p39WasAlreadyVerifiedOnEntry = false
@@ -10031,6 +10253,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }.getOrNull()
 
                 if (remoteProfile != null && remoteProfile.is_deleted != true) {
+                    if (com.example.network.OfficialChannelApi.isOfficialAccount(remoteProfile.is_official, remoteProfile.username)) {
+                        runCatching { SupabaseClient.clearActiveSession(appCtx) }
+                        runCatching { SupabaseClient.auth.signOut() }
+                        withContext(Dispatchers.Main) {
+                            _userProfile.update { it.copy(isAuthenticated = false) }
+                            showToast("This account cannot be used to sign in")
+                        }
+                        return@withLock
+                    }
                     val remoteIsOwner = remoteProfile.is_owner == true
                     val isAccountActivelyBanned = !remoteIsOwner &&
                         com.example.security.ModerationConstants.isUserActivelyBanned(
@@ -10498,7 +10729,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val username = "@${cleanFirst}_${cleanLast}"
                 val fullName = "${firstName.trim()} ${lastName.trim()}"
 
-                if (com.example.security.OwnerAccountProtection.isReservedUsername(username)) {
+                if (com.example.security.OwnerAccountProtection.isReservedUsername(username) ||
+                    com.example.network.OfficialChannelApi.isReservedOfficialUsername(username)
+                ) {
                     val reservedMsg = "Username reserved!"
                     showToast(reservedMsg)
                     onError?.invoke(reservedMsg)
@@ -10946,6 +11179,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 Log.d("MEGA_LOGIN", "Profile loaded: ${profile.username} ${profile.avatar_url}")
                 println("Profile loaded: ${profile.username} ${profile.avatar_url}")
 
+                if (com.example.network.OfficialChannelApi.isOfficialAccount(profile.is_official, profile.username)) {
+                    runCatching { SupabaseClient.clearActiveSession(context) }
+                    runCatching { SupabaseClient.auth.signOut() }
+                    _userProfile.update { it.copy(isAuthenticated = false) }
+                    onError("This account cannot be used to sign in")
+                    return@launch
+                }
                 val isOwnerAccount = profile.is_owner == true
                 if (!isOwnerAccount && com.example.security.ModerationConstants.isUserActivelyBanned(
                         isBanned = profile.is_banned,
@@ -11678,21 +11918,25 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
         val isOwn = prof.isOwner
+        val isGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)
         val themeSpec = com.example.ui.theme.MegaAppearanceCatalog.findThemeById(themeId)
         val chatBubbleSpec = com.example.ui.theme.MegaAppearanceCatalog.findChatBubbleById(chatBubbleId)
         val commentBubbleSpec = com.example.ui.theme.MegaAppearanceCatalog.findCommentBubbleById(commentBubbleId)
 
         val effectiveTheme = when {
+            themeSpec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed -> prof.chatTheme
             themeSpec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn -> prof.chatTheme
             themeSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem -> prof.chatTheme
             else -> themeSpec.id
         }
         val effectiveChatBubble = when {
+            chatBubbleSpec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed -> prof.chatBubble
             chatBubbleSpec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn -> prof.chatBubble
             chatBubbleSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem -> prof.chatBubble
             else -> chatBubbleSpec.id
         }
         val effectiveCommentBubble = when {
+            commentBubbleSpec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed -> prof.commentBubble
             commentBubbleSpec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn -> prof.commentBubble
             commentBubbleSpec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem -> prof.commentBubble
             else -> commentBubbleSpec.id
@@ -11763,6 +12007,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findThemeById(themeId)
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
+        val isGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed) {
+            return
+        }
         if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !prof.isOwner) {
             return
         }
@@ -11813,7 +12061,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
         val isOwn = prof.isOwner
+        val isGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findChatBubbleById(bubbleId)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed) return
         if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn) return
         if (spec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem) return
         val cleanId = spec.id
@@ -11857,7 +12107,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
         val isOwn = prof.isOwner
+        val isGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findCommentBubbleById(bubbleId)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed) return
         if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn) return
         if (spec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem) return
         val cleanId = spec.id
@@ -11901,6 +12153,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findThemeById(themeId)
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
+        val isGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed) {
+            return
+        }
         if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !prof.isOwner) {
             return
         }
@@ -11933,7 +12189,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
         val isOwn = prof.isOwner
+        val isGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)
         val spec = com.example.ui.theme.MegaAppearanceCatalog.findChatBubbleById(bubbleId)
+        if (spec.tier == com.example.ui.theme.AppearanceTier.LAUNCH_GIFT && !isGiftClaimed) return
         if (spec.tier == com.example.ui.theme.AppearanceTier.OWNER && !isOwn) return
         if (spec.tier == com.example.ui.theme.AppearanceTier.PREMIUM && !isPrem) return
         val cleanId = spec.id
@@ -11955,6 +12213,537 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     _errorMessage.value = "Failed to save chat bubble to cloud"
                 }
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // OFFICIAL MEGACHAT GO ANNOUNCEMENT CHANNEL
+    // -------------------------------------------------------------------------
+    fun refreshOfficialChannel(force: Boolean = false) {
+        if (!force && isRefreshingOfficialChannel) return
+        isRefreshingOfficialChannel = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                com.example.network.OfficialChannelApi.fetchOfficialProfile()
+                    .onSuccess { officialProf ->
+                        if (officialProf != null) {
+                            _officialProfile.value = officialProf
+                        }
+                        val curProf = _userProfile.value
+                        if (curProf.isAuthenticated &&
+                            (com.example.network.OfficialChannelApi.isOfficialUsername(curProf.handle) ||
+                                (officialProf != null && officialProf.id.isNotBlank() && officialProf.id == curProf.id))
+                        ) {
+                            runCatching { SupabaseClient.clearActiveSession(getApplication()) }
+                            runCatching { SupabaseClient.auth.signOut() }
+                            _userProfile.update { it.copy(isAuthenticated = false) }
+                            showToast("This account cannot be used to sign in")
+                            return@launch
+                        }
+                    }
+                com.example.network.OfficialChannelApi.fetchOfficialSettings()
+                    .onSuccess { _officialSettings.value = it }
+                com.example.network.OfficialChannelApi.fetchAnnouncements()
+                    .onSuccess { _officialAnnouncements.value = it }
+                com.example.network.OfficialChannelApi.fetchAllReactions()
+                    .onSuccess { _officialReactions.value = it }
+                com.example.network.OfficialChannelApi.fetchAllEngagementCounts()
+                    .onSuccess { (views, forwards) ->
+                        _officialViewCounts.update { prev ->
+                            if (views.isEmpty() && prev.isNotEmpty()) prev
+                            else views.mapValues { (k, v) -> maxOf(v, prev[k] ?: 0) } + prev.filterKeys { it !in views }
+                        }
+                        _officialForwardCounts.update { prev ->
+                            if (forwards.isEmpty() && prev.isNotEmpty()) prev
+                            else forwards.mapValues { (k, v) -> maxOf(v, prev[k] ?: 0) } + prev.filterKeys { it !in forwards }
+                        }
+                    }
+                val uid = resolveValidSupabaseUserIdOrNull()
+                    ?: _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) }.orEmpty()
+                if (uid.isNotBlank()) {
+                    com.example.network.OfficialChannelApi.fetchMyMuteState(uid)
+                        .onSuccess { state ->
+                            _officialMuteState.value = state
+                            prefs.edit().putBoolean("official_muted_cache", state.muted).apply()
+                        }
+                }
+            } finally {
+                isRefreshingOfficialChannel = false
+            }
+        }
+    }
+
+    fun onOfficialProfileUpdated(updated: com.example.network.OfficialProfile) {
+        _officialProfile.value = updated
+    }
+
+    fun onOfficialSettingsUpdated(updated: com.example.network.OfficialSettings) {
+        _officialSettings.value = updated
+    }
+
+    private suspend fun resolveOfficialAnnouncementSnapshotBubbleId(): String {
+        val latestSettings = com.example.network.OfficialChannelApi.fetchOfficialSettings()
+            .onSuccess { _officialSettings.value = it }
+            .getOrNull() ?: _officialSettings.value
+        return com.example.ui.theme.MegaAppearanceCatalog
+            .findChatBubbleById(latestSettings.bubbleStyle)
+            .id
+    }
+
+    suspend fun sendOfficialAnnouncement(
+        body: String,
+        mediaUri: android.net.Uri?,
+        mediaType: String,
+        durationSec: Int,
+        onUploadProgress: (Int) -> Unit = {}
+    ): Result<Unit> {
+        if (mediaUri != null && mediaType != "text" && mediaType.isNotBlank()) {
+            return sendOfficialAnnouncementBatch(
+                body = body,
+                items = listOf(mediaUri to mediaType),
+                durationSec = durationSec,
+                onUploadProgress = onUploadProgress
+            )
+        }
+        if (!_userProfile.value.isOwner) return Result.failure(SecurityException("Owner only"))
+        return runCatching {
+            val snapshotBubbleId = resolveOfficialAnnouncementSnapshotBubbleId()
+            val created = com.example.network.OfficialChannelApi.createAnnouncement(
+                body = body,
+                uploadedMedia = null,
+                createdBy = _userProfile.value.id,
+                bubbleId = snapshotBubbleId
+            ).getOrThrow()
+            _officialAnnouncements.update { (it + created).distinctBy { a -> a.id }.sortedBy { a -> a.createdAtMs } }
+        }
+    }
+
+    suspend fun sendOfficialAnnouncementBatch(
+        body: String,
+        items: List<Pair<android.net.Uri, String>>,
+        durationSec: Int = 0,
+        onUploadProgress: (Int) -> Unit = {}
+    ): Result<Unit> {
+        if (!_userProfile.value.isOwner) return Result.failure(SecurityException("Owner only"))
+        return runCatching {
+            val snapshotBubbleId = resolveOfficialAnnouncementSnapshotBubbleId()
+            val uploadedList = mutableListOf<com.example.network.OfficialUploadedMedia>()
+            if (items.isNotEmpty()) {
+                onUploadProgress(0)
+                val total = items.size.coerceAtLeast(1)
+                items.forEachIndexed { index, (uri, mType) ->
+                    val uploaded = com.example.network.OfficialChannelApi.uploadAnnouncementMedia(
+                        context = getApplication(),
+                        uri = uri,
+                        mediaType = mType,
+                        durationSecHint = if (index == 0) durationSec else 0,
+                        onProgress = { pct ->
+                            val overall = (((index * 100) + pct.coerceIn(0, 100)) / total).coerceIn(0, 100)
+                            onUploadProgress(overall)
+                        }
+                    ).getOrThrow()
+                    uploadedList.add(uploaded)
+                }
+            }
+            val created = com.example.network.OfficialChannelApi.createAnnouncement(
+                body = body,
+                uploadedMedia = uploadedList.firstOrNull(),
+                createdBy = _userProfile.value.id,
+                extraMediaItems = uploadedList,
+                bubbleId = snapshotBubbleId
+            ).getOrThrow()
+            _officialAnnouncements.update { (it + created).distinctBy { a -> a.id }.sortedBy { a -> a.createdAtMs } }
+        }
+    }
+
+    suspend fun editOfficialAnnouncement(
+        id: String,
+        body: String,
+        newMediaUri: android.net.Uri?,
+        mediaType: String?,
+        durationSec: Int?,
+        onUploadProgress: (Int) -> Unit = {}
+    ): Result<Unit> {
+        if (!_userProfile.value.isOwner) return Result.failure(SecurityException("Owner only"))
+        return runCatching {
+            val uploadedMedia = if (newMediaUri != null && !mediaType.isNullOrBlank() && mediaType != "text") {
+                onUploadProgress(0)
+                com.example.network.OfficialChannelApi.uploadAnnouncementMedia(
+                    context = getApplication(),
+                    uri = newMediaUri,
+                    mediaType = mediaType,
+                    durationSecHint = durationSec ?: 0,
+                    onProgress = onUploadProgress
+                ).getOrThrow()
+            } else null
+            val updated = com.example.network.OfficialChannelApi.updateAnnouncement(
+                announcementId = id,
+                body = body,
+                uploadedMedia = uploadedMedia
+            ).getOrThrow()
+            _officialAnnouncements.update { list ->
+                list.map { if (it.id == id) updated else it }
+            }
+        }
+    }
+
+    suspend fun deleteOfficialAnnouncement(announcement: com.example.network.OfficialAnnouncement): Result<Unit> {
+        if (!_userProfile.value.isOwner) return Result.failure(SecurityException("Owner only"))
+        return com.example.network.OfficialChannelApi.deleteAnnouncement(announcement).onSuccess {
+            _officialAnnouncements.update { list -> list.filterNot { it.id == announcement.id } }
+            _officialReactions.update { list -> list.filterNot { it.announcementId == announcement.id } }
+        }
+    }
+
+    fun reactOfficialAnnouncement(announcementId: String, emoji: String) {
+        val uid = _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            // Optimistic update
+            _officialReactions.update { list ->
+                val without = list.filterNot { it.announcementId == announcementId && it.userId == uid }
+                if (emoji.isBlank()) without
+                else without + com.example.network.OfficialReaction(announcementId = announcementId, userId = uid, emoji = emoji)
+            }
+            com.example.network.OfficialChannelApi.setReaction(announcementId, uid, emoji)
+        }
+    }
+
+    fun recordOfficialView(announcementId: String) {
+        val uid = _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) } ?: return
+        if (_userProfile.value.isOwner) return
+        if (announcementId.isBlank()) return
+        if (recordedOfficialViewSessionIds.add(announcementId)) {
+            _officialViewCounts.update { map ->
+                map + (announcementId to ((map[announcementId] ?: 0) + 1))
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.network.OfficialChannelApi.recordView(announcementId, uid)
+        }
+    }
+
+    fun recordOfficialAction(announcementId: String, action: String, targetUserId: String?) {
+        val uid = _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) } ?: return
+        if (action.equals("forward", ignoreCase = true) && announcementId.isNotBlank()) {
+            _officialForwardCounts.update { map ->
+                map + (announcementId to ((map[announcementId] ?: 0) + 1))
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.network.OfficialChannelApi.recordAction(announcementId, uid, action, targetUserId)
+        }
+    }
+
+    fun toggleOfficialMute() {
+        val uid = _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) } ?: return
+        val cur = _officialMuteState.value
+        val nextMuted = !cur.muted
+        val optimistic = cur.copy(userId = uid, muted = nextMuted, updatedAt = java.time.Instant.now().toString())
+        _officialMuteState.value = optimistic
+        prefs.edit().putBoolean("official_muted_cache", nextMuted).apply()
+        showToast(if (nextMuted) "Muted MegaChat Go" else "Unmuted MegaChat Go")
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.network.OfficialChannelApi.saveMyMuteState(uid, muted = nextMuted, pinned = cur.pinned)
+                .onSuccess { _officialMuteState.value = it }
+        }
+    }
+
+    fun toggleOfficialPin() {
+        val uid = _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) } ?: return
+        val cur = _officialMuteState.value
+        val nextPinned = !cur.pinned
+        val optimistic = cur.copy(userId = uid, pinned = nextPinned, updatedAt = java.time.Instant.now().toString())
+        _officialMuteState.value = optimistic
+        showToast(if (nextPinned) "Pinned MegaChat Go" else "Unpinned MegaChat Go")
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.network.OfficialChannelApi.saveMyMuteState(uid, muted = cur.muted, pinned = nextPinned)
+                .onSuccess { _officialMuteState.value = it }
+        }
+    }
+
+    fun markOfficialRead() {
+        val latestMs = _officialAnnouncements.value.maxOfOrNull { it.createdAtMs } ?: System.currentTimeMillis()
+        if (latestMs > _officialLastReadMs.value) {
+            _officialLastReadMs.value = latestMs
+            prefs.edit().putLong("official_last_read_ms", latestMs).apply()
+        }
+    }
+
+    fun forwardOfficialAnnouncementToChat(targetChatId: String, announcement: com.example.network.OfficialAnnouncement) {
+        if (targetChatId == com.example.network.OFFICIAL_CHAT_ID || targetChatId == "chat_mega_ai") return
+        viewModelScope.launch {
+            val mediaItems = announcement.getMediaItems()
+            val mappedType = when {
+                announcement.isVoiceNote -> MessageMediaType.VOICE_NOTE
+                announcement.isVideoNote -> MessageMediaType.VIDEO_NOTE
+                mediaItems.size > 1 -> MessageMediaType.CAROUSEL
+                mediaItems.firstOrNull()?.isVideo == true || announcement.isVideo -> MessageMediaType.VIDEO
+                mediaItems.isNotEmpty() || announcement.isImage -> MessageMediaType.IMAGE
+                else -> MessageMediaType.NONE
+            }
+            val joinedUrls = if (mediaItems.size > 1 && !announcement.isVoiceNote) {
+                mediaItems.joinToString(",") { it.url }
+            } else {
+                mediaItems.firstOrNull()?.url ?: announcement.mediaUrl
+            }
+            sendMessage(
+                chatId = targetChatId,
+                text = announcement.body.ifBlank { announcement.previewText() },
+                mediaType = mappedType,
+                mediaTitle = if (announcement.hasMedia) "MegaChat Go Announcement" else "",
+                mediaSubtitle = "",
+                mediaDrawableName = joinedUrls,
+                isForwarded = true,
+                forwardedFrom = _officialProfile.value.effectiveName
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CHRISTMAS LAUNCH GIFT (No hardcoded dates; strictly from Supabase)
+    // -------------------------------------------------------------------------
+    fun refreshLaunchGiftSettings(
+        force: Boolean = false,
+        onComplete: ((com.example.network.LaunchGiftSettings?) -> Unit)? = null
+    ) {
+        if (!force && _launchGiftSettingsLoaded.value && _launchGiftSettings.value != null) {
+            onComplete?.invoke(_launchGiftSettings.value)
+            return
+        }
+        if (isFetchingLaunchGiftSettings) {
+            return
+        }
+        isFetchingLaunchGiftSettings = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                com.example.network.LaunchGiftApi.fetchLaunchGiftSettings()
+                    .onSuccess { fetched ->
+                        _launchGiftSettings.value = fetched
+                        _launchGiftSettingsLoaded.value = true
+                        onComplete?.invoke(fetched)
+                    }
+                    .onFailure {
+                        _launchGiftSettings.value = null
+                        _launchGiftSettingsLoaded.value = false
+                        onComplete?.invoke(null)
+                    }
+            } finally {
+                isFetchingLaunchGiftSettings = false
+            }
+        }
+    }
+
+    fun onLaunchGiftSettingsUpdated(saved: com.example.network.LaunchGiftSettings) {
+        _launchGiftSettings.value = saved
+        _launchGiftSettingsLoaded.value = true
+    }
+
+    fun openLaunchGiftScreen() {
+        val prof = _userProfile.value
+        if (!prof.isAuthenticated) return
+        if (com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(prof.handle)) return
+        _showLaunchGiftScreen.value = true
+    }
+
+    fun dismissLaunchGiftScreen() {
+        _showLaunchGiftScreen.value = false
+    }
+
+    /**
+     * Triggered ONLY from Chats screen open.
+     * Fetches launch_gift_settings id=1 from Supabase. If fetch fails, does not show popup and does not guess dates.
+     */
+    fun checkAndTriggerLaunchGiftOnChatsOpen() {
+        val prof = _userProfile.value
+        if (!prof.isAuthenticated) return
+        if (com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(prof.handle)) return
+        if (com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)) return
+
+        val todayIso = com.example.network.LaunchGiftApi.todayIsoInGaborone()
+        if (prof.launchGiftLastShownOn.take(10) == todayIso || launchGiftPopupTriggeredDate == todayIso) {
+            // Still ensure settings are fetched so Appearance banner can use real server dates
+            if (!_launchGiftSettingsLoaded.value) {
+                refreshLaunchGiftSettings()
+            }
+            return
+        }
+
+        val tryShow: (com.example.network.LaunchGiftSettings?) -> Unit = { settings ->
+            val currentProf = _userProfile.value
+            val todayNow = com.example.network.LaunchGiftApi.todayIsoInGaborone()
+            val stillEligible = currentProf.isAuthenticated &&
+                !com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(currentProf.handle) &&
+                !com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(currentProf.launchGiftClaimedAt) &&
+                currentProf.launchGiftLastShownOn.take(10) != todayNow &&
+                launchGiftPopupTriggeredDate != todayNow &&
+                settings != null &&
+                settings.isInsideWindow()
+            if (stillEligible) {
+                launchGiftPopupTriggeredDate = todayNow
+                prefs.edit().putString(KEY_USER_LAUNCH_GIFT_LAST_SHOWN_ON, todayNow).apply()
+                _userProfile.update { it.copy(launchGiftLastShownOn = todayNow) }
+                _showLaunchGiftScreen.value = true
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.example.network.LaunchGiftApi.markLaunchGiftShown()
+                }
+            }
+        }
+
+        if (_launchGiftSettingsLoaded.value && _launchGiftSettings.value != null) {
+            tryShow(_launchGiftSettings.value)
+        } else {
+            refreshLaunchGiftSettings(force = true, onComplete = tryShow)
+        }
+    }
+
+    private fun persistLaunchGiftClaimedAtLocal(claimedAtIso: String) {
+        val clean = claimedAtIso.trim().ifBlank { java.time.Instant.now().toString() }
+        prefs.edit().putString(KEY_USER_LAUNCH_GIFT_CLAIMED_AT, clean).commit()
+        _userProfile.update { it.copy(launchGiftClaimedAt = clean) }
+    }
+
+    suspend fun claimLaunchGiftAllOnly(): Result<Unit> = withContext(Dispatchers.IO) {
+        val prof = _userProfile.value
+        if (com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(prof.handle)) {
+            return@withContext Result.failure(IllegalStateException("Official account cannot claim Launch Gift."))
+        }
+        if (com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)) {
+            return@withContext Result.success(Unit)
+        }
+        val claimRes = com.example.network.LaunchGiftApi.claimLaunchGift()
+        if (claimRes.isFailure) {
+            return@withContext Result.failure(claimRes.exceptionOrNull() ?: IllegalStateException("Could not claim Launch Gift"))
+        }
+        val claimedAt = claimRes.getOrThrow()
+        persistLaunchGiftClaimedAtLocal(claimedAt)
+        Result.success(Unit)
+    }
+
+    suspend fun claimLaunchGiftAndApply(
+        itemId: String
+    ): Result<com.example.ui.screens.LaunchGiftClaimApplyOutcome> = withContext(Dispatchers.IO) {
+        val prof = _userProfile.value
+        if (com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(prof.handle)) {
+            return@withContext Result.failure(IllegalStateException("Official account cannot claim Launch Gift."))
+        }
+        // Step 1: Claim once if not already claimed
+        if (!com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(prof.launchGiftClaimedAt)) {
+            val claimRes = com.example.network.LaunchGiftApi.claimLaunchGift()
+            if (claimRes.isFailure) {
+                return@withContext Result.failure(
+                    claimRes.exceptionOrNull() ?: IllegalStateException("Could not claim Launch Gift")
+                )
+            }
+            persistLaunchGiftClaimedAtLocal(claimRes.getOrThrow())
+        }
+
+        // Step 2: Apply ONLY the requested item column (never modify others or apply theme "For everyone")
+        val uid = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+        val ownerKey = activeOwnerKey().takeIf { it != "logged_out" && it.isNotBlank() } ?: uid.ifBlank { "local_default" }
+        val cleanItemId = itemId.trim()
+
+        val appliedOk = when (cleanItemId) {
+            com.example.ui.theme.MegaAppearanceCatalog.LAUNCH_GIFT_CHAT_BUBBLE_ID -> {
+                val remoteOk = if (uid.isNotBlank()) {
+                    SupabaseClient.updateProfileAppearance(userId = uid, chatBubble = cleanItemId)
+                } else false
+                if (remoteOk) {
+                    prefs.edit()
+                        .putString(KEY_USER_CHAT_BUBBLE, cleanItemId)
+                        .putBoolean(KEY_APPEARANCE_PENDING_CHAT_BUBBLE, false)
+                        .commit()
+                    _userProfile.update { it.copy(chatBubble = cleanItemId) }
+                    val latest = _userProfile.value
+                    withContext(NonCancellable) {
+                        repository.saveUserAppearance(
+                            ownerUserId = ownerKey,
+                            chatTheme = latest.chatTheme,
+                            chatBubble = cleanItemId,
+                            commentBubble = latest.commentBubble
+                        )
+                        if (uid.isNotBlank() && uid != ownerKey) {
+                            repository.saveUserAppearance(
+                                ownerUserId = uid,
+                                chatTheme = latest.chatTheme,
+                                chatBubble = cleanItemId,
+                                commentBubble = latest.commentBubble
+                            )
+                        }
+                    }
+                    true
+                } else false
+            }
+
+            com.example.ui.theme.MegaAppearanceCatalog.LAUNCH_GIFT_COMMENT_BUBBLE_ID -> {
+                val remoteOk = if (uid.isNotBlank()) {
+                    SupabaseClient.updateProfileAppearance(userId = uid, commentBubble = cleanItemId)
+                } else false
+                if (remoteOk) {
+                    prefs.edit()
+                        .putString(KEY_USER_COMMENT_BUBBLE, cleanItemId)
+                        .putBoolean(KEY_APPEARANCE_PENDING_COMMENT_BUBBLE, false)
+                        .commit()
+                    _userProfile.update { it.copy(commentBubble = cleanItemId) }
+                    val latest = _userProfile.value
+                    withContext(NonCancellable) {
+                        repository.saveUserAppearance(
+                            ownerUserId = ownerKey,
+                            chatTheme = latest.chatTheme,
+                            chatBubble = latest.chatBubble,
+                            commentBubble = cleanItemId
+                        )
+                        if (uid.isNotBlank() && uid != ownerKey) {
+                            repository.saveUserAppearance(
+                                ownerUserId = uid,
+                                chatTheme = latest.chatTheme,
+                                chatBubble = latest.chatBubble,
+                                commentBubble = cleanItemId
+                            )
+                        }
+                    }
+                    true
+                } else false
+            }
+
+            com.example.ui.theme.MegaAppearanceCatalog.LAUNCH_GIFT_THEME_LIGHTNING_ID,
+            com.example.ui.theme.MegaAppearanceCatalog.LAUNCH_GIFT_THEME_AURORA_ID -> {
+                val remoteOk = if (uid.isNotBlank()) {
+                    SupabaseClient.updateProfileAppearance(userId = uid, chatTheme = cleanItemId)
+                } else false
+                if (remoteOk) {
+                    prefs.edit()
+                        .putString(KEY_USER_CHAT_THEME, cleanItemId)
+                        .putBoolean(KEY_APPEARANCE_PENDING_THEME, false)
+                        .commit()
+                    _userProfile.update { it.copy(chatTheme = cleanItemId) }
+                    val latest = _userProfile.value
+                    withContext(NonCancellable) {
+                        repository.saveUserAppearance(
+                            ownerUserId = ownerKey,
+                            chatTheme = cleanItemId,
+                            chatBubble = latest.chatBubble,
+                            commentBubble = latest.commentBubble
+                        )
+                        if (uid.isNotBlank() && uid != ownerKey) {
+                            repository.saveUserAppearance(
+                                ownerUserId = uid,
+                                chatTheme = cleanItemId,
+                                chatBubble = latest.chatBubble,
+                                commentBubble = latest.commentBubble
+                            )
+                        }
+                    }
+                    true
+                } else false
+            }
+
+            else -> false
+        }
+
+        if (appliedOk) {
+            Result.success(com.example.ui.screens.LaunchGiftClaimApplyOutcome.CLAIMED_AND_APPLIED)
+        } else {
+            Result.success(com.example.ui.screens.LaunchGiftClaimApplyOutcome.CLAIMED_APPLY_FAILED)
         }
     }
 
@@ -12620,7 +13409,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingChatBubbleId(
                         savedBubbleId = activePerChatBubble?.takeIf { it.isNotBlank() } ?: _userProfile.value.chatBubble,
                         isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(_userProfile.value),
-                        isOwner = _userProfile.value.isOwner
+                        isOwner = _userProfile.value.isOwner,
+                        isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(_userProfile.value.launchGiftClaimedAt)
                     )
                 }
             )
@@ -12762,8 +13552,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (hasInternet && (myId == null || !SupabaseClient.isValidUuid(myId))) {
                     val myClean = _userProfile.value.handle.replace("@", "").trim().lowercase()
-                    val myProfile = SupabaseClient.fetchProfileByUsername(myClean)
-                        ?: SupabaseClient.fetchProfileByUsername("tebogo_seroke")
+                    val myProfile = if (myClean.isNotBlank()) SupabaseClient.fetchProfileByUsername(myClean) else null
                     if (myProfile != null) {
                         myId = myProfile.id
                         EncryptedPrefs(getApplication()).save("current_uid", myProfile.id)
@@ -12994,7 +13783,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 _blockedEitherDirectionUserIds.update { it + targetUuid }
                                 refreshBlockStateForPeer(targetUuid, chatId)
                             }
-                            showToast(userMsg)
+                            if (targetUuid.isBlank() || blockedToastShownPeerIds.add(targetUuid)) {
+                                showToast(userMsg)
+                            }
                             onSendResult?.invoke(false, userMsg)
                         } else if (isForwardedWave) {
                             resolvedOutgoingStatus = "FAILED"
@@ -13942,8 +14733,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val activePeer = _activeCall.value?.peerId?.trim()?.lowercase().orEmpty()
                 if (activePeer.isNotBlank() && activePeer == cleanTarget) {
                     finishAndClearCall(updateDb = false, overrideOutcome = "ended")
-                    val am = getApplication<Application>().getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                    am?.mode = android.media.AudioManager.MODE_NORMAL
                 }
                 val label = displayName?.takeIf { it.isNotBlank() } ?: "user"
                 showToast("Blocked $label")
@@ -13978,6 +14767,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     com.example.network.BlockedUsersApi.isBlockedBetween(myId, cleanTarget).getOrDefault(false)
                 }
                 _blockedEitherDirectionUserIds.update { cur -> if (stillBlockedBetween) cur + cleanTarget else cur - cleanTarget }
+                if (!stillBlockedBetween) {
+                    blockedToastShownPeerIds.remove(cleanTarget)
+                }
                 if (!chatId.isNullOrBlank()) {
                     repository.getChatById(chatId)?.let { chat ->
                         repository.updateChat(chat.copy(isBlocked = false))
@@ -14050,6 +14842,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePinChat(chatId: String) {
+        if (chatId == com.example.network.OFFICIAL_CHAT_ID) {
+            toggleOfficialPin()
+            return
+        }
         viewModelScope.launch {
             val myId = resolveValidSupabaseUserIdOrNull()
                 ?: _userProfile.value.id.takeIf { it.isNotBlank() }
@@ -15693,6 +16489,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshSingleWaveState(waveId: String) {
+        val cleanWaveId = waveId.trim()
+        if (cleanWaveId.isBlank() || !SupabaseClient.isConfigured()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dao = MegaDatabase.getInstance(getApplication()).megaDao()
+                val myId = resolveValidSupabaseUserIdOrNull() ?: ensureAndGetUserId()
+                SupabaseClient.fetchProfileWaveById(cleanWaveId, dao = dao, overrideUserId = myId)
+            }
+        }
+    }
+
     suspend fun verifyAndExtractMentions(text: String): Pair<Boolean, List<String>> = withContext(Dispatchers.IO) {
         val mentionRegex = Regex("""@(\w+)""")
         val rawMatches = mentionRegex.findAll(text).map { it.groupValues[1] }.distinct().toList()
@@ -17321,7 +18129,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingCommentBubbleId(
                 savedBubbleId = profile.commentBubble,
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
-                isOwner = profile.isOwner
+                isOwner = profile.isOwner,
+                isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
             )
         )
         
@@ -18825,7 +19634,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingChatBubbleId(
                 savedBubbleId = profile.peepChatBubbles[targetChatId]?.takeIf { it.isNotBlank() } ?: profile.chatBubble,
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
-                isOwner = profile.isOwner
+                isOwner = profile.isOwner,
+                isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
             )
         )
 
@@ -19276,7 +20086,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingChatBubbleId(
                 savedBubbleId = profile.peepChatBubbles[chatId]?.takeIf { it.isNotBlank() } ?: profile.chatBubble,
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
-                isOwner = profile.isOwner
+                isOwner = profile.isOwner,
+                isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
             )
         )
 
@@ -19586,7 +20397,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingChatBubbleId(
                 savedBubbleId = profile.peepChatBubbles[chatId]?.takeIf { it.isNotBlank() } ?: profile.chatBubble,
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
-                isOwner = profile.isOwner
+                isOwner = profile.isOwner,
+                isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
             )
         )
 
@@ -19829,9 +20641,142 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun retryAiMessage(msgId: String) {
+        viewModelScope.launch {
+            val msg = repository.getMessageById(msgId) ?: return@launch
+            val prompt = msg.text.trim()
+            if (prompt.isBlank()) return@launch
+            repository.updateMessageStatus(msgId, "SENDING")
+            val chatId = msg.chatId
+            _typingByChat.update { it + (chatId to "MegaAI is thinking...") }
+            typingStatusTimestampByChat[chatId] = System.currentTimeMillis()
+
+            val myId = SupabaseClient.auth.currentUserOrNull()?.id
+                ?: EncryptedPrefs(getApplication()).get("current_uid")
+                ?: _userProfile.value.id
+
+            val existingRemoteChatId = getCachedMegaAiRemoteChatId(myId)
+                ?: runCatching {
+                    SupabaseClient.fetchAiChatsForUser(myId)
+                        .firstOrNull { it.chat_id.isNotBlank() }
+                        ?.chat_id
+                        ?.trim()
+                        ?.also { saveCachedMegaAiRemoteChatId(myId, it) }
+                }.getOrNull()
+                ?: "chat_mega_ai"
+
+            val edgeResult = SupabaseClient.callMegaAiEdgeFunction(
+                message = prompt,
+                chatId = existingRemoteChatId,
+                userId = myId
+            )
+            _typingByChat.update { it - chatId }
+            typingStatusTimestampByChat.remove(chatId)
+
+            val edgeResp = edgeResult.getOrNull()
+            if (edgeResp == null) {
+                repository.updateMessageStatus(msgId, "FAILED")
+                repository.getChatById(chatId)?.let { latestChat ->
+                    repository.updateChat(latestChat.copy(lastMessageStatus = "FAILED"))
+                }
+                showToast("Check your Internet connection and try again")
+                return@launch
+            }
+
+            if (edgeResp.isOwner == true && !_userProfile.value.isOwner) {
+                _userProfile.update { cur ->
+                    val updated = cur.copy(isOwner = true)
+                    persistUserProfile(updated)
+                    updated
+                }
+            }
+
+            val updatedQuota = MegaAiQuotaManager.applyServerResponse(
+                context = getApplication(),
+                userId = myId,
+                isOwnerProfile = _userProfile.value.isOwner,
+                isVerifiedProfile = _userProfile.value.isVerified,
+                used = edgeResp.used,
+                limit = edgeResp.limit,
+                remaining = edgeResp.remaining,
+                quotaExceeded = edgeResp.quotaExceeded,
+                googleQuotaExceeded = edgeResp.googleQuotaExceeded,
+                serverIsOwner = edgeResp.isOwner
+            )
+            _megaAiQuota.value = updatedQuota
+
+            if (edgeResp.chatId.isNotBlank()) {
+                saveCachedMegaAiRemoteChatId(myId, edgeResp.chatId)
+            }
+
+            val ownerKey = myId.ifBlank { _userProfile.value.id.ifBlank { "owner_user" } }
+            if (edgeResp.reply.isBlank() && (edgeResp.quotaExceeded || edgeResp.googleQuotaExceeded)) {
+                repository.deleteMessage(msgId)
+                recomputeChatUnreadAndLatest(chatId, emptyList(), ownerKey)
+                return@launch
+            }
+
+            val aiReplyText = edgeResp.reply
+            val modelBadge = edgeResp.modelBadge.ifBlank { "gemini-2.0-flash" }
+            val aiMsgId = java.util.UUID.randomUUID().toString()
+
+            repository.updateMessageStatus(msgId, MessageStatus.READ.name)
+
+            val replyNow = maxOf(
+                System.currentTimeMillis(),
+                (mainChats.value.maxOfOrNull { it.sortOrder } ?: 0L) + 1L
+            )
+            val replyTime = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+                .withZone(java.time.ZoneId.systemDefault())
+                .format(java.time.Instant.ofEpochMilli(replyNow))
+            val aiMsg = ChatMessageEntity(
+                id = aiMsgId,
+                chatId = chatId,
+                ownerUserId = ownerKey,
+                senderName = "MegaAI Copilot ✨",
+                sender_id = "mega_ai",
+                isFromMe = false,
+                text = aiReplyText,
+                timestampText = replyTime,
+                createdAt = replyNow,
+                status = MessageStatus.READ.name,
+                aiModelBadge = modelBadge
+            )
+            repository.insertMessage(aiMsg)
+            val aiPreviewLine = aiReplyText.lineSequence().firstOrNull()?.take(65) ?: aiReplyText.take(65)
+            repository.getChatById(chatId)?.let { latestChat ->
+                repository.updateChat(
+                    latestChat.copy(
+                        ownerUserId = ownerKey,
+                        name = "MegaAI Copilot ✨",
+                        handle = "@mega_ai",
+                        avatarResName = "AI",
+                        isOnline = false,
+                        lastSeenText = "Online 24/7",
+                        lastMessagePreview = aiPreviewLine,
+                        previewType = PreviewType.TEXT.name,
+                        timestampText = replyTime,
+                        sortOrder = replyNow,
+                        isLastFromMe = false,
+                        lastMessageStatus = MessageStatus.READ.name,
+                        isRequest = false,
+                        isAiBot = true,
+                        isVerified = true
+                    )
+                )
+            }
+            syncAiChatsFromSupabase()
+        }
+    }
+
     fun retryChatMediaUpload(context: Context, msgId: String) {
         viewModelScope.launch {
             val msg = repository.getMessageById(msgId) ?: return@launch
+            val chat = repository.getChatById(msg.chatId)
+            if (msg.chatId == "chat_mega_ai" || chat?.isAiBot == true || msg.text.isNotBlank() && (chat?.isAiBot == true || msg.chatId.contains("mega_ai"))) {
+                retryAiMessage(msgId)
+                return@launch
+            }
             if (msg.mediaType == MessageMediaType.VOICE_NOTE.name) {
                 executeVoiceNoteUpload(
                     context = context,
@@ -19859,6 +20804,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     fileUris = uris,
                     isRetry = true
                 )
+            } else if (msg.text.isNotBlank()) {
+                repository.updateMessageStatus(msgId, MessageStatus.SENT.name)
             }
         }
     }
@@ -20627,7 +21574,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             com.example.ui.components.ringingCallIds.remove(inc.roomName.trim())
         }
         com.example.telecom.IncomingCallTimeoutCoordinator.cancel(inc?.callId.orEmpty(), inc?.roomName.orEmpty())
-        com.example.audio.CallRingtoneController.stop()
+        if (_activeCall.value == null) {
+            com.example.audio.CallAudioCleanupHelper.resetSystemAudioState(getApplication())
+        } else {
+            com.example.audio.CallRingtoneController.stop()
+        }
         com.example.ui.components.MegaCallNotificationHelper.cancelIncomingCallNotification(
             context = getApplication(),
             callId = inc?.callId.orEmpty(),
@@ -21162,7 +22113,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             callId = current.callId,
             chatId = chatId,
             isVideo = current.isVideo,
-            connectedStartEpochMs = callConnectedStartMs
+            connectedStartEpochMs = callConnectedStartMs,
+            roomName = current.roomName
         )
     }
 
@@ -21177,6 +22129,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (callTimerJob?.isActive != true) {
             startCallTimerLoop()
+        }
+        val current = _activeCall.value
+        if (current != null) {
+            com.example.services.NotificationForegroundService.startCallForeground(
+                context = getApplication(),
+                peerName = current.chatName,
+                isVideo = current.isVideo,
+                callId = current.callId,
+                roomName = current.roomName,
+                peerId = current.peerId,
+                connectedStartEpochMs = callConnectedStartMs
+            )
         }
         updateOngoingCallStatusBarNotification()
     }
@@ -21283,6 +22247,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            lastCleanedCallKey = null
             _activeCall.value = ActiveCallState(
                 chatName = chat.name,
                 avatarResName = chat.avatarResName,
@@ -21303,7 +22268,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             com.example.services.NotificationForegroundService.startCallForeground(
                 context = getApplication(),
                 peerName = chat.name,
-                isVideo = isVideo
+                isVideo = isVideo,
+                callId = callId,
+                roomName = roomName,
+                peerId = safeReceiverId,
+                connectedStartEpochMs = 0L
             )
             liveKitManager.ensureCallAudioActive()
             com.example.audio.WhatsAppCallAudioHelper.startOutgoingRinging()
@@ -21339,8 +22308,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     _blockedEitherDirectionUserIds.update { it + safeReceiverId.lowercase() }
                     withContext(Dispatchers.Main) {
                         finishAndClearCall(updateDb = false, overrideOutcome = "failed")
-                        val am = getApplication<Application>().getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                        am?.mode = android.media.AudioManager.MODE_NORMAL
                         showToast("You can't call this user.")
                     }
                     return@launch
@@ -21475,6 +22442,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             endOrLeaveLiveStream()
         }
 
+        lastCleanedCallKey = null
         _activeCall.value = ActiveCallState(
             chatName = incoming.callerName,
             avatarResName = incoming.callerAvatar,
@@ -21495,7 +22463,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         com.example.services.NotificationForegroundService.startCallForeground(
             context = getApplication(),
             peerName = incoming.callerName,
-            isVideo = incoming.isVideo
+            isVideo = incoming.isVideo,
+            callId = incoming.callId,
+            roomName = incoming.roomName,
+            peerId = incoming.callerId,
+            connectedStartEpochMs = 0L
         )
         liveKitManager.ensureCallAudioActive()
 
@@ -21554,6 +22526,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         stopIncomingRingingAndNotifications()
         com.example.audio.WhatsAppCallAudioHelper.playCallEndSound()
         _incomingCall.value = null
+        com.example.audio.CallAudioCleanupHelper.resetSystemAudioState(getApplication())
         com.example.telecom.IncomingCallTimeoutCoordinator.handleDecline(
             context = getApplication(),
             callId = incoming.callId,
@@ -21648,7 +22621,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         com.example.services.NotificationForegroundService.startCallForeground(
             context = getApplication(),
             peerName = current.chatName,
-            isVideo = true
+            isVideo = true,
+            callId = current.callId,
+            roomName = current.roomName,
+            peerId = current.peerId,
+            connectedStartEpochMs = callConnectedStartMs
         )
         viewModelScope.launch {
             liveKitManager.setCameraEnabled(true)
@@ -21671,7 +22648,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         com.example.services.NotificationForegroundService.startCallForeground(
             context = getApplication(),
             peerName = current.chatName,
-            isVideo = true
+            isVideo = true,
+            callId = current.callId,
+            roomName = current.roomName,
+            peerId = current.peerId,
+            connectedStartEpochMs = callConnectedStartMs
         )
         viewModelScope.launch {
             liveKitManager.setCameraEnabled(true)
@@ -21832,21 +22813,29 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun finishAndClearCall(updateDb: Boolean, overrideOutcome: String? = null) {
         val snapshot = _activeCall.value
+        val dedupeKey = snapshot?.callId?.takeIf { it.isNotBlank() }
+            ?: snapshot?.roomName?.takeIf { it.isNotBlank() }
+        val isDuplicateForSameCall = snapshot != null && dedupeKey != null && lastCleanedCallKey == dedupeKey
+        if (snapshot != null && dedupeKey != null) {
+            lastCleanedCallKey = dedupeKey
+        }
         callTimerJob?.cancel()
         callTimerJob = null
         outgoingCallTimeoutJob?.cancel()
         outgoingCallTimeoutJob = null
         callConnectedStartMs = 0L
         _activeCall.value = null
-        com.example.audio.WhatsAppCallAudioHelper.stopOutgoingRinging()
-        if (snapshot != null) {
+        liveKitManager.disconnect()
+        com.example.audio.CallAudioCleanupHelper.cleanupCallResources(
+            context = getApplication(),
+            callId = snapshot?.callId.orEmpty(),
+            roomName = snapshot?.roomName.orEmpty()
+        )
+        if (snapshot != null && !isDuplicateForSameCall) {
             com.example.audio.WhatsAppCallAudioHelper.playCallEndSound()
         }
-        liveKitManager.disconnect()
-        com.example.services.NotificationForegroundService.stopCallForeground(getApplication())
-        com.example.ui.components.MegaCallNotificationHelper.cancelOngoingCallNotification(getApplication())
 
-        if (snapshot != null) {
+        if (snapshot != null && !isDuplicateForSameCall) {
             if (snapshot.callId.isNotBlank()) com.example.ui.components.ringingCallIds.remove(snapshot.callId.trim())
             if (snapshot.roomName.isNotBlank()) com.example.ui.components.ringingCallIds.remove(snapshot.roomName.trim())
             com.example.ui.components.MegaCallNotificationHelper.cancelIncomingCallNotification(
@@ -23350,7 +24339,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         var offset = 0
 
         if (SupabaseClient.isConfigured()) {
-            while (offset < 4000) {
+            while (offset < 20000) {
                 val pageResult = SupabaseClient.fetchPostsPageForWave(
                     waveId = waveId,
                     limit = pageSize,
@@ -24557,6 +25546,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         return@mapNotNull null
                     }
                     val handle = row["username"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val isOfficialRow = row["is_official"]?.jsonPrimitive?.booleanOrNull == true
+                    if (isOfficialRow || com.example.network.OfficialChannelApi.isOfficialUsername(handle)) {
+                        return@mapNotNull null
+                    }
                     val name = row["full_name"]?.jsonPrimitive?.contentOrNull ?: handle
                     val avatar = row["avatar_url"]?.jsonPrimitive?.contentOrNull ?: "MC"
                     val isOwner = row["is_owner"]?.jsonPrimitive?.booleanOrNull ?: false

@@ -1943,7 +1943,8 @@ fun ProfileScreen(
                                 bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingCommentBubbleId(
                                     savedBubbleId = profile.commentBubble,
                                     isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
-                                    isOwner = profile.isOwner
+                                    isOwner = profile.isOwner,
+                                    isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
                                 )
                             )
                             val existing = localPostComments[targetId].orEmpty()
@@ -2109,7 +2110,8 @@ fun ProfileScreen(
                             bubbleStyle = com.example.ui.theme.MegaAppearanceCatalog.resolveOutgoingCommentBubbleId(
                                 savedBubbleId = profile.commentBubble,
                                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
-                                isOwner = profile.isOwner
+                                isOwner = profile.isOwner,
+                                isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
                             )
                         )
                         localPostComments = localPostComments + (item.id to (existing + newComment))
@@ -7410,8 +7412,10 @@ fun MegaChatGoLoginScreen(
 
     if (showForgotPasswordDialog) {
         var recoveryEmail by remember(emailOrUsername) { mutableStateOf(emailOrUsername) }
+        var isCheckingRecovery by remember { mutableStateOf(false) }
+        val recoveryScope = rememberCoroutineScope()
         AlertDialog(
-            onDismissRequest = { showForgotPasswordDialog = false },
+            onDismissRequest = { if (!isCheckingRecovery) showForgotPasswordDialog = false },
             title = {
                 Text(
                     text = "Reset Password",
@@ -7430,6 +7434,7 @@ fun MegaChatGoLoginScreen(
                         value = recoveryEmail,
                         onValueChange = { recoveryEmail = it },
                         singleLine = true,
+                        enabled = !isCheckingRecovery,
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None,
                             keyboardType = KeyboardType.Email
@@ -7441,10 +7446,32 @@ fun MegaChatGoLoginScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !isCheckingRecovery,
                     onClick = {
-                        val target = recoveryEmail.trim().ifBlank { "your email" }
-                        resetFeedbackBanner = "Password reset link sent to $target ✨"
-                        showForgotPasswordDialog = false
+                        val target = recoveryEmail.trim()
+                        if (target.isBlank()) {
+                            resetFeedbackBanner = "Enter your email address"
+                            showForgotPasswordDialog = false
+                            return@Button
+                        }
+                        if (com.example.network.OfficialChannelApi.isReservedOfficialUsername(target)) {
+                            resetFeedbackBanner = "Password reset is not available for this account"
+                            showForgotPasswordDialog = false
+                            return@Button
+                        }
+                        isCheckingRecovery = true
+                        recoveryScope.launch {
+                            val isOfficialTarget = runCatching {
+                                com.example.network.OfficialChannelApi.isOfficialEmailOrHandle(target)
+                            }.getOrDefault(false)
+                            isCheckingRecovery = false
+                            resetFeedbackBanner = if (isOfficialTarget) {
+                                "Password reset is not available for this account"
+                            } else {
+                                "Password reset link sent to $target ✨"
+                            }
+                            showForgotPasswordDialog = false
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6214EB))
                 ) {

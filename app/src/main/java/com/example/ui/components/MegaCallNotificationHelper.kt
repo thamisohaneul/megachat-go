@@ -177,22 +177,23 @@ object MegaCallNotificationHelper {
         } else PendingIntent.FLAG_UPDATE_CURRENT
     }
 
-    fun showOngoingCallNotification(
+    fun buildOngoingCallNotification(
         context: Context,
         peerName: String,
         callId: String,
-        chatId: String,
+        roomName: String = "",
+        chatId: String = "",
         isVideo: Boolean,
         connectedStartEpochMs: Long = 0L
-    ) {
+    ): android.app.Notification {
         val appContext = context.applicationContext
         ensureCallChannels(appContext)
-        if (!hasPostNotificationPermission(appContext)) return
 
         val openIntent = Intent(appContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra("call_action", "open_active_call")
             putExtra("call_id", callId)
+            putExtra("room_name", roomName)
             putExtra("chat_id", chatId)
         }
         val contentPending = PendingIntent.getActivity(
@@ -205,6 +206,7 @@ object MegaCallNotificationHelper {
         val endIntent = Intent(appContext, NotificationActionReceiver::class.java).apply {
             action = NotificationActionReceiver.ACTION_END_CALL
             putExtra("call_id", callId)
+            putExtra("room_name", roomName)
             putExtra("notification_id", ONGOING_CALL_NOTIFICATION_ID)
         }
         val endPending = PendingIntent.getBroadcast(
@@ -214,7 +216,7 @@ object MegaCallNotificationHelper {
             immutableFlags()
         )
 
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_ONGOING_CALL)
+        return NotificationCompat.Builder(appContext, CHANNEL_ONGOING_CALL)
             .setSmallIcon(if (isVideo) R.drawable.ic_call_video_status else R.drawable.ic_call_voice_status)
             .setColor(MegaNotificationHelper.DEEP_PURPLE_COLOR)
             .setContentTitle(peerName.ifBlank { "MegaChat Call" })
@@ -229,12 +231,35 @@ object MegaCallNotificationHelper {
             .setContentIntent(contentPending)
             .addAction(
                 R.drawable.ic_call_voice_status,
-                "End call",
+                "End",
                 endPending
             )
+            .build()
+    }
 
+    fun showOngoingCallNotification(
+        context: Context,
+        peerName: String,
+        callId: String,
+        chatId: String,
+        isVideo: Boolean,
+        connectedStartEpochMs: Long = 0L,
+        roomName: String = ""
+    ) {
+        val appContext = context.applicationContext
+        ensureCallChannels(appContext)
+        if (!hasPostNotificationPermission(appContext)) return
+        val notification = buildOngoingCallNotification(
+            context = appContext,
+            peerName = peerName,
+            callId = callId,
+            roomName = roomName,
+            chatId = chatId,
+            isVideo = isVideo,
+            connectedStartEpochMs = connectedStartEpochMs
+        )
         runCatching {
-            NotificationManagerCompat.from(appContext).notify(ONGOING_CALL_NOTIFICATION_ID, builder.build())
+            NotificationManagerCompat.from(appContext).notify(ONGOING_CALL_NOTIFICATION_ID, notification)
         }.onFailure { e ->
             Log.w("CallNotif", "Ongoing call notification failed: ${e.message}")
         }

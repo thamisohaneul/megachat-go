@@ -79,8 +79,8 @@ object IncomingCallTimeoutCoordinator {
 
         timeoutJob = scope.launch {
             delay(TIMEOUT_MS)
-            // Missed after 30 seconds without Accept or Decline
-            CallRingtoneController.stop()
+            // Missed after 45 seconds without Accept or Decline
+            com.example.audio.CallAudioCleanupHelper.resetSystemAudioState(appContext)
             MegaCallNotificationHelper.cancelIncomingCallNotification(appContext, callId, roomName)
             MegaCallTelecomManager.markCallMissed(callId, roomName)
             _dismissSignal.tryEmit(key)
@@ -150,7 +150,7 @@ object IncomingCallTimeoutCoordinator {
         onFinished: (() -> Unit)? = null
     ) {
         val appContext = context.applicationContext
-        CallRingtoneController.stop()
+        com.example.audio.CallAudioCleanupHelper.resetSystemAudioState(appContext)
         MegaCallNotificationHelper.cancelIncomingCallNotification(appContext, callId, roomName)
         MegaCallTelecomManager.markCallRejected(callId, roomName)
         cancel(callId, roomName)

@@ -6,13 +6,14 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.FrameLayout
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,16 +31,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
+import com.example.audio.CallAudioCleanupHelper
 import com.example.ui.components.MegaAvatar
-import com.example.ui.components.formatCallDurationMmSs
+import com.example.ui.screens.formatCallStatusOrTimer
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.viewmodel.ActiveCallState
 import io.livekit.android.compose.ui.ScaleType
@@ -49,6 +53,7 @@ import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 object CallOverlayBridge {
     private val _callState = MutableStateFlow<ActiveCallState?>(null)
@@ -101,19 +106,16 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
 
     companion object {
         fun showOverlay(context: Context) {
-            val intent = Intent(context, CallFloatingOverlayService::class.java)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            }
+            val appContext = context.applicationContext
+            if (!Settings.canDrawOverlays(appContext)) return
+            if (CallOverlayBridge.callState.value == null) return
+            val intent = Intent(appContext, CallFloatingOverlayService::class.java)
+            runCatching { appContext.startService(intent) }
         }
 
         fun hideOverlay(context: Context) {
             runCatching {
-                context.stopService(Intent(context, CallFloatingOverlayService::class.java))
+                context.applicationContext.stopService(Intent(context.applicationContext, CallFloatingOverlayService::class.java))
             }
         }
     }
@@ -125,14 +127,74 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
         savedStateRegistryController.performRestore(null)
         lifecycleRegistry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
-        createFloatingView()
+        if (CallOverlayBridge.callState.value != null && Settings.canDrawOverlays(this)) {
+            createFloatingView()
+        } else {
+            stopSelf()
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (CallOverlayBridge.callState.value == null || !Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (overlayView == null) {
+            createFloatingView()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun restoreMainCallScreen() {
+        val callId = CallOverlayBridge.callState.value?.callId.orEmpty()
+        val roomName = CallOverlayBridge.callState.value?.roomName.orEmpty()
+        val restoreIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+            putExtra("call_action", "open_active_call")
+            putExtra("call_id", callId)
+            putExtra("room_name", roomName)
+        }
+        runCatching { startActivity(restoreIntent) }
+    }
+
+    private fun handleEndFromOverlay() {
+        val handler = CallOverlayBridge.onEndCall
+        if (handler != null) {
+            handler.invoke()
+        } else {
+            val state = CallOverlayBridge.callState.value
+            CallAudioCleanupHelper.cleanupCallResources(
+                context = applicationContext,
+                callId = state?.callId.orEmpty(),
+                roomName = state?.roomName.orEmpty()
+            )
+            stopSelf()
+        }
     }
 
     private fun createFloatingView() {
         val wm = windowManager ?: return
-        val context = this
+        val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
 
-        val composeView = ComposeView(context).apply {
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            flag,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = 28
+            y = 140
+        }
+
+        var containerView: ComposeView? = null
+        val composeView = ComposeView(this).apply {
             setViewTreeLifecycleOwner(this@CallFloatingOverlayService)
             setViewTreeViewModelStoreOwner(this@CallFloatingOverlayService)
             setViewTreeSavedStateRegistryOwner(this@CallFloatingOverlayService)
@@ -143,20 +205,48 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                 val localTrack by CallOverlayBridge.localVideoTrack.collectAsState()
                 val remoteTrack by CallOverlayBridge.remoteVideoTrack.collectAsState()
 
-                if (callState != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(if (callState!!.isVideo) 140.dp else 220.dp, if (callState!!.isVideo) 190.dp else 64.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF140E24))
-                    ) {
-                        if (callState!!.isVideo) {
+                LaunchedEffect(callState) {
+                    if (callState == null) {
+                        stopSelf()
+                    }
+                }
+
+                val currentCall = callState ?: return@setContent
+                val statusOrTimer = formatCallStatusOrTimer(currentCall)
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF140E24),
+                    border = BorderStroke(1.2.dp, DeepPurplePrimary.copy(alpha = 0.85f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .size(
+                            width = if (currentCall.isVideo) 144.dp else 238.dp,
+                            height = if (currentCall.isVideo) 196.dp else 68.dp
+                        )
+                        .pointerInput(currentCall.isVideo) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                params.x = (params.x - dragAmount.x.roundToInt()).coerceAtLeast(0)
+                                params.y = (params.y + dragAmount.y.roundToInt()).coerceAtLeast(0)
+                                containerView?.let { v ->
+                                    runCatching { wm.updateViewLayout(v, params) }
+                                }
+                            }
+                        }
+                ) {
+                    if (currentCall.isVideo) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable { restoreMainCallScreen() }
+                        ) {
                             val activeTrack = remoteTrack ?: localTrack
                             if (activeTrack != null) {
                                 VideoTrackView(
                                     videoTrack = activeTrack,
                                     passedRoom = room,
-                                    mirror = remoteTrack == null && callState!!.isFrontCamera,
+                                    mirror = remoteTrack == null && currentCall.isFrontCamera,
                                     scaleType = ScaleType.Fill,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -166,12 +256,29 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                                     contentAlignment = Alignment.Center
                                 ) {
                                     MegaAvatar(
-                                        avatarResName = callState!!.avatarResName,
-                                        name = callState!!.chatName,
-                                        size = 54.dp,
+                                        avatarResName = currentCall.avatarResName,
+                                        name = currentCall.chatName,
+                                        size = 56.dp,
                                         isOnline = true
                                     )
                                 }
+                            }
+
+                            // Top live status/duration pill
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.62f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = statusOrTimer,
+                                    color = Color.White,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
                             }
 
                             // Controls bar overlay at bottom of PiP
@@ -179,25 +286,25 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .background(Color.Black.copy(alpha = 0.6f))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
                                     onClick = { CallOverlayBridge.onToggleMute?.invoke() },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
-                                        imageVector = if (callState!!.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                        imageVector = if (currentCall.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
                                         contentDescription = "Mute",
-                                        tint = if (callState!!.isMicMuted) Color(0xFFFDE68A) else Color.White,
+                                        tint = if (currentCall.isMicMuted) Color(0xFFFDE68A) else Color.White,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = { CallOverlayBridge.onFlipCamera?.invoke() },
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Cameraswitch,
@@ -207,8 +314,8 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                                     )
                                 }
                                 IconButton(
-                                    onClick = { CallOverlayBridge.onEndCall?.invoke() },
-                                    modifier = Modifier.size(32.dp)
+                                    onClick = { handleEndFromOverlay() },
+                                    modifier = Modifier.size(34.dp)
                                 ) {
                                     Surface(
                                         color = Color(0xFFEF4444),
@@ -226,79 +333,77 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                                     }
                                 }
                             }
-                        } else {
-                            // Voice call bar
+                        }
+                    } else {
+                        // Voice call floating bubble bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(DeepPurplePrimary)
+                                .clickable { restoreMainCallScreen() }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(DeepPurplePrimary)
-                                    .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable {
-                                            val restoreIntent = Intent(context, MainActivity::class.java).apply {
-                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                                                putExtra("call_action", "open_active_call")
-                                            }
-                                            context.startActivity(restoreIntent)
-                                        }
-                                ) {
-                                    MegaAvatar(
-                                        avatarResName = callState!!.avatarResName,
-                                        name = callState!!.chatName,
-                                        size = 40.dp,
-                                        isOnline = true
+                                MegaAvatar(
+                                    avatarResName = currentCall.avatarResName,
+                                    name = currentCall.chatName,
+                                    size = 42.dp,
+                                    isOnline = true
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = currentCall.chatName,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = callState!!.chatName,
-                                            color = Color.White,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = formatCallDurationMmSs(callState!!.durationSeconds),
-                                            color = Color.White.copy(alpha = 0.85f),
-                                            fontSize = 11.sp
-                                        )
-                                    }
+                                    Text(
+                                        text = statusOrTimer,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1
+                                    )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    IconButton(
-                                        onClick = { CallOverlayBridge.onToggleMute?.invoke() },
-                                        modifier = Modifier.size(36.dp)
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { CallOverlayBridge.onToggleMute?.invoke() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (currentCall.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                        contentDescription = "Mute",
+                                        tint = if (currentCall.isMicMuted) Color(0xFFFDE68A) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { handleEndFromOverlay() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Surface(
+                                        color = Color(0xFFEF4444),
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(28.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = if (callState!!.isMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                                            contentDescription = "Mute",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { CallOverlayBridge.onEndCall?.invoke() },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Surface(
-                                            color = Color(0xFFEF4444),
-                                            shape = CircleShape,
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.CallEnd,
-                                                    contentDescription = "End",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CallEnd,
+                                                contentDescription = "End",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -308,72 +413,17 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                 }
             }
         }
-
-        val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            flag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.END
-            x = 32
-            y = 120
-        }
-
-        // Add touch drag listener
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
-
-        composeView.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX - (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    runCatching { wm.updateViewLayout(composeView, params) }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    val diffX = event.rawX - initialTouchX
-                    val diffY = event.rawY - initialTouchY
-                    if (Math.abs(diffX) < 10 && Math.abs(diffY) < 10) {
-                        val restoreIntent = Intent(context, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-                            putExtra("call_action", "open_active_call")
-                        }
-                        context.startActivity(restoreIntent)
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-
+        containerView = composeView
         overlayView = composeView
         runCatching { wm.addView(composeView, params) }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        lifecycleRegistry.currentState = androidx.lifecycle.Lifecycle.State.DESTROYED
         overlayView?.let { view ->
             runCatching { windowManager?.removeView(view) }
         }
         overlayView = null
+        super.onDestroy()
     }
 }

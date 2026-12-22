@@ -420,24 +420,23 @@ class MegaCallConnection(
             callerId = callerId,
             roomName = roomName
         )
+        com.example.audio.CallAudioCleanupHelper.cleanupCallResources(context, callId, roomName)
         MegaCallTelecomManager.unregisterConnection(connKey)
         setDisconnected(DisconnectCause(DisconnectCause.REJECTED))
         destroy()
     }
 
     override fun onDisconnect() {
-        CallRingtoneController.stop()
         IncomingCallTimeoutCoordinator.cancel(callId, roomName)
-        MegaCallNotificationHelper.cancelIncomingCallNotification(context, callId, roomName)
+        com.example.audio.CallAudioCleanupHelper.cleanupCallResources(context, callId, roomName)
         MegaCallTelecomManager.unregisterConnection(connKey)
         setDisconnected(DisconnectCause(DisconnectCause.LOCAL))
         destroy()
     }
 
     override fun onAbort() {
-        CallRingtoneController.stop()
         IncomingCallTimeoutCoordinator.cancel(callId, roomName)
-        MegaCallNotificationHelper.cancelIncomingCallNotification(context, callId, roomName)
+        com.example.audio.CallAudioCleanupHelper.cleanupCallResources(context, callId, roomName)
         MegaCallTelecomManager.unregisterConnection(connKey)
         setDisconnected(DisconnectCause(DisconnectCause.CANCELED))
         destroy()

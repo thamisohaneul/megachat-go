@@ -102,10 +102,13 @@ fun OwnerInsightsScreen(
     var warningTarget by remember { mutableStateOf<WarningTargetInfo?>(null) }
 
     var profileCache by remember { mutableStateOf<Map<String, SupabaseProfileRow>>(emptyMap()) }
+    var allProfilesList by remember { mutableStateOf<List<SupabaseProfileRow>>(emptyList()) }
+    val unifiedOnlineProfiles = remember(allProfilesList) { computeUnifiedOnlineProfiles(allProfilesList) }
     var upcomingBirthdays by remember { mutableStateOf<List<Pair<SupabaseProfileRow, Pair<Int, Long>>>>(emptyList()) }
     var warningsTotal by remember { mutableIntStateOf(0) }
     var warningsUnread by remember { mutableIntStateOf(0) }
     var appealsPending by remember { mutableIntStateOf(0) }
+    var totalWavesCount by remember { mutableStateOf<Int?>(null) }
     var warningsByUser by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var activityMetric by remember { mutableStateOf("messages") }
 
@@ -129,10 +132,12 @@ fun OwnerInsightsScreen(
         warningsByUser = allWarnings.groupingBy { it.user_id }.eachCount()
         val allAppeals = OwnerInsightsApi.fetchAllWarningAppeals(100, 0)
         appealsPending = allAppeals.count { it.status.equals("pending", true) }
-        val profs = OwnerInsightsApi.fetchOwnerProfiles(100, 0)
+        totalWavesCount = OwnerInsightsApi.fetchTotalWavesCount()
+        val profs = OwnerInsightsApi.fetchAllOwnerProfiles()
         if (profs.isNotEmpty()) {
-            profileCache = profileCache + profs.associateBy { it.id }
-            upcomingBirthdays = profs.mapNotNull { p ->
+            allProfilesList = profs.distinctBy { it.id }
+            profileCache = profileCache + allProfilesList.associateBy { it.id }
+            upcomingBirthdays = allProfilesList.filter { it.is_deleted != true }.mapNotNull { p ->
                 DobAgeHelper.nextBirthdayInfo(p.dob)?.let { p to it }
             }.sortedBy { it.second.second }.take(5)
         }
@@ -157,6 +162,11 @@ fun OwnerInsightsScreen(
             filterArg = userFilterArg,
             periodDays = periodDays,
             warningCountsByUser = warningsByUser,
+            sharedProfiles = allProfilesList,
+            onProfilesUpdated = { updated ->
+                allProfilesList = updated.distinctBy { it.id }
+                profileCache = profileCache + allProfilesList.associateBy { it.id }
+            },
             onOpenProfile = onOpenProfile,
             onWarnUser = { warningTarget = it },
             onBack = { activePage = OwnerInsightsPage.DASHBOARD }
@@ -190,10 +200,12 @@ fun OwnerInsightsScreen(
                 OwnerWaveMonitorView(
                     wave = w,
                     ownerUserId = ownerProfile.id,
+                    ownerIsVerified = ownerProfile.isOwner,
                     profileCache = profileCache,
                     onLoadProfiles = { ensureProfiles(it) },
                     onOpenProfile = onOpenProfile,
                     onWarnUser = { warningTarget = it },
+                    onWaveUpdated = { updated -> selectedWave = updated },
                     onBack = { activePage = OwnerInsightsPage.WAVES }
                 )
             } else {
@@ -359,7 +371,11 @@ fun OwnerInsightsScreen(
                                     }
                                 )
                                 KpiPairRow(
-                                    KpiItem("Online Now", "${data.online_now}", InsightsGreen) {
+                                    KpiItem(
+                                        "Online Now",
+                                        "${if (allProfilesList.isNotEmpty()) unifiedOnlineProfiles.size else data.online_now}",
+                                        InsightsGreen
+                                    ) {
                                         userFilter = UserFilterMode.ONLINE; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     },
                                     KpiItem("Premium Users", "${data.premium_users}", DeepPurplePrimary) {
@@ -375,7 +391,7 @@ fun OwnerInsightsScreen(
                                     }
                                 )
                                 KpiPairRow(
-                                    KpiItem("Waves", "${data.waves_period}", DeepPurplePrimary) {
+                                    KpiItem("Waves", "${totalWavesCount ?: data.waves_period}", DeepPurplePrimary) {
                                         activePage = OwnerInsightsPage.WAVES
                                     },
                                     KpiItem("Wave Followers", "${data.wave_followers}", DeepPurplePrimary) {
@@ -443,7 +459,7 @@ fun OwnerInsightsScreen(
                                     InsightsNavRow(Icons.Filled.Flag, "All Reports", "Combined reports + evidence snapshots", badge = data.reports_pending) {
                                         activePage = OwnerInsightsPage.REPORTS
                                     }
-                                    InsightsNavRow(Icons.Filled.Warning, "Warnings & Appeals", "Review apologies & owner replies", badge = appealsPending) {
+                                    InsightsNavRow(Icons.Filled.Warning, "Warnings & Appeals", "Review apologies & MegaChat Go replies", badge = appealsPending) {
                                         activePage = OwnerInsightsPage.WARNINGS_APPEALS
                                     }
                                 }

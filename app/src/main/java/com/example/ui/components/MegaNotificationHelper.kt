@@ -524,6 +524,7 @@ object MegaNotificationHelper {
                 fcmMessagesChannel, messagesChannel, groupsChannel, storyChannel,
                 wavesChannel, commentsChannel, mentionsChannel, followsChannel, generalChannel
             ))
+            BroadcastNotificationHelper.ensureBroadcastChannel(context)
             MegaCallNotificationHelper.ensureCallChannels(context)
         }
     }

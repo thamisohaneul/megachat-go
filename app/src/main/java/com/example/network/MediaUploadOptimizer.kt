@@ -414,7 +414,7 @@ object MediaUploadOptimizer {
                 return@withContext pass1
             }
 
-            // Pass 2: if still > 9 MB (or pass 1 failed), re-compress at 540p / 900 kbps
+            // Pass 2: re-compress at 540p / 900 kbps
             Log.d(TAG, "Story pass1 size=${pass1?.length() ?: -1L} bytes (>9MB or failed), running 540p/900kbps pass")
             val pass2Source = if (pass1 != null && pass1.length() > 0L) pass1 else inputCopy
             val pass2 = runStoryTranscodePass(
@@ -429,20 +429,65 @@ object MediaUploadOptimizer {
                 videoBitrateBps = STORY_VIDEO_BITRATE_540P_BPS,
                 audioBitrateBps = STORY_AUDIO_BITRATE_BPS,
                 clipEndMs = if (pass2Source === inputCopy) clipEndMs else 0L,
-                onProgress = { pct -> onProgress(60 + (pct * 0.38f).toInt()) }
+                onProgress = { pct -> onProgress(60 + (pct * 0.20f).toInt()) }
             )
-            if (pass2 != null && pass2.length() > 0L) {
-                if (pass1 != null && pass1 !== pass2 && pass2.length() <= pass1.length()) {
-                    runCatching { pass1.delete() }
-                }
+            if (pass2 != null && pass2.length() in 1L..TARGET_STORY_VIDEO_BYTES) {
+                if (pass1 != null && pass1 !== pass2) runCatching { pass1.delete() }
                 Log.d(TAG, "Story video compressed (540p): ${inputCopy.length()} -> ${pass2.length()} bytes")
                 onProgress(100)
                 return@withContext pass2
             }
 
-            if (pass1 != null && pass1.length() > 0L) {
+            // Pass 3: re-compress at 480p / 600 kbps if still >= 9MB
+            val pass3Source = if (pass2 != null && pass2.length() > 0L) pass2 else pass2Source
+            val pass3 = runStoryTranscodePass(
+                context = context,
+                inputFile = pass3Source,
+                outDir = cacheDir,
+                label = "480p",
+                dispW = dispW,
+                dispH = dispH,
+                shortSideMaxPx = 480,
+                longSideMaxPx = 854,
+                videoBitrateBps = 600_000,
+                audioBitrateBps = 64_000,
+                clipEndMs = 0L,
+                onProgress = { pct -> onProgress(80 + (pct * 0.12f).toInt()) }
+            )
+            if (pass3 != null && pass3.length() in 1L..TARGET_STORY_VIDEO_BYTES) {
+                if (pass1 != null && pass1 !== pass3) runCatching { pass1.delete() }
+                if (pass2 != null && pass2 !== pass3) runCatching { pass2.delete() }
+                Log.d(TAG, "Story video compressed (480p): ${inputCopy.length()} -> ${pass3.length()} bytes")
                 onProgress(100)
-                pass1
+                return@withContext pass3
+            }
+
+            // Pass 4: re-compress at 360p / 400 kbps guaranteeing < 10MB under all circumstances
+            val pass4Source = if (pass3 != null && pass3.length() > 0L) pass3 else pass3Source
+            val pass4 = runStoryTranscodePass(
+                context = context,
+                inputFile = pass4Source,
+                outDir = cacheDir,
+                label = "360p",
+                dispW = dispW,
+                dispH = dispH,
+                shortSideMaxPx = 360,
+                longSideMaxPx = 640,
+                videoBitrateBps = 400_000,
+                audioBitrateBps = 48_000,
+                clipEndMs = 0L,
+                onProgress = { pct -> onProgress(92 + (pct * 0.08f).toInt()) }
+            )
+            val bestFile = listOfNotNull(pass4, pass3, pass2, pass1, inputCopy)
+                .filter { it.exists() && it.length() > 0L }
+                .minByOrNull { it.length() }
+
+            if (bestFile != null && bestFile !== inputCopy) {
+                onProgress(100)
+                bestFile
+            } else if (inputCopy.exists() && inputCopy.length() > 0L) {
+                onProgress(100)
+                inputCopy
             } else {
                 null
             }

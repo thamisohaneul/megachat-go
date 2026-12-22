@@ -96,10 +96,14 @@ object CloudinaryHelper {
     data class CloudinaryResult(
         val url: String,
         val cloudinaryId: String,
-        val mediaType: String, // "image" or "video"
+        val mediaType: String, // "image", "video", "video_note", "voice_note"
         val thumbnailUrl: String? = null,
         val duration: Int = 0,
-        val deleteToken: String? = null
+        val deleteToken: String? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val fileSize: Long? = null,
+        val mimeType: String? = null
     )
 
     private val deleteTokensByPublicId = ConcurrentHashMap<String, String>()
@@ -380,13 +384,25 @@ object CloudinaryHelper {
                 rememberDeleteToken(publicId, deleteToken)
                 onProgress?.invoke(100)
                 Log.d("CloudinaryHelper", "Image uploaded successfully: $secureUrl (id: $publicId)")
+                val format = json.optString("format").trim().lowercase()
+                val resolvedMime = when {
+                    format == "png" -> "image/png"
+                    format == "webp" -> "image/webp"
+                    format == "gif" -> "image/gif"
+                    format == "jpg" || format == "jpeg" -> "image/jpeg"
+                    else -> mimeType
+                }
                 CloudinaryResult(
                     url = secureUrl,
                     cloudinaryId = publicId,
                     mediaType = "image",
                     thumbnailUrl = null,
                     duration = 0,
-                    deleteToken = deleteToken
+                    deleteToken = deleteToken,
+                    width = json.optInt("width", 0).takeIf { it > 0 },
+                    height = json.optInt("height", 0).takeIf { it > 0 },
+                    fileSize = json.optLong("bytes", 0L).takeIf { it > 0L },
+                    mimeType = resolvedMime
                 )
             } else {
                 null
@@ -502,13 +518,19 @@ object CloudinaryHelper {
                                 if (secureUrl.isNotBlank()) {
                                     rememberDeleteToken(publicId, deleteToken)
                                     onProgress?.invoke(100)
+                                    val format = json.optString("format").trim().lowercase()
+                                    val resolvedMime = if (format.isNotBlank()) "video/$format" else mimeType
                                     return CloudinaryResult(
                                         url = secureUrl,
                                         cloudinaryId = publicId,
                                         mediaType = "video",
                                         thumbnailUrl = thumbnailUrl,
                                         duration = duration,
-                                        deleteToken = deleteToken
+                                        deleteToken = deleteToken,
+                                        width = json.optInt("width", 0).takeIf { it > 0 },
+                                        height = json.optInt("height", 0).takeIf { it > 0 },
+                                        fileSize = json.optLong("bytes", 0L).takeIf { it > 0L },
+                                        mimeType = resolvedMime
                                     )
                                 }
                             } else {
@@ -604,13 +626,19 @@ object CloudinaryHelper {
                             if (secureUrl.isNotBlank()) {
                                 rememberDeleteToken(publicId, deleteToken)
                                 onProgress?.invoke(100)
+                                val format = json.optString("format").trim().lowercase()
+                                val resolvedMime = if (format.isNotBlank()) "video/$format" else mimeType
                                 finalResult = CloudinaryResult(
                                     url = secureUrl,
                                     cloudinaryId = publicId,
                                     mediaType = "video",
                                     thumbnailUrl = thumbnailUrl,
                                     duration = duration,
-                                    deleteToken = deleteToken
+                                    deleteToken = deleteToken,
+                                    width = json.optInt("width", 0).takeIf { it > 0 },
+                                    height = json.optInt("height", 0).takeIf { it > 0 },
+                                    fileSize = json.optLong("bytes", 0L).takeIf { it > 0L },
+                                    mimeType = resolvedMime
                                 )
                             }
                         }
@@ -817,13 +845,26 @@ object CloudinaryHelper {
             }
 
             onProgress?.invoke(100)
+            val format = json.optString("format").trim().lowercase()
+            val resolvedMime = when (format) {
+                "mp3" -> "audio/mpeg"
+                "ogg" -> "audio/ogg"
+                "wav" -> "audio/wav"
+                "aac" -> "audio/aac"
+                "m4a", "mp4" -> "audio/mp4"
+                else -> "audio/mp4"
+            }
             CloudinaryResult(
                 url = secureUrl,
                 cloudinaryId = publicId,
                 mediaType = "voice_note",
                 thumbnailUrl = null,
                 duration = resolvedDuration,
-                deleteToken = deleteToken
+                deleteToken = deleteToken,
+                width = null,
+                height = null,
+                fileSize = json.optLong("bytes", 0L).takeIf { it > 0L } ?: totalBytes,
+                mimeType = resolvedMime
             )
         } catch (e: Exception) {
             Log.e("CloudinaryHelper", "uploadVoiceNote exception: ${e.message}", e)

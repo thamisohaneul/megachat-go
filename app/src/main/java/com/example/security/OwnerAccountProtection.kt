@@ -39,7 +39,8 @@ object OwnerAccountProtection {
         "tebogoserokeofficial",
         "realtebogoseroke",
         "tebogoserekereal",
-        "officialtebogoseroke"
+        "officialtebogoseroke",
+        "megachatgo"
     )
 
     private val OWNER_CLAIM_BIO_KEYWORDS = listOf(

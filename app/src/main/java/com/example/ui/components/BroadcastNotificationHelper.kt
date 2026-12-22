@@ -20,12 +20,15 @@ import com.example.maintenance.MaintenanceManager
 
 object BroadcastNotificationHelper {
     private const val TAG = "BroadcastNotif"
-    private const val CHANNEL_ID = MegaNotificationHelper.CHANNEL_GENERAL
+    const val CHANNEL_BROADCAST_V2 = "megachat_broadcast_v2"
+    const val CHANNEL_NAME = "MegaChat Announcements"
+    val VIBRATION_PATTERN = longArrayOf(0L, 250L, 150L, 250L)
+    private const val LIGHT_COLOR = 0xFF4A0E8A.toInt()
 
-    private fun ensureHighPriorityChannel(context: Context) {
+    fun ensureBroadcastChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val existing = mgr.getNotificationChannel(CHANNEL_ID)
+        val existing = mgr.getNotificationChannel(CHANNEL_BROADCAST_V2)
         if (existing != null) return
         val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val audioAttrs = AudioAttributes.Builder()
@@ -33,22 +36,29 @@ object BroadcastNotificationHelper {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         val channel = NotificationChannel(
-            CHANNEL_ID,
-            "MegaChat Go",
+            CHANNEL_BROADCAST_V2,
+            CHANNEL_NAME,
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "MegaChat Go announcements and maintenance alerts"
+            description = "MegaChat Go announcements, maintenance alerts, and system broadcasts"
             enableVibration(true)
+            vibrationPattern = VIBRATION_PATTERN
             setSound(defaultSoundUri, audioAttrs)
+            enableLights(true)
+            lightColor = LIGHT_COLOR
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            setShowBadge(true)
         }
         mgr.createNotificationChannel(channel)
     }
 
     /**
-     * Handles FCM data push for type = "maintenance" | "maintenance_done" | "announcement".
-     * Always ignores user notification toggles, saves locally even without permission,
-     * replaces duplicates using tag, and queues an in-app popup (deduped by tag).
+     * Handles FCM data push for broadcast types ("maintenance", "maintenance_done",
+     * "maintenance_warning", "preset_warning", "preset_done", "announcement",
+     * "official_announcement").
+     * Always saves locally even without permission, replaces duplicates using tag,
+     * queues an in-app popup (deduped by tag), and posts on megachat_broadcast_v2
+     * respecting device silent/DND & channel settings.
      */
     fun handleBroadcastPush(
         context: Context,
@@ -63,8 +73,11 @@ object BroadcastNotificationHelper {
         val isMaintenanceType = MaintenanceManager.isMaintenanceBroadcastType(type)
 
         val defaultTitle = when (type) {
-            MaintenanceManager.TYPE_MAINTENANCE -> MaintenanceManager.PRESET_WARNING_TITLE
-            MaintenanceManager.TYPE_MAINTENANCE_DONE -> MaintenanceManager.PRESET_DONE_TITLE
+            MaintenanceManager.TYPE_MAINTENANCE,
+            MaintenanceManager.TYPE_MAINTENANCE_WARNING,
+            MaintenanceManager.TYPE_PRESET_WARNING -> MaintenanceManager.PRESET_WARNING_TITLE
+            MaintenanceManager.TYPE_MAINTENANCE_DONE,
+            MaintenanceManager.TYPE_PRESET_DONE -> MaintenanceManager.PRESET_DONE_TITLE
             else -> "📢 MegaChat Go"
         }
         val title = (fcmData["title"] ?: fallbackTitle).trim().ifBlank { defaultTitle }
@@ -72,8 +85,11 @@ object BroadcastNotificationHelper {
             .trim()
             .ifBlank {
                 when (type) {
-                    MaintenanceManager.TYPE_MAINTENANCE -> MaintenanceManager.PRESET_WARNING_BODY
-                    MaintenanceManager.TYPE_MAINTENANCE_DONE -> MaintenanceManager.PRESET_DONE_BODY
+                    MaintenanceManager.TYPE_MAINTENANCE,
+                    MaintenanceManager.TYPE_MAINTENANCE_WARNING,
+                    MaintenanceManager.TYPE_PRESET_WARNING -> MaintenanceManager.PRESET_WARNING_BODY
+                    MaintenanceManager.TYPE_MAINTENANCE_DONE,
+                    MaintenanceManager.TYPE_PRESET_DONE -> MaintenanceManager.PRESET_DONE_BODY
                     else -> "Tap to open MegaChat Go."
                 }
             }
@@ -103,8 +119,19 @@ object BroadcastNotificationHelper {
             MaintenanceManager.triggerBroadcastPopupIfNew(appContext, record)
         }
 
-        // 3. Build high-priority notification (ignoring user notification toggles)
-        ensureHighPriorityChannel(appContext)
+        // 3. Build high-priority notification (respect client-side mute ONLY for official announcements)
+        val isOfficialAnnouncementPush = (type == MaintenanceManager.TYPE_ANNOUNCEMENT ||
+            type == MaintenanceManager.TYPE_OFFICIAL_ANNOUNCEMENT) &&
+            fcmData["channel"]?.equals("official", ignoreCase = true) == true
+        if (isOfficialAnnouncementPush) {
+            val officialMuted = appContext.getSharedPreferences("megachat_prefs", Context.MODE_PRIVATE)
+                .getBoolean("official_muted_cache", false)
+            if (officialMuted) {
+                Log.d(TAG, "Suppressing official announcement notification locally (channel muted).")
+                return true
+            }
+        }
+        ensureBroadcastChannel(appContext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 appContext,
@@ -139,16 +166,21 @@ object BroadcastNotificationHelper {
         val openAppPending = createTapIntent(openScreen = "open_app", requestCodeOffset = 1)
         val seeMaintenancePending = createTapIntent(openScreen = "maintenance_details", requestCodeOffset = 2)
         val bodyPending = if (isMaintenanceType) seeMaintenancePending else openAppPending
+        val defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_BROADCAST_V2)
             .setSmallIcon(MegaNotificationHelper.NOTIFICATION_TRANSPARENT_ICON_RES)
-            .setColor(MegaNotificationHelper.DEEP_PURPLE_COLOR)
+            .setColor(LIGHT_COLOR)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+            .setVibrate(VIBRATION_PATTERN)
+            .setSound(defaultSoundUri)
+            .setLights(LIGHT_COLOR, 600, 1200)
             .setAutoCancel(true)
             .setContentIntent(bodyPending)
             .apply {

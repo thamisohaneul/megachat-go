@@ -113,6 +113,7 @@ data class SupabaseProfileRow(
     val gender: String? = null,
     val public_key: String? = null,
     val is_verified: Boolean? = false,
+    val is_official: Boolean? = false,
     val is_owner: Boolean? = false,
     val is_banned: Boolean? = false,
     val banned_until: String? = null,
@@ -150,6 +151,8 @@ data class SupabaseProfileRow(
     val chat_bubble: String? = null,
     val comment_bubble: String? = null,
     val theme_mode: String? = null,
+    val launch_gift_claimed_at: String? = null,
+    val launch_gift_last_shown_on: String? = null,
     val created_at: String? = null
 )
 
@@ -306,7 +309,15 @@ data class SupabaseProfileWaveRow(
     val last_post_at: String? = null,
     val last_post_by_id: String? = null,
     val posts_count: Int? = 0,
-    val is_deleted: Boolean? = false
+    val is_deleted: Boolean? = false,
+    val suspended_until: String? = null,
+    val suspension_message: String? = null,
+    val suspended_at: String? = null,
+    val suspended_by: String? = null,
+    val appeal_message: String? = null,
+    val appeal_at: String? = null,
+    val appeal_status: String? = null,
+    val appeal_reply: String? = null
 )
 
 @Serializable
@@ -1688,7 +1699,15 @@ object SupabaseClient {
                 last_post_at = json["last_post_at"]?.jsonPrimitive?.contentOrNull,
                 last_post_by_id = json["last_post_by_id"]?.jsonPrimitive?.contentOrNull,
                 posts_count = json["posts_count"]?.jsonPrimitive?.intOrNull ?: 0,
-                is_deleted = isDeleted
+                is_deleted = isDeleted,
+                suspended_until = json["suspended_until"]?.jsonPrimitive?.contentOrNull,
+                suspension_message = json["suspension_message"]?.jsonPrimitive?.contentOrNull,
+                suspended_at = json["suspended_at"]?.jsonPrimitive?.contentOrNull,
+                suspended_by = json["suspended_by"]?.jsonPrimitive?.contentOrNull,
+                appeal_message = json["appeal_message"]?.jsonPrimitive?.contentOrNull,
+                appeal_at = json["appeal_at"]?.jsonPrimitive?.contentOrNull,
+                appeal_status = json["appeal_status"]?.jsonPrimitive?.contentOrNull,
+                appeal_reply = json["appeal_reply"]?.jsonPrimitive?.contentOrNull
             )
         }
     }
@@ -1827,7 +1846,15 @@ object SupabaseClient {
                             postsCount = row.posts_count ?: 0,
                             createdAt = row.created_at ?: "",
                             updatedAt = row.updated_at ?: "",
-                            isDeleted = row.is_deleted == true
+                            isDeleted = row.is_deleted == true,
+                            suspendedUntil = row.suspended_until,
+                            suspensionMessage = row.suspension_message,
+                            suspendedAt = row.suspended_at,
+                            suspendedBy = row.suspended_by,
+                            appealMessage = row.appeal_message,
+                            appealAt = row.appeal_at,
+                            appealStatus = row.appeal_status,
+                            appealReply = row.appeal_reply
                         )
                     }
                     appContextRef?.let { ctx ->
@@ -1912,7 +1939,15 @@ object SupabaseClient {
                     postsCount = row.posts_count ?: 0,
                     createdAt = row.created_at ?: "",
                     updatedAt = row.updated_at ?: "",
-                    isDeleted = row.is_deleted == true
+                    isDeleted = row.is_deleted == true,
+                    suspendedUntil = row.suspended_until,
+                    suspensionMessage = row.suspension_message,
+                    suspendedAt = row.suspended_at,
+                    suspendedBy = row.suspended_by,
+                    appealMessage = row.appeal_message,
+                    appealAt = row.appeal_at,
+                    appealStatus = row.appeal_status,
+                    appealReply = row.appeal_reply
                 )
                 if (dao != null && !channel.isDeleted) {
                     dao.insertChannels(listOf(channel))
@@ -4889,7 +4924,7 @@ object SupabaseClient {
     suspend fun searchProfilesForMention(query: String, limit: Int = 10): List<MentionProfileRow> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().removePrefix("@")
         runCatching {
-            val rows = from("profiles").select("id,full_name,username,avatar_url,is_verified,is_deleted") {
+            val rows = from("profiles").select("id,full_name,username,avatar_url,is_verified,is_official,is_deleted") {
                 if (cleanQuery.isNotBlank()) {
                     filter {
                         or {
@@ -4902,8 +4937,10 @@ object SupabaseClient {
             }.decodeList<JsonObject>()
             rows.mapNotNull { row ->
                 if (row["is_deleted"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+                val isOfficialFlag = row["is_official"]?.jsonPrimitive?.booleanOrNull == true
                 val id = row["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val rawUsername = row["username"]?.jsonPrimitive?.contentOrNull?.trim()?.removePrefix("@").orEmpty()
+                if (isOfficialFlag || OfficialChannelApi.isOfficialUsername(rawUsername)) return@mapNotNull null
                 if (id.isBlank() || rawUsername.isBlank()) return@mapNotNull null
                 val fullName = row["full_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { rawUsername }
                 val avatarUrl = row["avatar_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -4924,7 +4961,7 @@ object SupabaseClient {
         withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
             runCatching {
                 service.fetchProfiles()
-                    .filterNot { it.is_deleted == true }
+                    .filterNot { it.is_deleted == true || it.is_official == true || OfficialChannelApi.isOfficialUsername(it.username) }
                     .onEach { cacheProfilePrivacy(it) }
             }.getOrDefault(emptyList())
         } ?: emptyList()
@@ -8499,6 +8536,11 @@ object SupabaseClient {
                 put("title", title.trim())
                 put("body", body.trim())
                 put("type", type.trim().lowercase())
+                put("channel_id", com.example.ui.components.BroadcastNotificationHelper.CHANNEL_BROADCAST_V2)
+                put("android_channel_id", com.example.ui.components.BroadcastNotificationHelper.CHANNEL_BROADCAST_V2)
+                put("priority", "high")
+                put("sound", "default")
+                put("vibrate", true)
             }.toString()
 
             val client = OkHttpClient.Builder()

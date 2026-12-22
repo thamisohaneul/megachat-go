@@ -28,7 +28,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import com.example.ui.components.MegaJumpHighlightDefaults
 import com.example.ui.components.megaTargetHighlight
-import com.example.ui.components.scrollToItemCentered
+import com.example.ui.components.scrollToItemSmart
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -472,7 +472,13 @@ fun ChatRoomScreen(
     var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     val focusRequester = remember { FocusRequester() }
 
-    val isAiBotRoom = !chat.isGroup && (chat.isAiBot || chat.id == "chat_mega_ai")
+    val isAiBotRoom = !chat.isGroup && (
+        chat.isAiBot ||
+            chat.id == "chat_mega_ai" ||
+            chat.id.startsWith("chat_mega_ai_") ||
+            chat.handle.removePrefix("@").trim().equals("megaai", ignoreCase = true) ||
+            chat.handle.removePrefix("@").trim().equals("mega_ai", ignoreCase = true)
+        )
     val effectiveAiQuota = megaAiQuota ?: remember(
         context,
         currentUserProfile.id,
@@ -842,7 +848,14 @@ fun ChatRoomScreen(
                 val headerOffset = if (hasMoreMessages && viewModel != null) 1 else 0
                 val targetIndex = headerOffset + idx
                 withFrameNanos { }
-                listState.scrollToItemCentered(targetIndex, animate = true)
+                val edgeMarginPx = with(density) { 12.dp.roundToPx() }
+                val jumpMarginPx = with(density) { 56.dp.roundToPx() }
+                listState.scrollToItemSmart(
+                    targetIndex = targetIndex,
+                    edgeMarginPx = edgeMarginPx,
+                    comfortableJumpMarginPx = jumpMarginPx,
+                    animate = true
+                )
                 glowTargetMessageId = targetId
                 replyGlowTriggerKey += 1
                 pendingJumpTargetMessageId = null
@@ -854,7 +867,7 @@ fun ChatRoomScreen(
     LaunchedEffect(pendingJumpTargetMessageId) {
         val targetId = pendingJumpTargetMessageId ?: return@LaunchedEffect
         val start = System.currentTimeMillis()
-        while (pendingJumpTargetMessageId == targetId && (System.currentTimeMillis() - start) < 3500L) {
+        while (pendingJumpTargetMessageId == targetId && (System.currentTimeMillis() - start) < 4500L) {
             delay(100)
         }
         if (pendingJumpTargetMessageId == targetId) {
@@ -866,6 +879,7 @@ fun ChatRoomScreen(
 
     val onReplyClick: (String) -> Unit = { replyToId ->
         coroutineScope.launch {
+            stickToBottom = false
             val foundInLocal = filteredMessages.any { it.id == replyToId }
             if (foundInLocal) {
                 isJumpInProgress = true
@@ -914,6 +928,7 @@ fun ChatRoomScreen(
     }
 
     LaunchedEffect(imeBottomPx, inputAreaHeightPx, isMessageInputFocused, showEmojiPicker, showGalleryPanel) {
+        if (isJumpInProgress || pendingJumpTargetMessageId != null) return@LaunchedEffect
         if (filteredMessages.isNotEmpty() && inChatSearchQuery.isBlank()) {
             val shouldFollowKeyboard = imeBottomPx > 0 && (stickToBottom || isMessageInputFocused)
             if (shouldFollowKeyboard || (stickToBottom && inputAreaHeightPx > 0)) {
@@ -2695,8 +2710,7 @@ fun ChatRoomScreen(
                                                     )
                                                 }
 
-                                                val isAiBotInput = chat.isAiBot || chat.id == "chat_mega_ai"
-                                                if (!isAiBotInput) {
+                                                if (!isAiBotRoom) {
                                                     IconButton(
                                                         onClick = {
                                                             val mediaPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2737,7 +2751,7 @@ fun ChatRoomScreen(
                                                     }
                                                 }
 
-                                                if (!isAiBotInput && messageText.isEmpty()) {
+                                                if (!isAiBotRoom && messageText.isEmpty()) {
                                                     Box(
                                                         contentAlignment = Alignment.Center,
                                                         modifier = Modifier
@@ -2869,9 +2883,8 @@ fun ChatRoomScreen(
 
                                     Spacer(modifier = Modifier.width(6.dp))
 
-                                    val isAiBotSendOnly = chat.isAiBot || chat.id == "chat_mega_ai"
                                     val hasSendableContent = messageText.isNotBlank() || selectedGalleryPhotos.isNotEmpty()
-                                    if (hasSendableContent || isAiBotSendOnly) {
+                                    if (hasSendableContent || isAiBotRoom) {
                                         Surface(
                                             onClick = {
                                                 if (isAiQuotaBlocked) return@Surface
@@ -3853,6 +3866,15 @@ fun ChatRoomScreen(
             ?: chatBackgroundId.ifBlank { currentUserProfile.chatTheme }
         val currentPerChatBubble = currentUserProfile.peepChatBubbles[chat.id]?.takeIf { it.isNotBlank() }
             ?: currentUserProfile.chatBubble
+        val isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(
+            currentUserProfile.launchGiftClaimedAt
+        )
+        val launchGiftSettingsSnapshot = viewModel?.let { vm ->
+            vm.launchGiftSettings.collectAsStateWithLifecycle().value
+        }
+        val isOfficialAccount = com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(
+            currentUserProfile.handle
+        )
         FullScreenPeepChatThemeScreen(
             chatName = chat.name,
             currentThemeId = currentPerChatTheme,
@@ -3865,15 +3887,24 @@ fun ChatRoomScreen(
             currentChatBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerChatBubbleId(
                 savedBubbleId = currentPerChatBubble,
                 isPremium = isCurrentUserPremium,
-                isOwner = currentUserProfile.isOwner
+                isOwner = currentUserProfile.isOwner,
+                isLaunchGiftClaimed = isLaunchGiftClaimed
             ),
             currentCommentBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerCommentBubbleId(
                 savedBubbleId = currentUserProfile.commentBubble,
                 isPremium = isCurrentUserPremium,
-                isOwner = currentUserProfile.isOwner
+                isOwner = currentUserProfile.isOwner,
+                isLaunchGiftClaimed = isLaunchGiftClaimed
             ),
             isPremium = isCurrentUserPremium,
             isOwner = currentUserProfile.isOwner,
+            launchGiftClaimed = isLaunchGiftClaimed,
+            launchGiftSettings = launchGiftSettingsSnapshot,
+            isOfficialAccount = isOfficialAccount,
+            onOpenLaunchGift = {
+                showChatThemeScreen = false
+                viewModel?.openLaunchGiftScreen()
+            },
             onSelectChatBubble = { bubbleId ->
                 viewModel?.savePerChatChatBubble(chat.id, bubbleId)
             },

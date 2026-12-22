@@ -74,6 +74,7 @@ import com.example.ui.theme.MegaBubbleStyleSpec
 import com.example.ui.theme.MegaChatThemeSpec
 import com.example.ui.theme.ThemeSection
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -313,6 +314,22 @@ fun buildMegaBubbleShape(
         )
         BubbleShapeKind.TECH_SQUARE -> RoundedCornerShape(4.dp)
         BubbleShapeKind.SPIDERWEB_CORNERS -> RoundedCornerShape(18.dp)
+        BubbleShapeKind.NOEL_DIAMOND_FACET -> GenericShape { size, _ ->
+            val w = size.width
+            val h = size.height
+            val c = minOf(18f, h * 0.30f, w * 0.08f)
+            // Faceted crystal octagon/diamond silhouette, strictly NO tail
+            moveTo(c, 0f)
+            lineTo(w - c, 0f)
+            lineTo(w, c)
+            lineTo(w, h - c)
+            lineTo(w - c, h)
+            lineTo(c, h)
+            lineTo(0f, h - c)
+            lineTo(0f, c)
+            close()
+        }
+        BubbleShapeKind.CHRISTMAS_STAR_GLASS -> RoundedCornerShape(18.dp)
     }
 }
 
@@ -404,6 +421,9 @@ fun Modifier.megaStyledChatBubble(
             drawRect(brush = shineBrush)
             if (isOwnerTier && spec.borderEffect == BorderEffectKind.SPIDERWEB) {
                 drawInnerCornerWeb(isMine, bColors.first(), pulse)
+            }
+            if (spec.borderEffect == BorderEffectKind.NOEL_DIAMOND) {
+                drawNoelDiamondInnerDetails(pulse)
             }
         }
 }
@@ -511,8 +531,72 @@ fun Modifier.megaStyledCommentBubble(
             if (isOwnerTier && spec.borderEffect == BorderEffectKind.SPIDERWEB) {
                 drawInnerCornerWeb(isMine = false, webColor = bColors.first(), pulse = pulse)
             }
+            if (spec.borderEffect == BorderEffectKind.CHRISTMAS_STAR_CONSTELLATION) {
+                drawChristmasStarConstellationOverlay(pulse)
+            }
         }
         .padding(horizontal = 12.dp, vertical = 8.dp)
+}
+
+private fun DrawScope.drawNoelDiamondInnerDetails(pulse: Float) {
+    val w = size.width
+    val h = size.height
+    val c = minOf(18f, h * 0.30f, w * 0.08f)
+    val facetCol = Color(0xFFFFF8DC).copy(alpha = 0.28f + 0.14f * pulse)
+    // Subtle faceted crystal edge lines inside corners
+    drawLine(facetCol, Offset(c, 0f), Offset(c * 1.45f, h * 0.28f), strokeWidth = 0.9.dp.toPx())
+    drawLine(facetCol, Offset(0f, c), Offset(c * 1.45f, h * 0.28f), strokeWidth = 0.9.dp.toPx())
+    drawLine(facetCol, Offset(w - c, h), Offset(w - c * 1.45f, h * 0.72f), strokeWidth = 0.9.dp.toPx())
+    drawLine(facetCol, Offset(w, h - c), Offset(w - c * 1.45f, h * 0.72f), strokeWidth = 0.9.dp.toPx())
+
+    // Top-right corner tiny gold gift ribbon sparkle
+    val rx = w - 12.dp.toPx()
+    val ry = 2.dp.toPx()
+    val gold = Color(0xFFFDE047)
+    val richGold = Color(0xFFD4AF37)
+    val bowL = Path().apply {
+        moveTo(rx, ry + 2.dp.toPx())
+        quadraticTo(rx - 7.dp.toPx(), ry - 5.dp.toPx(), rx - 5.dp.toPx(), ry + 3.dp.toPx())
+        close()
+    }
+    val bowR = Path().apply {
+        moveTo(rx, ry + 2.dp.toPx())
+        quadraticTo(rx + 7.dp.toPx(), ry - 5.dp.toPx(), rx + 5.dp.toPx(), ry + 3.dp.toPx())
+        close()
+    }
+    drawPath(bowL, color = gold)
+    drawPath(bowR, color = richGold)
+    drawCircle(color = Color.White, radius = 1.6.dp.toPx(), center = Offset(rx, ry + 1.5.dp.toPx()))
+}
+
+private fun DrawScope.drawChristmasStarConstellationOverlay(pulse: Float) {
+    val w = size.width
+    val h = size.height
+    val starGold = Color(0xFFFDE68A).copy(alpha = 0.65f + 0.35f * pulse)
+    val lineGold = Color(0xFFD4AF37).copy(alpha = 0.38f + 0.24f * pulse)
+    val pts = listOf(
+        Offset(10.dp.toPx(), 4.dp.toPx()),
+        Offset(w * 0.30f, 2.dp.toPx()),
+        Offset(w * 0.66f, 3.dp.toPx()),
+        Offset(w - 10.dp.toPx(), 6.dp.toPx()),
+        Offset(w - 4.dp.toPx(), h * 0.56f),
+        Offset(w - 12.dp.toPx(), h - 3.dp.toPx()),
+        Offset(w * 0.55f, h - 2.dp.toPx()),
+        Offset(w * 0.22f, h - 4.dp.toPx()),
+        Offset(8.dp.toPx(), h - 5.dp.toPx())
+    )
+    for (i in 0 until pts.size - 1) {
+        drawLine(lineGold, pts[i], pts[i + 1], strokeWidth = 0.85.dp.toPx())
+    }
+    pts.forEachIndexed { idx, p ->
+        val twinkle = 0.45f + 0.55f * abs(sin((pulse * 3.14f) + idx * 0.9f))
+        val arm = if (idx % 3 == 0) 3.6.dp.toPx() else 2.1.dp.toPx()
+        drawCircle(starGold.copy(alpha = twinkle), radius = if (idx % 3 == 0) 1.6.dp.toPx() else 1.0.dp.toPx(), center = p)
+        if (idx % 3 == 0) {
+            drawLine(Color.White.copy(alpha = twinkle), Offset(p.x - arm, p.y), Offset(p.x + arm, p.y), strokeWidth = 0.8.dp.toPx())
+            drawLine(Color.White.copy(alpha = twinkle), Offset(p.x, p.y - arm), Offset(p.x, p.y + arm), strokeWidth = 0.8.dp.toPx())
+        }
+    }
 }
 
 private fun DrawScope.drawInnerCornerWeb(isMine: Boolean, webColor: Color, pulse: Float) {
@@ -684,6 +768,43 @@ private fun DrawScope.drawOutsideBorderEffect(
                 radius = 10.dp.toPx(),
                 center = Offset(0f, 0f)
             )
+        }
+        BorderEffectKind.NOEL_DIAMOND -> {
+            // Christmas crystal sparkles radiating outside corners
+            val sparklePts = listOf(
+                Offset(-3.dp.toPx(), 5.dp.toPx()),
+                Offset(w + 3.dp.toPx(), -2.dp.toPx()),
+                Offset(w * 0.18f, -4.dp.toPx()),
+                Offset(w * 0.84f, h + 3.dp.toPx()),
+                Offset(w + 4.dp.toPx(), h * 0.62f)
+            )
+            sparklePts.forEachIndexed { i, p ->
+                val sr = (2.4f + 1.8f * kotlin.math.abs(sin(shift * 6.28f + i * 1.1f))) * density
+                val col = if (i % 2 == 0) Color(0xFFFDE047) else Color.White
+                drawLine(col.copy(alpha = 0.92f), Offset(p.x - sr, p.y), Offset(p.x + sr, p.y), strokeWidth = 1.25.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(col.copy(alpha = 0.92f), Offset(p.x, p.y - sr), Offset(p.x, p.y + sr), strokeWidth = 1.25.dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+        BorderEffectKind.CHRISTMAS_STAR_CONSTELLATION -> {
+            // Soft outer star halo
+            drawRoundRect(
+                color = Color(0xFFFDE68A).copy(alpha = 0.22f * pulse),
+                topLeft = Offset(-2.dp.toPx(), -2.dp.toPx()),
+                size = Size(w + 4.dp.toPx(), h + 4.dp.toPx()),
+                cornerRadius = CornerRadius(19.dp.toPx(), 19.dp.toPx()),
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+            val outerStars = listOf(
+                Offset(-3.dp.toPx(), h * 0.3f),
+                Offset(w + 3.dp.toPx(), 3.dp.toPx()),
+                Offset(w * 0.72f, -3.dp.toPx()),
+                Offset(w * 0.26f, h + 3.dp.toPx())
+            )
+            outerStars.forEachIndexed { idx, p ->
+                val sr = (2.0f + 1.4f * kotlin.math.abs(sin(shift * 6.28f + idx * 1.3f))) * density
+                drawLine(Color(0xFFFDE047).copy(alpha = 0.9f), Offset(p.x - sr, p.y), Offset(p.x + sr, p.y), strokeWidth = 1.1.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color(0xFFFFFFFF).copy(alpha = 0.9f), Offset(p.x, p.y - sr), Offset(p.x, p.y + sr), strokeWidth = 1.1.dp.toPx(), cap = StrokeCap.Round)
+            }
         }
         else -> {
             // Subtle shimmering border ring for cosmic/swirl/ribbon/waves/shadow/cracks/gentle_shine

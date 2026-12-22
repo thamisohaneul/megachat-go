@@ -4016,6 +4016,7 @@ fun WaveRoomFullScreen(
     LaunchedEffect(wave.id, userProfile.id) {
         viewModel?.loadWaveNotificationSetting(wave.id)
         viewModel?.syncSingleWaveFollowState(wave.id)
+        viewModel?.refreshSingleWaveState(wave.id)
     }
     var pollVote by remember { mutableStateOf<Int?>(0) } // Default 0 = Yes selected as in screenshot
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -4045,7 +4046,7 @@ fun WaveRoomFullScreen(
     var isAdminMode by remember(wave.id, isWaveAdmin) { mutableStateOf(isWaveAdmin) } // Only Wave admins have admin mode by default
     var adminPostText by remember(wave.id) { mutableStateOf("") }
 
-    LaunchedEffect(wave.id) {
+    LaunchedEffect(wave.id, highlightedPostId, highlightRequestNonce) {
         if (highlightedPostId.isNullOrBlank()) {
             viewModel?.syncWavePosts(wave.id)
         } else if (viewModel != null && !viewModel.isLoadingTargetWavePost.value) {
@@ -5450,6 +5451,272 @@ fun WaveRoomFullScreen(
         }
     }
 
+    val isWaveCurrentlySuspended = liveHeaderWave.isEffectivelySuspended()
+    var showWaveAppealDialog by remember(wave.id) { mutableStateOf(false) }
+    var waveAppealDraft by remember(wave.id) { mutableStateOf("") }
+    var waveAppealSubmitting by remember(wave.id) { mutableStateOf(false) }
+    var localAppealStatusOverride by remember(wave.id, liveHeaderWave.suspendedAt) { mutableStateOf<String?>(null) }
+    var localAppealMessageOverride by remember(wave.id, liveHeaderWave.suspendedAt) { mutableStateOf<String?>(null) }
+    val effectiveAppealStatus = (localAppealStatusOverride ?: liveHeaderWave.appealStatus).orEmpty().trim().lowercase(java.util.Locale.US)
+    val effectiveAppealReply = liveHeaderWave.appealReply.orEmpty().trim()
+    val isStrictWaveAdminById = liveHeaderWave.adminId.isNotBlank() &&
+        possibleUserIds.any { it.equals(liveHeaderWave.adminId.trim(), ignoreCase = true) }
+
+    if (isWaveCurrentlySuspended && !userProfile.isOwner) {
+        if (showWaveAppealDialog && isStrictWaveAdminById) {
+            AlertDialog(
+                onDismissRequest = { if (!waveAppealSubmitting) showWaveAppealDialog = false },
+                title = { Text("Appeal Wave Suspension", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Explain why ${liveHeaderWave.name} should be unsuspended. You can submit one appeal per suspension.",
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = waveAppealDraft,
+                            onValueChange = { waveAppealDraft = it },
+                            label = { Text("Your appeal message") },
+                            minLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wave_appeal_message_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = DeepPurplePrimary,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                            )
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !waveAppealSubmitting && waveAppealDraft.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
+                        modifier = Modifier.testTag("submit_wave_appeal_button"),
+                        onClick = {
+                            scope.launch {
+                                waveAppealSubmitting = true
+                                com.example.network.OwnerInsightsApi.submitWaveAppeal(
+                                    waveId = liveHeaderWave.id,
+                                    appealMessage = waveAppealDraft.trim()
+                                ).fold(
+                                    onSuccess = {
+                                        localAppealStatusOverride = "pending"
+                                        localAppealMessageOverride = waveAppealDraft.trim()
+                                        showWaveAppealDialog = false
+                                        waveAppealDraft = ""
+                                        viewModel?.refreshSingleWaveState(liveHeaderWave.id)
+                                        Toast.makeText(context, "Appeal submitted for review", Toast.LENGTH_SHORT).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(context, err.message ?: "Could not submit appeal", Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                                waveAppealSubmitting = false
+                            }
+                        }
+                    ) {
+                        Text(if (waveAppealSubmitting) "Sending..." else "Submit appeal", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(enabled = !waveAppealSubmitting, onClick = { showWaveAppealDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+        Surface(
+            color = if (isDarkMode) Color(0xFF130E22) else Color(0xFFF3F0FA),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .navigationBarsPadding()
+                .testTag("wave_suspended_screen")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Surface(
+                    color = if (isDarkMode) Color(0xFF1B1230) else Color.White,
+                    shadowElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.testTag("wave_suspended_back_button")) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        MegaAvatar(
+                            avatarResName = liveHeaderWave.imageResName,
+                            name = liveHeaderWave.name,
+                            size = 38.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = liveHeaderWave.name,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp)
+                ) {
+                    Surface(
+                        color = if (isDarkMode) Color(0xFF1E1435) else Color.White,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.35f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(22.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFDC2626).copy(alpha = 0.14f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Block,
+                                    contentDescription = "Suspended",
+                                    tint = Color(0xFFDC2626),
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                            Text(
+                                text = liveHeaderWave.name.ifBlank { "Wave Suspended" },
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Wave Suspended",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFDC2626)
+                            )
+                            Text(
+                                text = liveHeaderWave.suspensionMessage?.takeIf { it.isNotBlank() }
+                                    ?: "${liveHeaderWave.name.ifBlank { "This wave" }} has been suspended as it violated our community standards.",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                color = DeepPurplePrimary.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "Suspended until: ${liveHeaderWave.formatSuspendedUntil()}",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DeepPurplePrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            if (isStrictWaveAdminById) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                when (effectiveAppealStatus) {
+                                    "pending" -> {
+                                        Surface(
+                                            color = Color(0xFFD97706).copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(12.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Appeal pending review",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFD97706)
+                                                )
+                                                val sentMsg = localAppealMessageOverride ?: liveHeaderWave.appealMessage.orEmpty()
+                                                if (sentMsg.isNotBlank()) {
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Text(
+                                                        text = sentMsg,
+                                                        fontSize = 12.sp,
+                                                        textAlign = TextAlign.Center,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "rejected" -> {
+                                        Surface(
+                                            color = Color(0xFFDC2626).copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.padding(12.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Appeal rejected",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFDC2626)
+                                                )
+                                                if (effectiveAppealReply.isNotBlank()) {
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Text(
+                                                        text = effectiveAppealReply,
+                                                        fontSize = 12.sp,
+                                                        textAlign = TextAlign.Center,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Button(
+                                            onClick = { showWaveAppealDialog = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("wave_admin_appeal_button")
+                                        ) {
+                                            Text("Appeal", color = Color.White, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Surface(
             color = if (isDarkMode) Color(0xFF130E22) else Color(0xFFF3F0FA),
@@ -5459,6 +5726,20 @@ fun WaveRoomFullScreen(
                 .testTag("wave_room_screen")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
+            if (isWaveCurrentlySuspended && userProfile.isOwner) {
+                Surface(
+                    color = Color(0xFFDC2626),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Owner view • Suspended until ${liveHeaderWave.formatSuspendedUntil()}",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
             // 1. TOP APP BAR / SEARCH BAR
             if (showRoomSearchBar) {
                 Surface(
@@ -5780,7 +6061,14 @@ fun WaveRoomFullScreen(
                         lastKnownCustomPostsCount = allWavePosts.size
                         glowTargetPostId = targetPostId
                         withFrameNanos { }
-                        waveFeedListState.scrollToItemCentered(resolvedTargetIndex, animate = true)
+                        val edgeMarginPx = with(density) { 14.dp.roundToPx() }
+                        val jumpMarginPx = with(density) { 56.dp.roundToPx() }
+                        waveFeedListState.scrollToItemSmart(
+                            targetIndex = resolvedTargetIndex,
+                            edgeMarginPx = edgeMarginPx,
+                            comfortableJumpMarginPx = jumpMarginPx,
+                            animate = true
+                        )
                         glowTriggerKey += 1
                         return@LaunchedEffect
                     }
@@ -7084,875 +7372,153 @@ fun WaveRoomFullScreen(
                                 .fillMaxWidth()
                                 .testTag("wave_room_admin_bottom_bar")
                         ) {
-                    if (isRecordingVoiceNote && isVoiceRecordingLocked) {
-                        val pulseTransition = rememberInfiniteTransition(label = "waveLockedRecPulse")
-                        val pulseAlpha by pulseTransition.animateFloat(
-                            initialValue = 0.35f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(600, easing = LinearEasing),
-                                repeatMode = RepeatMode.Reverse
-                            ),
-                            label = "waveLockedRecAlpha"
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 6.dp,
-                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("chat_room_locked_voice_bar")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .alpha(if (isVoiceRecordingPaused) 0.45f else pulseAlpha)
-                                            .clip(CircleShape)
-                                            .background(DeepPurplePrimary)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = formatVoiceDuration(recordingSeconds),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(28.dp)
-                                    ) {
-                                        val bars = if (liveAmplitudes.isEmpty()) List(26) { 0.25f } else liveAmplitudes.takeLast(28)
-                                        bars.forEach { amp ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height((6f + amp * 20f).dp)
-                                                    .clip(RoundedCornerShape(2.dp))
-                                                    .background(DeepPurplePrimary.copy(alpha = 0.85f))
-                                            )
-                                        }
-                                    }
+                    com.example.ui.components.WaveComposerInputBar(
+                        scopeKey = wave.id,
+                        text = adminPostText,
+                        onTextChange = { adminPostText = it },
+                        placeholder = "Update surfers...",
+                        isDarkMode = isDarkMode,
+                        isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                        voiceRecorder = voiceRecorder,
+                        isRecordingVoiceNote = isRecordingVoiceNote,
+                        onIsRecordingVoiceNoteChange = { isRecordingVoiceNote = it },
+                        isVoiceRecordingLocked = isVoiceRecordingLocked,
+                        onIsVoiceRecordingLockedChange = { isVoiceRecordingLocked = it },
+                        isVoiceRecordingPaused = isVoiceRecordingPaused,
+                        onIsVoiceRecordingPausedChange = { isVoiceRecordingPaused = it },
+                        recordingSeconds = recordingSeconds,
+                        onRecordingSecondsReset = { recordingSeconds = 0 },
+                        recordingDragX = recordingDragX,
+                        onRecordingDragXChange = { recordingDragX = it },
+                        recordingDragY = recordingDragY,
+                        onRecordingDragYChange = { recordingDragY = it },
+                        liveAmplitudes = liveAmplitudes,
+                        showEmojiPicker = showEmojiPicker,
+                        onShowEmojiPickerChange = { showEmojiPicker = it },
+                        showGalleryPanel = showGalleryPanel,
+                        onShowGalleryPanelChange = { showGalleryPanel = it },
+                        galleryReloadTick = galleryReloadTick,
+                        onIncrementGalleryReloadTick = { galleryReloadTick++ },
+                        selectedGalleryPhotos = selectedGalleryPhotos,
+                        onRequestGalleryPermissions = { perms -> galleryPermissionLauncher.launch(perms) },
+                        onRequestRecordAudioPermission = { recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onRequestVideoNotePermissions = { perms -> videoNotePermissionLauncher.launch(perms) },
+                        onLaunchCamera = { launchCameraWithPermission() },
+                        onStartVideoNoteRecording = {
+                            videoNoteStopTrigger = 0
+                            videoNoteCancelTrigger = 0
+                            isVideoRecordingLocked = false
+                            videoRecordingDragX = 0f
+                            videoRecordingDragY = 0f
+                            isRecordingVideoNote = true
+                        },
+                        onVideoNoteDragChange = { dx, dy ->
+                            videoRecordingDragX = dx
+                            videoRecordingDragY = dy
+                        },
+                        onVideoNoteLock = {
+                            isVideoRecordingLocked = true
+                            videoRecordingDragX = 0f
+                            videoRecordingDragY = 0f
+                        },
+                        onVideoNoteStopAndSend = { videoNoteStopTrigger++ },
+                        onVideoNoteCancel = { videoNoteCancelTrigger++ },
+                        onSendClick = {
+                            when {
+                                selectedGalleryPhotos.isNotEmpty() -> {
+                                    showGalleryPanel = false
+                                    photoEditorItems = selectedGalleryPhotos.toList()
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { ((recordingSeconds % 60).toFloat() / 60f).coerceIn(0.06f, 1f) },
-                                    color = DeepPurplePrimary,
-                                    trackColor = DeepPurplePrimary.copy(alpha = 0.18f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(3.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Surface(
-                                        onClick = {
-                                            voiceRecorder.cancelAndDelete()
-                                            isRecordingVoiceNote = false
-                                            isVoiceRecordingLocked = false
-                                            isVoiceRecordingPaused = false
-                                            recordingDragX = 0f
-                                            recordingDragY = 0f
-                                            liveAmplitudes.clear()
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        },
-                                        color = Color(0xFFEF4444).copy(alpha = 0.14f),
-                                        shape = CircleShape,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("wave_room_voice_delete_button")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Delete,
-                                                contentDescription = "Delete voice recording",
-                                                tint = Color(0xFFEF4444),
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            onClick = {
-                                                if (!isVoiceRecordingPaused && voiceRecorder.pause()) {
-                                                    isVoiceRecordingPaused = true
-                                                }
-                                            },
-                                            color = if (!isVoiceRecordingPaused) DeepPurplePrimary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                            shape = CircleShape,
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Pause,
-                                                    contentDescription = "Pause recording",
-                                                    tint = if (!isVoiceRecordingPaused) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                        Surface(
-                                            onClick = {
-                                                if (isVoiceRecordingPaused && voiceRecorder.resume()) {
-                                                    isVoiceRecordingPaused = false
-                                                }
-                                            },
-                                            color = if (isVoiceRecordingPaused) DeepPurplePrimary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                            shape = CircleShape,
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.PlayArrow,
-                                                    contentDescription = "Resume recording",
-                                                    tint = if (isVoiceRecordingPaused) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Surface(
-                                        onClick = {
-                                            val result = voiceRecorder.stopAndFinalize()
-                                            isRecordingVoiceNote = false
-                                            isVoiceRecordingLocked = false
-                                            isVoiceRecordingPaused = false
-                                            recordingDragX = 0f
-                                            recordingDragY = 0f
-                                            liveAmplitudes.clear()
-                                            if (result != null) {
-                                                val durText = formatVoiceDuration(result.durationSeconds)
-                                                viewModel?.sendWaveMediaPost(
-                                                    context = context,
-                                                    waveId = wave.id,
-                                                    captionText = "",
-                                                    mediaType = MessageMediaType.VOICE_NOTE,
-                                                    mediaTitle = "Voice Note",
-                                                    mediaSubtitle = durText,
-                                                    mediaUris = listOf(result.file.absolutePath),
-                                                    voiceWaveformCsv = result.waveformCsv
-                                                ) ?: run {
-                                                    ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
-                                                        id = "post_${System.currentTimeMillis()}",
-                                                        text = "",
-                                                        images = listOf(result.file.absolutePath),
-                                                        timestamp = getDeviceCurrentTimeString(),
-                                                        mediaType = MessageMediaType.VOICE_NOTE.name,
-                                                        mediaTitle = "Voice Note",
-                                                        mediaSubtitle = durText,
-                                                        voiceWaveform = result.waveformCsv
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        color = DeepPurplePrimary,
-                                        shape = CircleShape,
-                                        shadowElevation = 3.dp,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("wave_room_admin_send_button")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Send voice message",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(21.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            if (isRecordingVoiceNote && !isVoiceRecordingLocked) {
-                                val lockHintShift = (recordingDragY * 0.35f).roundToInt().coerceIn(-40, 0)
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(22.dp),
-                                    shadowElevation = 6.dp,
-                                    border = BorderStroke(1.2.dp, DeepPurplePrimary.copy(alpha = 0.6f)),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(end = 10.dp)
-                                        .offset { IntOffset(0, -with(density) { 64.dp.roundToPx() } + lockHintShift) }
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Lock,
-                                            contentDescription = "Swipe up to lock recording",
-                                            tint = DeepPurplePrimary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "↑",
-                                            color = DeepPurplePrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.Bottom,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 0.dp)
-                                    .testTag("chat_room_input_bar")
-                            ) {
-                                Surface(
-                                    color = if (isDarkMode) Color(0xFF28144D) else Color.White,
-                                    shape = RoundedCornerShape(26.dp),
-                                    shadowElevation = 2.dp,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isRecordingVoiceNote) {
-                                            DeepPurplePrimary.copy(alpha = 0.75f)
-                                        } else if (isDarkMode) {
-                                            DeepPurpleSecondary.copy(alpha = 0.45f)
+                                adminPostText.isNotBlank() -> {
+                                    val postToSend = adminPostText
+                                    adminPostText = ""
+                                    scope.launch {
+                                        val mentionCheck = viewModel?.verifyAndExtractMentions(postToSend) ?: Pair(true, emptyList())
+                                        if (!mentionCheck.first) {
+                                            adminPostText = postToSend
+                                            showNoMatchingUsernameAlert = true
                                         } else {
-                                            Color(0xFFE5E7EB)
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("chat_room_input_pill")
-                                ) {
-                                    if (isRecordingVoiceNote) {
-                                        val pulseTransition = rememberInfiniteTransition(label = "waveRecPulse")
-                                        val pulseAlpha by pulseTransition.animateFloat(
-                                            initialValue = 0.35f,
-                                            targetValue = 1f,
-                                            animationSpec = infiniteRepeatable(
-                                                animation = tween(550, easing = LinearEasing),
-                                                repeatMode = RepeatMode.Reverse
-                                            ),
-                                            label = "waveRecAlpha"
-                                        )
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(10.dp)
-                                                        .alpha(pulseAlpha)
-                                                        .clip(CircleShape)
-                                                        .background(DeepPurplePrimary)
+                                            val result = viewModel?.sendWavePost(wave.id, postToSend)
+                                            if (result == null) {
+                                                ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
+                                                    id = "post_${System.currentTimeMillis()}",
+                                                    text = postToSend,
+                                                    timestamp = getDeviceCurrentTimeString()
                                                 )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(
-                                                    text = formatVoiceDuration(recordingSeconds),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    fontSize = 15.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                                Spacer(modifier = Modifier.width(10.dp))
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(22.dp)
-                                                ) {
-                                                    val bars = if (liveAmplitudes.isEmpty()) List(16) { 0.25f } else liveAmplitudes.takeLast(18)
-                                                    bars.forEach { amp ->
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .height((4f + amp * 16f).dp)
-                                                                .clip(RoundedCornerShape(2.dp))
-                                                                .background(DeepPurplePrimary)
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                val cancelShift = (recordingDragX * 0.35f).roundToInt().coerceIn(-48, 0)
-                                                Text(
-                                                    text = "◀ Cancel",
-                                                    color = if (recordingDragX < -50f) Color(0xFFEF4444) else DeepPurplePrimary,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.offset { IntOffset(cancelShift, 0) }
-                                                )
+                                            } else if (result.isFailure) {
+                                                Log.e("WaveRoom", "Failed to send post", result.exceptionOrNull())
                                             }
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            LinearProgressIndicator(
-                                                progress = { ((recordingSeconds % 60).toFloat() / 60f).coerceIn(0.06f, 1f) },
-                                                color = DeepPurplePrimary,
-                                                trackColor = DeepPurplePrimary.copy(alpha = 0.18f),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(2.5.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
-                                            )
-                                        }
-                                    } else {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    showGalleryPanel = false
-                                                    showEmojiPicker = !showEmojiPicker
-                                                    if (showEmojiPicker) {
-                                                        keyboardController?.hide()
-                                                    } else {
-                                                        keyboardController?.show()
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .testTag("wave_input_emoji_button")
-                                            ) {
-                                                if (showEmojiPicker) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Keyboard,
-                                                        contentDescription = "Show Keyboard",
-                                                        tint = DeepPurplePrimary,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        imageVector = Icons.Outlined.EmojiEmotions,
-                                                        contentDescription = "Emoji Picker",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                }
-                                            }
-
-                                            Box(
-                                                contentAlignment = Alignment.CenterStart,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(vertical = 8.dp)
-                                            ) {
-                                                if (adminPostText.isEmpty()) {
-                                                    Text(
-                                                        text = "Update surfers...",
-                                                        color = if (isDarkMode) Color(0xFFC4B5FD) else Color(0xFF6B7280),
-                                                        fontSize = 15.sp,
-                                                        modifier = Modifier.testTag("wave_room_message_placeholder")
-                                                    )
-                                                }
-                                                BasicTextField(
-                                                    value = adminPostText,
-                                                    onValueChange = { adminPostText = it },
-                                                    maxLines = 5,
-                                                    textStyle = TextStyle(
-                                                        color = if (isDarkMode) Color.White else Color(0xFF111827),
-                                                        fontSize = 15.sp
-                                                    ),
-                                                    cursorBrush = SolidColor(if (isDarkMode) LightPurpleAccent else DeepPurplePrimary),
-                                                    keyboardOptions = KeyboardOptions(
-                                                        capitalization = KeyboardCapitalization.Sentences,
-                                                        imeAction = ImeAction.None
-                                                    ),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .testTag("wave_room_admin_input")
-                                                )
-                                            }
-
-                                            IconButton(
-                                                onClick = {
-                                                    val mediaPerms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                        arrayOf(
-                                                            Manifest.permission.READ_MEDIA_IMAGES,
-                                                            Manifest.permission.READ_MEDIA_VIDEO
-                                                        )
-                                                    } else {
-                                                        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                                                    }
-                                                    val prefs = context.getSharedPreferences("megachat_prefs", Context.MODE_PRIVATE)
-                                                    val askedBefore = prefs.getBoolean("asked_gallery_perm_on_plus", false)
-                                                    val allGranted = mediaPerms.all {
-                                                        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-                                                    }
-                                                    if (!askedBefore && !allGranted) {
-                                                        prefs.edit().putBoolean("asked_gallery_perm_on_plus", true).apply()
-                                                        galleryPermissionLauncher.launch(mediaPerms)
-                                                    } else {
-                                                        showEmojiPicker = false
-                                                        showGalleryPanel = !showGalleryPanel
-                                                        if (showGalleryPanel) {
-                                                            galleryReloadTick++
-                                                            keyboardController?.hide()
-                                                        }
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .size(38.dp)
-                                                    .testTag("wave_room_input_plus_icon")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Add,
-                                                    contentDescription = "Attach media",
-                                                    tint = DeepPurplePrimary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-
-                                            if (adminPostText.isEmpty()) {
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .size(38.dp)
-                                                        .clip(CircleShape)
-                                                        .testTag("wave_input_camera_button")
-                                                        .pointerInput(wave.id) {
-                                                            awaitEachGesture {
-                                                                val down = awaitFirstDown(requireUnconsumed = false)
-                                                                val hasCameraPerm = ContextCompat.checkSelfPermission(
-                                                                    context,
-                                                                    Manifest.permission.CAMERA
-                                                                ) == PackageManager.PERMISSION_GRANTED
-                                                                val hasAudioPerm = ContextCompat.checkSelfPermission(
-                                                                    context,
-                                                                    Manifest.permission.RECORD_AUDIO
-                                                                ) == PackageManager.PERMISSION_GRANTED
-
-                                                                var releasedEarly = false
-                                                                var movedTooMuchForTap = false
-                                                                val touchSlopPx = with(density) { 12.dp.toPx() }
-                                                                val startPos = down.position
-
-                                                                val earlyResult = withTimeoutOrNull(220L) {
-                                                                    while (true) {
-                                                                        val ev = awaitPointerEvent()
-                                                                        val ch = ev.changes.firstOrNull { it.id == down.id }
-                                                                            ?: ev.changes.firstOrNull()
-                                                                        if (ch == null || !ch.pressed) {
-                                                                            releasedEarly = true
-                                                                            return@withTimeoutOrNull true
-                                                                        }
-                                                                        if ((ch.position - startPos).getDistance() > touchSlopPx) {
-                                                                            movedTooMuchForTap = true
-                                                                        }
-                                                                    }
-                                                                    false
-                                                                }
-
-                                                                if (releasedEarly || earlyResult == true) {
-                                                                    if (!movedTooMuchForTap) {
-                                                                        launchCameraWithPermission()
-                                                                    }
-                                                                    return@awaitEachGesture
-                                                                }
-
-                                                                val prefs = context.getSharedPreferences("megachat_prefs", Context.MODE_PRIVATE)
-                                                                val askedMicForVideo = prefs.getBoolean("asked_mic_for_video_note", false)
-                                                                if (!hasCameraPerm || (!hasAudioPerm && !askedMicForVideo)) {
-                                                                    prefs.edit().putBoolean("asked_mic_for_video_note", true).apply()
-                                                                    videoNotePermissionLauncher.launch(
-                                                                        arrayOf(
-                                                                            Manifest.permission.CAMERA,
-                                                                            Manifest.permission.RECORD_AUDIO
-                                                                        )
-                                                                    )
-                                                                    return@awaitEachGesture
-                                                                }
-
-                                                                keyboardController?.hide()
-                                                                showEmojiPicker = false
-                                                                showGalleryPanel = false
-                                                                videoNoteStopTrigger = 0
-                                                                videoNoteCancelTrigger = 0
-                                                                isVideoRecordingLocked = false
-                                                                videoRecordingDragX = 0f
-                                                                videoRecordingDragY = 0f
-                                                                isRecordingVideoNote = true
-                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-
-                                                                val lockThresholdPx = with(density) { 68.dp.toPx() }
-                                                                val cancelThresholdPx = with(density) { 105.dp.toPx() }
-                                                                var totalDx = 0f
-                                                                var totalDy = 0f
-
-                                                                while (true) {
-                                                                    val event = awaitPointerEvent()
-                                                                    val change = event.changes.firstOrNull { it.id == down.id }
-                                                                        ?: event.changes.firstOrNull()
-                                                                    if (change == null || !change.pressed) {
-                                                                        videoNoteStopTrigger++
-                                                                        break
-                                                                    }
-
-                                                                    val delta = change.position - change.previousPosition
-                                                                    totalDx += delta.x
-                                                                    totalDy += delta.y
-                                                                    videoRecordingDragX = totalDx.coerceAtMost(0f)
-                                                                    videoRecordingDragY = totalDy.coerceAtMost(0f)
-
-                                                                    if (totalDy <= -lockThresholdPx &&
-                                                                        kotlin.math.abs(totalDy) >= kotlin.math.abs(totalDx)
-                                                                    ) {
-                                                                        isVideoRecordingLocked = true
-                                                                        videoRecordingDragX = 0f
-                                                                        videoRecordingDragY = 0f
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                        break
-                                                                    }
-
-                                                                    if (totalDx <= -cancelThresholdPx) {
-                                                                        videoNoteCancelTrigger++
-                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                        Toast.makeText(
-                                                                            context,
-                                                                            "Video note cancelled",
-                                                                            Toast.LENGTH_SHORT
-                                                                        ).show()
-                                                                        break
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.CameraAlt,
-                                                        contentDescription = "Camera or hold for video note",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(21.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.width(6.dp))
-
-                                val hasSendableContent = adminPostText.isNotBlank() || selectedGalleryPhotos.isNotEmpty()
-                                if (hasSendableContent) {
-                                    Surface(
-                                        onClick = {
-                                            when {
-                                                selectedGalleryPhotos.isNotEmpty() -> {
-                                                    showGalleryPanel = false
-                                                    photoEditorItems = selectedGalleryPhotos.toList()
-                                                }
-                                                adminPostText.isNotBlank() -> {
-                                                    val postToSend = adminPostText
-                                                    adminPostText = ""
-                                                    scope.launch {
-                                                        val mentionCheck = viewModel?.verifyAndExtractMentions(postToSend) ?: Pair(true, emptyList())
-                                                        if (!mentionCheck.first) {
-                                                            adminPostText = postToSend
-                                                            showNoMatchingUsernameAlert = true
-                                                        } else {
-                                                            val result = viewModel?.sendWavePost(wave.id, postToSend)
-                                                            if (result == null) {
-                                                                ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
-                                                                    id = "post_${System.currentTimeMillis()}",
-                                                                    text = postToSend,
-                                                                    timestamp = getDeviceCurrentTimeString()
-                                                                )
-                                                            } else if (result.isFailure) {
-                                                                Log.e("WaveRoom", "Failed to send post", result.exceptionOrNull())
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        color = DeepPurplePrimary,
-                                        shape = CircleShape,
-                                        shadowElevation = 3.dp,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("wave_room_admin_send_button")
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Send broadcast",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(21.dp)
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Surface(
-                                        color = DeepPurplePrimary,
-                                        shape = CircleShape,
-                                        shadowElevation = if (isRecordingVoiceNote) 8.dp else 3.dp,
-                                        border = if (isRecordingVoiceNote) BorderStroke(2.5.dp, SoftPurpleTint) else null,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .scale(if (isRecordingVoiceNote) 1.18f else 1f)
-                                            .offset {
-                                                if (isRecordingVoiceNote) {
-                                                    IntOffset(
-                                                        recordingDragX.roundToInt().coerceIn(-120, 0),
-                                                        recordingDragY.roundToInt().coerceIn(-90, 0)
-                                                    )
-                                                } else {
-                                                    IntOffset.Zero
-                                                }
-                                            }
-                                            .testTag("wave_room_admin_send_button")
-                                            .pointerInput(wave.id) {
-                                                awaitEachGesture {
-                                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                                    val hasAudioPerm = ContextCompat.checkSelfPermission(
-                                                        context,
-                                                        Manifest.permission.RECORD_AUDIO
-                                                    ) == PackageManager.PERMISSION_GRANTED
-                                                    if (!hasAudioPerm) {
-                                                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                                        return@awaitEachGesture
-                                                    }
-                                                    if (!voiceRecorder.start()) {
-                                                        Toast.makeText(
-                                                            context,
-                                                            "Unable to start microphone",
-                                                            Toast.LENGTH_SHORT
-                                                        ).show()
-                                                        return@awaitEachGesture
-                                                    }
-                                                    isRecordingVoiceNote = true
-                                                    isVoiceRecordingLocked = false
-                                                    isVoiceRecordingPaused = false
-                                                    recordingSeconds = 0
-                                                    recordingDragX = 0f
-                                                    recordingDragY = 0f
-                                                    liveAmplitudes.clear()
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-
-                                                    val lockThresholdPx = with(density) { 68.dp.toPx() }
-                                                    val cancelThresholdPx = with(density) { 105.dp.toPx() }
-                                                    var totalDx = 0f
-                                                    var totalDy = 0f
-                                                    var finished = false
-
-                                                    while (!finished) {
-                                                        val event = awaitPointerEvent()
-                                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                                            ?: event.changes.firstOrNull()
-                                                        if (change == null) {
-                                                            voiceRecorder.cancelAndDelete()
-                                                            isRecordingVoiceNote = false
-                                                            isVoiceRecordingLocked = false
-                                                            isVoiceRecordingPaused = false
-                                                            recordingDragX = 0f
-                                                            recordingDragY = 0f
-                                                            liveAmplitudes.clear()
-                                                            finished = true
-                                                            break
-                                                        }
-                                                        if (!change.pressed) {
-                                                            val result = voiceRecorder.stopAndFinalize()
-                                                            isRecordingVoiceNote = false
-                                                            isVoiceRecordingLocked = false
-                                                            isVoiceRecordingPaused = false
-                                                            recordingDragX = 0f
-                                                            recordingDragY = 0f
-                                                            liveAmplitudes.clear()
-                                                            if (result != null) {
-                                                                val durText = formatVoiceDuration(result.durationSeconds)
-                                                                viewModel?.sendWaveMediaPost(
-                                                                    context = context,
-                                                                    waveId = wave.id,
-                                                                    captionText = "",
-                                                                    mediaType = MessageMediaType.VOICE_NOTE,
-                                                                    mediaTitle = "Voice Note",
-                                                                    mediaSubtitle = durText,
-                                                                    mediaUris = listOf(result.file.absolutePath),
-                                                                    voiceWaveformCsv = result.waveformCsv
-                                                                ) ?: run {
-                                                                    ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
-                                                                        id = "post_${System.currentTimeMillis()}",
-                                                                        text = "",
-                                                                        images = listOf(result.file.absolutePath),
-                                                                        timestamp = getDeviceCurrentTimeString(),
-                                                                        mediaType = MessageMediaType.VOICE_NOTE.name,
-                                                                        mediaTitle = "Voice Note",
-                                                                        mediaSubtitle = durText,
-                                                                        voiceWaveform = result.waveformCsv
-                                                                    )
-                                                                }
-                                                            } else {
-                                                                Toast.makeText(
-                                                                    context,
-                                                                    "Hold to record, release to send",
-                                                                    Toast.LENGTH_SHORT
-                                                                ).show()
-                                                            }
-                                                            finished = true
-                                                            break
-                                                        }
-
-                                                        val delta = change.position - change.previousPosition
-                                                        totalDx += delta.x
-                                                        totalDy += delta.y
-                                                        recordingDragX = totalDx.coerceAtMost(0f)
-                                                        recordingDragY = totalDy.coerceAtMost(0f)
-
-                                                        if (totalDy <= -lockThresholdPx &&
-                                                            kotlin.math.abs(totalDy) >= kotlin.math.abs(totalDx)
-                                                        ) {
-                                                            isVoiceRecordingLocked = true
-                                                            isVoiceRecordingPaused = false
-                                                            recordingDragX = 0f
-                                                            recordingDragY = 0f
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            finished = true
-                                                            break
-                                                        }
-
-                                                        if (totalDx <= -cancelThresholdPx) {
-                                                            voiceRecorder.cancelAndDelete()
-                                                            isRecordingVoiceNote = false
-                                                            isVoiceRecordingLocked = false
-                                                            isVoiceRecordingPaused = false
-                                                            recordingDragX = 0f
-                                                            recordingDragY = 0f
-                                                            liveAmplitudes.clear()
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            Toast.makeText(
-                                                                context,
-                                                                "Voice message deleted",
-                                                                Toast.LENGTH_SHORT
-                                                            ).show()
-                                                            finished = true
-                                                            break
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Mic,
-                                                contentDescription = "Hold to record voice message",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(21.dp)
-                                            )
                                         }
                                     }
                                 }
                             }
+                        },
+                        onSendVoiceNote = { result ->
+                            val durText = formatVoiceDuration(result.durationSeconds)
+                            viewModel?.sendWaveMediaPost(
+                                context = context,
+                                waveId = wave.id,
+                                captionText = "",
+                                mediaType = MessageMediaType.VOICE_NOTE,
+                                mediaTitle = "Voice Note",
+                                mediaSubtitle = durText,
+                                mediaUris = listOf(result.file.absolutePath),
+                                voiceWaveformCsv = result.waveformCsv
+                            ) ?: run {
+                                ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
+                                    id = "post_${System.currentTimeMillis()}",
+                                    text = "",
+                                    images = listOf(result.file.absolutePath),
+                                    timestamp = getDeviceCurrentTimeString(),
+                                    mediaType = MessageMediaType.VOICE_NOTE.name,
+                                    mediaTitle = "Voice Note",
+                                    mediaSubtitle = durText,
+                                    voiceWaveform = result.waveformCsv
+                                )
+                            }
+                        },
+                        onOpenPhotoEditor = { photos ->
+                            showGalleryPanel = false
+                            photoEditorItems = photos.toList()
+                        },
+                        onDirectSendPhotos = { photos ->
+                            val uris = photos.map { it.drawableName }
+                            val mediaType = if (photos.size > 1) MessageMediaType.CAROUSEL else MessageMediaType.IMAGE
+                            viewModel?.sendWaveMediaPost(
+                                context = context,
+                                waveId = wave.id,
+                                captionText = "",
+                                mediaType = mediaType,
+                                mediaTitle = photos.firstOrNull()?.title ?: "Photo",
+                                mediaSubtitle = "",
+                                mediaUris = uris
+                            ) ?: run {
+                                ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
+                                    id = "post_${System.currentTimeMillis()}",
+                                    text = "",
+                                    images = uris,
+                                    timestamp = getDeviceCurrentTimeString(),
+                                    mediaType = mediaType.name
+                                )
+                            }
+                            selectedGalleryPhotos.clear()
+                            showGalleryPanel = false
+                        },
+                        onBrowseDeviceGallery = {
+                            multiPhotoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onBrowseDeviceVideos = {
+                            multiVideoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        onOpenVideoEditor = { videos ->
+                            showGalleryPanel = false
+                            videoEditorItems = videos.toList()
                         }
-                    }
-
-                    AnimatedVisibility(visible = showEmojiPicker) {
-                        WhatsAppEmojiPickerPanel(
-                            isDarkMode = isDarkMode,
-                            onEmojiSelected = { emoji ->
-                                adminPostText += emoji
-                            },
-                            onBackspace = {
-                                if (adminPostText.isNotEmpty()) {
-                                    val lastCharIndex = Character.offsetByCodePoints(
-                                        adminPostText,
-                                        adminPostText.length,
-                                        -1
-                                    )
-                                    adminPostText = adminPostText.substring(0, lastCharIndex)
-                                }
-                            }
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showGalleryPanel) {
-                        WhatsAppGalleryAttachmentPanel(
-                            isDarkMode = isDarkMode,
-                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
-                            reloadKey = galleryReloadTick,
-                            selectedPhotos = selectedGalleryPhotos,
-                            onToggleSelectPhoto = { photo ->
-                                val existingIdx = selectedGalleryPhotos.indexOfFirst { it.id == photo.id }
-                                if (existingIdx >= 0) {
-                                    selectedGalleryPhotos.removeAt(existingIdx)
-                                } else {
-                                    selectedGalleryPhotos.add(photo)
-                                }
-                            },
-                            onReorderPhotos = { reordered ->
-                                selectedGalleryPhotos.clear()
-                                selectedGalleryPhotos.addAll(reordered)
-                            },
-                            onOpenPhotoEditor = { photos ->
-                                showGalleryPanel = false
-                                photoEditorItems = photos.toList()
-                            },
-                            onDirectSendPhotos = { photos ->
-                                val uris = photos.map { it.drawableName }
-                                val mediaType = if (photos.size > 1) MessageMediaType.CAROUSEL else MessageMediaType.IMAGE
-                                viewModel?.sendWaveMediaPost(
-                                    context = context,
-                                    waveId = wave.id,
-                                    captionText = "",
-                                    mediaType = mediaType,
-                                    mediaTitle = photos.firstOrNull()?.title ?: "Photo",
-                                    mediaSubtitle = "",
-                                    mediaUris = uris
-                                ) ?: run {
-                                    ephemeralAdminPosts = ephemeralAdminPosts + CustomWavePost(
-                                        id = "post_${System.currentTimeMillis()}",
-                                        text = "",
-                                        images = uris,
-                                        timestamp = getDeviceCurrentTimeString(),
-                                        mediaType = mediaType.name
-                                    )
-                                }
-                                selectedGalleryPhotos.clear()
-                                showGalleryPanel = false
-                            },
-                            onBrowseDeviceGallery = {
-                                multiPhotoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            onBrowseDeviceVideos = {
-                                multiVideoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            onLaunchCamera = {
-                                launchCameraWithPermission()
-                            },
-                            onOpenVideoEditor = { videos ->
-                                showGalleryPanel = false
-                                videoEditorItems = videos.toList()
-                            },
-                            onClose = { showGalleryPanel = false }
-                        )
-                    }
+                    )
                 }
             } else if (!wave.isSubscribed) {
                 // Non-admins get a 'Follow' button if not subscribed

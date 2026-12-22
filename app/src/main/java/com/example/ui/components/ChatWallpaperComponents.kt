@@ -77,6 +77,24 @@ fun ChatWallpaperBackground(
         com.example.ui.theme.MegaAppearanceCatalog.findThemeById(chatBackgroundId)
     }
 
+    if (resolvedTheme.id == com.example.ui.theme.MegaAppearanceCatalog.LAUNCH_GIFT_THEME_LIGHTNING_ID) {
+        LaunchLightningLiveBackground(
+            isDarkMode = isDarkMode,
+            modifier = modifier,
+            content = content
+        )
+        return
+    }
+
+    if (resolvedTheme.id == com.example.ui.theme.MegaAppearanceCatalog.LAUNCH_GIFT_THEME_AURORA_ID) {
+        BeyondLimitsAuroraLiveBackground(
+            isDarkMode = isDarkMode,
+            modifier = modifier,
+            content = content
+        )
+        return
+    }
+
     if (resolvedTheme.tier == com.example.ui.theme.AppearanceTier.OWNER) {
         val isAnimActive = rememberIsAnimationActive()
         val shift: Float
