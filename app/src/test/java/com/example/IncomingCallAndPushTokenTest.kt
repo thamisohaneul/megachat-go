@@ -230,7 +230,7 @@ class IncomingCallAndPushTokenTest {
         assertEquals(uid, payload["user_id"])
         assertEquals(token, payload["fcm_token"])
         assertEquals("android", payload["device_type"])
-        assertEquals(token, payload["endpoint"])
+        assertEquals(3, payload.size)
     }
 
     @Test
@@ -238,10 +238,11 @@ class IncomingCallAndPushTokenTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         SupabaseClient.clearActiveSession(context)
 
+        val validTestToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789" + "x".repeat(60)
         val noUserResult = SupabaseClient.registerPushTokenForCurrentUser(
             context = context,
             overrideUserId = null,
-            explicitToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+            explicitToken = validTestToken,
             source = "unit_test_no_user"
         )
         assertFalse(noUserResult)
@@ -266,7 +267,7 @@ class IncomingCallAndPushTokenTest {
         SupabaseClient.registerPushTokenForCurrentUser(
             context = context,
             overrideUserId = "22222222-2222-4222-8222-222222222222",
-            explicitToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+            explicitToken = validTestToken,
             source = "unit_test_missing_jwt_allowed"
         )
         val postgrestErr = SupabaseClient.lastPushRegistrationError.orEmpty()

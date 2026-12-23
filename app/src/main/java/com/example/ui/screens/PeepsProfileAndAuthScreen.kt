@@ -7046,7 +7046,7 @@ fun MegaChatGoLoginScreen(
                         SupabaseClient.savePushToken(
                             context = context.applicationContext,
                             overrideUserId = profile.id,
-                            source = "login"
+                            source = "email_login"
                         )
                         onLoginSuccess(cleanEmail)
                     } catch (e: Exception) {

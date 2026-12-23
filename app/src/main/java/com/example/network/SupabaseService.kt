@@ -5307,10 +5307,11 @@ object SupabaseClient {
         source: String = "unspecified"
     ): Boolean = withContext(Dispatchers.IO) {
         val normalizedSource = when (source) {
-            "wire_login" -> "login"
-            "wire_signup" -> "signup"
-            "startup_session_restore", "startup_session_fallback" -> "session_restore"
-            "switch_account" -> "account_switch"
+            "wire_login", "login", "email_login" -> "email_login"
+            "phone_login", "complete_phone_auth" -> "phone_login"
+            "wire_signup", "signup" -> "signup"
+            "startup_session_restore", "startup_session_fallback", "main_activity_auth_effect", "foreground_resume" -> "session_restore"
+            "switch_account", "account_switch" -> "account_switch"
             else -> source
         }
         Log.i(

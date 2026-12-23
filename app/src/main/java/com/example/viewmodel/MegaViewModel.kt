@@ -11182,14 +11182,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 repository.ensureSeeded()
                 repository.claimUnownedRowsForOwner(userId)
                 _isAuthSessionRestored.value = true
-                viewModelScope.launch(Dispatchers.IO) {
-                    val pushOk = SupabaseClient.registerPushTokenForCurrentUser(context.applicationContext, userId, source = "signup")
-                    if (pushOk) {
-                        pendingPushRetryAfterAuth.set(false)
-                    } else {
-                        pendingPushRetryAfterAuth.set(true)
-                        Log.w("PUSH_REG", "signup push registration failed (${SupabaseClient.lastPushRegistrationError}); queued single retry")
-                    }
+                val pushOk = SupabaseClient.registerPushTokenForCurrentUser(context.applicationContext, userId, source = "signup")
+                if (pushOk) {
+                    pendingPushRetryAfterAuth.set(false)
+                } else {
+                    pendingPushRetryAfterAuth.set(true)
+                    Log.w("PUSH_REG", "signup push registration failed (${SupabaseClient.lastPushRegistrationError}); queued single retry")
                 }
                 ensureRealtimeChannels()
                 listenStoriesRealtime()
@@ -11423,18 +11421,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 EncryptedPrefs(context).save("current_username", profile.username ?: "")
                 EncryptedPrefs(context).save("current_email", profile.email)
                 _isAuthSessionRestored.value = true
-                viewModelScope.launch(Dispatchers.IO) {
-                    val pushOk = SupabaseClient.registerPushTokenForCurrentUser(
-                        context = context.applicationContext,
-                        overrideUserId = uid,
-                        source = "login"
-                    )
-                    if (pushOk) {
-                        pendingPushRetryAfterAuth.set(false)
-                    } else {
-                        pendingPushRetryAfterAuth.set(true)
-                        Log.w("PUSH_REG", "login push registration failed (${SupabaseClient.lastPushRegistrationError}); will retry once after auth/account switch")
-                    }
+                val pushOk = SupabaseClient.registerPushTokenForCurrentUser(
+                    context = context.applicationContext,
+                    overrideUserId = uid,
+                    source = "email_login"
+                )
+                if (pushOk) {
+                    pendingPushRetryAfterAuth.set(false)
+                } else {
+                    pendingPushRetryAfterAuth.set(true)
+                    Log.w("PUSH_REG", "email_login push registration failed (${SupabaseClient.lastPushRegistrationError}); will retry once after auth/account switch")
                 }
 
                 // Switch account immediately to signed-in user
@@ -11649,6 +11645,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     lastActiveLabel = "${matchedPeep.city} • $handleClean",
                     isVerified = matchedPeep.isVerified
                 )
+                EncryptedPrefs(getApplication()).save("current_uid", matchedPeep.id)
+                _isAuthSessionRestored.value = true
+                SupabaseClient.registerPushTokenForCurrentUser(
+                    context = getApplication(),
+                    overrideUserId = matchedPeep.id,
+                    source = "phone_login"
+                )
                 switchToAccount(supAccount, preserveActiveAuthSession = (authResult?.access_token != null))
                 _showAuthScreen.value = false
                 onResult?.invoke(true)
@@ -11674,6 +11677,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     customAvatarUri = "",
                     lastActiveLabel = "${_userProfile.value.city.ifBlank { "" }} • @$handleSlug"
                 )
+                val targetUid = authResult.user?.id?.ifBlank { "acc_$handleSlug" } ?: "acc_$handleSlug"
+                EncryptedPrefs(getApplication()).save("current_uid", targetUid)
+                _isAuthSessionRestored.value = true
+                SupabaseClient.registerPushTokenForCurrentUser(
+                    context = getApplication(),
+                    overrideUserId = targetUid,
+                    source = "phone_login"
+                )
                 switchToAccount(supAccount, preserveActiveAuthSession = true)
                 _showAuthScreen.value = false
                 onResult?.invoke(true)
@@ -11691,6 +11702,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         )
             }
             if (matchedSaved != null) {
+                EncryptedPrefs(getApplication()).save("current_uid", matchedSaved.id)
+                _isAuthSessionRestored.value = true
+                SupabaseClient.registerPushTokenForCurrentUser(
+                    context = getApplication(),
+                    overrideUserId = matchedSaved.id,
+                    source = "phone_login"
+                )
                 switchToAccount(matchedSaved, preserveActiveAuthSession = false)
                 _showAuthScreen.value = false
                 onResult?.invoke(true)
