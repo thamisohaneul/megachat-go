@@ -1010,7 +1010,7 @@ fun MegaChatGoApp(
             // Always register current device FCM push token unconditionally (POST_NOTIFICATIONS denied must NOT block)
             megaViewModel.registerCurrentDevicePushToken(
                 overrideUserId = uid.takeIf { it.isNotBlank() },
-                source = "main_activity_auth_effect"
+                source = "session_restore"
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val hasNotifPerm = androidx.core.content.ContextCompat.checkSelfPermission(

@@ -6969,7 +6969,6 @@ fun MegaChatGoLoginScreen(
                         { profile ->
                             Log.d("MEGA_LOGIN", "✅ SIGNED IN: ${profile.email}")
                             isLoading = false
-                            onLoginSuccess(cleanEmail)
                         },
                         { errorMsg ->
                             Log.w("MEGA_LOGIN", "Sign in failed: $errorMsg")
@@ -7044,17 +7043,12 @@ fun MegaChatGoLoginScreen(
                         }
 
                         isLoading = false
+                        SupabaseClient.savePushToken(
+                            context = context.applicationContext,
+                            overrideUserId = profile.id,
+                            source = "login"
+                        )
                         onLoginSuccess(cleanEmail)
-                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val ok = SupabaseClient.registerPushTokenForCurrentUser(
-                                context = context.applicationContext,
-                                overrideUserId = profile.id,
-                                source = "auth_screen_fallback_login"
-                            )
-                            if (!ok) {
-                                Log.e("PUSH_REG", "auth_screen_fallback_login failed: ${SupabaseClient.lastPushRegistrationError}")
-                            }
-                        }
                     } catch (e: Exception) {
                         val failMsg = SupabaseClient.sanitizeAuthErrorForUi(
                             e,

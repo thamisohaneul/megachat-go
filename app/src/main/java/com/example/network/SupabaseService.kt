@@ -654,6 +654,7 @@ object SupabaseClient {
 
     private val tokenRefreshMutex = Mutex()
     private val pushTokenMutex = Mutex()
+    private val isPushRegistrationInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     @Volatile
     var lastPushRegistrationError: String? = null
@@ -5305,122 +5306,139 @@ object SupabaseClient {
         explicitToken: String? = null,
         source: String = "unspecified"
     ): Boolean = withContext(Dispatchers.IO) {
-        pushTokenMutex.withLock {
-            Log.i(
-                "PUSH_REG",
-                "called (source=$source, overrideUserId=${overrideUserId ?: "null"}, hasExplicitToken=${!explicitToken.isNullOrBlank()})"
-            )
-            if (!isConfigured()) {
-                lastPushRegistrationError = "Supabase client is not configured"
-                Log.e("PUSH_REG", "aborted: $lastPushRegistrationError")
-                return@withLock false
-            }
+        val normalizedSource = when (source) {
+            "wire_login" -> "login"
+            "wire_signup" -> "signup"
+            "startup_session_restore", "startup_session_fallback" -> "session_restore"
+            "switch_account" -> "account_switch"
+            else -> source
+        }
+        Log.i(
+            "PUSH_REG",
+            "called source=$normalizedSource overrideUserId=${overrideUserId ?: "null"} hasExplicitToken=${!explicitToken.isNullOrBlank()}"
+        )
 
-            val appCtx = context?.applicationContext ?: appContextRef
-            if (appCtx != null) {
-                initSessionContext(appCtx)
-                ensureFirebaseAppInitialized(appCtx)
-            }
+        if (!isPushRegistrationInProgress.compareAndSet(false, true)) {
+            Log.i("PUSH_REG", "deduped concurrent call (source=$normalizedSource, in-flight)")
+            return@withContext true
+        }
 
-            try {
-                ensureValidAccessToken(forceRefresh = false)
-                if (currentAccessToken.isNullOrBlank() && appCtx != null) {
-                    val hintUid = overrideUserId?.trim()?.takeIf { it.isNotBlank() }
-                        ?: EncryptedPrefs(appCtx).get("current_uid")
-                    restoreSessionForUser(appCtx, hintUid)
+        try {
+            pushTokenMutex.withLock {
+                if (!isConfigured()) {
+                    lastPushRegistrationError = "Supabase client is not configured"
+                    Log.e("PUSH_REG", "aborted: $lastPushRegistrationError")
+                    return@withLock false
+                }
+
+                val appCtx = context?.applicationContext ?: appContextRef
+                if (appCtx != null) {
+                    initSessionContext(appCtx)
+                    ensureFirebaseAppInitialized(appCtx)
+                }
+
+                try {
                     ensureValidAccessToken(forceRefresh = false)
+                    if (currentAccessToken.isNullOrBlank() && appCtx != null) {
+                        val hintUid = overrideUserId?.trim()?.takeIf { it.isNotBlank() }
+                            ?: EncryptedPrefs(appCtx).get("current_uid")
+                        restoreSessionForUser(appCtx, hintUid)
+                        ensureValidAccessToken(forceRefresh = false)
+                    }
+                } catch (ex: Throwable) {
+                    Log.w("PUSH_REG", "token refresh/restore warning (${ex::class.java.name}): ${ex.message}")
                 }
-            } catch (ex: Throwable) {
-                Log.w("PUSH_REG", "token refresh/restore warning (${ex::class.java.name}): ${ex.message}")
-            }
 
-            val sessionUserId = auth.currentSessionOrNull()?.user?.id?.trim()?.takeIf { it.isNotBlank() }
-                ?: auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
-                ?: lastSignedInUser?.id?.trim()?.takeIf { it.isNotBlank() }
+                val sessionUserId = auth.currentSessionOrNull()?.user?.id?.trim()?.takeIf { it.isNotBlank() }
+                    ?: auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
+                    ?: lastSignedInUser?.id?.trim()?.takeIf { it.isNotBlank() }
 
-            val candidateUserId = sessionUserId
-                ?: overrideUserId?.trim()?.takeIf { it.isNotBlank() }
-                ?: appCtx?.let { EncryptedPrefs(it).get("current_uid")?.trim()?.takeIf { uid -> uid.isNotBlank() } }
-                ?: extractJwtSub(currentAccessToken)
+                val candidateUserId = sessionUserId
+                    ?: overrideUserId?.trim()?.takeIf { it.isNotBlank() }
+                    ?: appCtx?.let { EncryptedPrefs(it).get("current_uid")?.trim()?.takeIf { uid -> uid.isNotBlank() } }
+                    ?: extractJwtSub(currentAccessToken)
 
-            if (candidateUserId.isNullOrBlank()) {
-                lastPushRegistrationError = "No authenticated user_id available yet"
-                Log.w("PUSH_REG", "session user missing (source=$source): $lastPushRegistrationError")
-                return@withLock false
-            }
+                if (candidateUserId.isNullOrBlank()) {
+                    lastPushRegistrationError = "No authenticated user_id available yet"
+                    Log.w("PUSH_REG", "session user missing (source=$normalizedSource): $lastPushRegistrationError")
+                    return@withLock false
+                }
 
-            val trimmedCandidate = candidateUserId.trim()
-            val userId = if (isValidUuid(trimmedCandidate)) {
-                trimmedCandidate
-            } else {
-                ensureValidUuidString(trimmedCandidate)
-            }
-            if (userId.isBlank()) {
-                lastPushRegistrationError = "Resolved user_id is blank for candidate=$trimmedCandidate"
-                Log.e("PUSH_REG", "session user invalid: $lastPushRegistrationError")
-                return@withLock false
-            }
-
-            val hasJwt = !currentAccessToken.isNullOrBlank()
-            Log.i(
-                "PUSH_REG",
-                "session user present (userId=$userId, hasSession=${sessionUserId != null}, hasJwt=$hasJwt)"
-            )
-            if (!hasJwt) {
-                Log.w("PUSH_REG", "access_token missing in memory for userId=$userId; continuing PostgREST upsert without blocking")
-            }
-
-            val tokenResult = if (explicitToken != null) {
-                val trimmed = explicitToken.trim()
-                if (trimmed.isBlank()) {
-                    Result.failure(IllegalArgumentException("Explicit FCM token is blank"))
+                val trimmedCandidate = candidateUserId.trim()
+                val userId = if (isValidUuid(trimmedCandidate)) {
+                    trimmedCandidate
                 } else {
-                    Result.success(trimmed)
+                    ensureValidUuidString(trimmedCandidate)
                 }
-            } else {
-                fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 3)
-            }
-            val initialToken = tokenResult.getOrNull()?.trim()
-            var token = initialToken
-            if (!isRealFcmToken(token)) {
-                val invalidLen = token?.length ?: 0
-                Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen for user_id=$userId; retrying token fetch once after 2 seconds")
-                delay(2000L)
-                val retryResult = if (explicitToken != null) {
+                if (userId.isBlank()) {
+                    lastPushRegistrationError = "Resolved user_id is blank for candidate=$trimmedCandidate"
+                    Log.e("PUSH_REG", "session user invalid: $lastPushRegistrationError")
+                    return@withLock false
+                }
+
+                val hasJwt = !currentAccessToken.isNullOrBlank()
+                Log.i(
+                    "PUSH_REG",
+                    "session user present (userId=$userId, hasSession=${sessionUserId != null}, hasJwt=$hasJwt)"
+                )
+                if (!hasJwt) {
+                    Log.w("PUSH_REG", "access_token missing in memory for userId=$userId; continuing PostgREST upsert without blocking")
+                }
+
+                val tokenResult = if (explicitToken != null) {
                     val trimmed = explicitToken.trim()
-                    if (trimmed.isBlank()) Result.failure(IllegalArgumentException("Explicit FCM token is blank")) else Result.success(trimmed)
+                    if (trimmed.isBlank()) {
+                        Result.failure(IllegalArgumentException("Explicit FCM token is blank"))
+                    } else {
+                        Result.success(trimmed)
+                    }
                 } else {
-                    fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 2)
+                    fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 3)
                 }
-                token = retryResult.getOrNull()?.trim()
-            }
+                val initialToken = tokenResult.getOrNull()?.trim()
+                var token = initialToken
+                if (!isRealFcmToken(token)) {
+                    val invalidLen = token?.length ?: 0
+                    Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen for user_id=$userId; retrying token fetch once after 2 seconds")
+                    delay(2000L)
+                    val retryResult = if (explicitToken != null) {
+                        val trimmed = explicitToken.trim()
+                        if (trimmed.isBlank()) Result.failure(IllegalArgumentException("Explicit FCM token is blank")) else Result.success(trimmed)
+                    } else {
+                        fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 2)
+                    }
+                    token = retryResult.getOrNull()?.trim()
+                }
 
-            if (!isRealFcmToken(token)) {
-                val finalLen = token?.length ?: 0
-                lastPushRegistrationError = "Invalid or fake FCM token (length=$finalLen)"
-                Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen; token fetch failure inserts nothing for user_id=$userId")
-                return@withLock false
-            }
+                if (!isRealFcmToken(token)) {
+                    val finalLen = token?.length ?: 0
+                    lastPushRegistrationError = "Invalid or fake FCM token (length=$finalLen)"
+                    Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen; token fetch failure inserts nothing for user_id=$userId")
+                    return@withLock false
+                }
 
-            val validToken: String = token!!
-            Log.i("PUSH_REG", "token success length=${validToken.length}")
+                val validToken: String = token!!
+                Log.i("PUSH_REG", "token success length=${validToken.length}")
 
-            val payload = buildPushSubscriptionPayload(userId = userId, token = validToken)
-            Log.i(
-                "PUSH_REG",
-                "upsert start table=push_subscriptions onConflict=fcm_token user_id=$userId device_type=android"
-            )
-            val (success, errorDetail) = from("push_subscriptions").insertWithError(payload, onConflict = "fcm_token")
-            if (success) {
-                lastPushRegistrationError = null
-                Log.i("PUSH_REG", "upsert success user_id=$userId")
-                true
-            } else {
-                val errText = errorDetail ?: lastInsertError ?: "Unknown PostgREST upsert error"
-                lastPushRegistrationError = errText
-                Log.e("PUSH_REG", "upsert error user_id=$userId $errText")
-                false
+                val payload = buildPushSubscriptionPayload(userId = userId, token = validToken)
+                Log.i(
+                    "PUSH_REG",
+                    "upsert start table=push_subscriptions onConflict=fcm_token user_id=$userId device_type=android"
+                )
+                val (success, errorDetail) = from("push_subscriptions").insertWithError(payload, onConflict = "fcm_token")
+                if (success) {
+                    lastPushRegistrationError = null
+                    Log.i("PUSH_REG", "upsert success user_id=$userId")
+                    true
+                } else {
+                    val errText = errorDetail ?: lastInsertError ?: "Unknown PostgREST upsert error"
+                    lastPushRegistrationError = errText
+                    Log.e("PUSH_REG", "upsert error user_id=$userId $errText")
+                    false
+                }
             }
+        } finally {
+            isPushRegistrationInProgress.set(false)
         }
     }
 
@@ -5477,6 +5495,12 @@ object SupabaseClient {
             initSessionContext(appCtx)
         }
         try {
+            val currentUid = currentAuthUserId()
+            if (!userId.isNullOrBlank() && !currentUid.isNullOrBlank() && !currentUid.equals(userId, ignoreCase = true)) {
+                Log.w("PUSH_REG", "deletePushTokenOnLogout skipped: another user ($currentUid) is already active (logout was for $userId)")
+                return@withContext
+            }
+
             ensureValidAccessToken(forceRefresh = false)
             val token = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1).getOrNull()?.trim()
             val cleanUid = userId?.trim()?.takeIf { it.isNotBlank() }
@@ -5493,14 +5517,19 @@ object SupabaseClient {
                         }
                     }
                 }
-                !token.isNullOrBlank() -> {
-                    from("push_subscriptions").deleteWithError {
-                        filter { eq("fcm_token", token) }
-                    }
-                }
                 !safeUid.isNullOrBlank() -> {
                     from("push_subscriptions").deleteWithError {
                         filter { eq("user_id", safeUid) }
+                    }
+                }
+                !token.isNullOrBlank() -> {
+                    if (currentAuthUserId().isNullOrBlank()) {
+                        from("push_subscriptions").deleteWithError {
+                            filter { eq("fcm_token", token) }
+                        }
+                    } else {
+                        Log.w("PUSH_REG", "deletePushTokenOnLogout skipping token-only delete: active session present")
+                        return@withContext
                     }
                 }
                 else -> {
