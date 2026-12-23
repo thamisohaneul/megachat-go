@@ -5231,7 +5231,7 @@ object SupabaseClient {
         if (lower.contains(" ") || lower.contains("\"") || lower.contains("'") || 
             lower.contains("{") || lower.contains("}") || lower.contains("[") || lower.contains("]") ||
             lower.contains("null") || lower.contains("undefined") || lower.contains("test") || 
-            lower.contains("placeholder") || lower.contains("short_non_colon_token")) {
+            lower.contains("placeholder")) {
             return false
         }
         return true
@@ -5252,8 +5252,7 @@ object SupabaseClient {
     fun buildPushSubscriptionPayload(userId: String, token: String): Map<String, Any?> = mapOf(
         "user_id" to userId,
         "fcm_token" to token,
-        "device_type" to "android",
-        "endpoint" to token
+        "device_type" to "android"
     )
 
     internal suspend fun fetchFcmTokenWithRetry(
@@ -5385,7 +5384,7 @@ object SupabaseClient {
             var token = initialToken
             if (!isRealFcmToken(token)) {
                 val invalidLen = token?.length ?: 0
-                Log.e("PUSH_REG", "invalid length=$invalidLen for user_id=$userId; retrying token fetch once after 2 seconds")
+                Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen for user_id=$userId; retrying token fetch once after 2 seconds")
                 delay(2000L)
                 val retryResult = if (explicitToken != null) {
                     val trimmed = explicitToken.trim()
@@ -5399,7 +5398,7 @@ object SupabaseClient {
             if (!isRealFcmToken(token)) {
                 val finalLen = token?.length ?: 0
                 lastPushRegistrationError = "Invalid or fake FCM token (length=$finalLen)"
-                Log.e("PUSH_REG", "invalid length=$finalLen; token fetch failure inserts nothing for user_id=$userId")
+                Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen; token fetch failure inserts nothing for user_id=$userId")
                 return@withLock false
             }
 
