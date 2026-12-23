@@ -72,6 +72,7 @@ import com.example.ui.components.LinkifiedText
 import com.example.ui.components.MessageTicks
 import com.example.ui.components.megaStyledChatBubble
 import com.example.ui.components.resolveDrawableId
+import com.example.ui.components.sensitiveBubbleGestures
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.MissedCallRed
 import java.text.SimpleDateFormat
@@ -719,12 +720,12 @@ fun WhatsAppBubble(
                             else -> Modifier
                         }
                     )
-                    .pointerInput(message.id, isDeleted, isCallBubble) {
-                        detectTapGestures(
-                            onLongPress = { if (!isDeleted && !isCallBubble) onLongClick() },
-                            onDoubleTap = { if (!isDeleted && !isCallBubble) onDoubleTap() }
-                        )
-                    }
+                    .sensitiveBubbleGestures(
+                        key = message.id,
+                        enabled = !isDeleted && !isCallBubble,
+                        onDoubleTap = { onDoubleTap() },
+                        onLongPress = { onLongClick() }
+                    )
             ) {
                 if (isOwnerMessage && !bubbleless) {
                     Text(
@@ -1727,9 +1728,10 @@ fun ChatMediaCollage(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(Color.Black.copy(alpha = 0.5f))
-                                        .combinedClickable(
+                                        .sensitiveBubbleGestures(
+                                            key = "collage_more_${mediaItems.getOrNull(3)?.url.orEmpty()}_$count",
                                             onClick = { onMediaClick(3) },
-                                            onLongClick = onLongClick
+                                            onLongPress = onLongClick
                                         ),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1875,7 +1877,8 @@ private fun SingleChatMediaTile(
     Box(
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.15f))
-            .combinedClickable(
+            .sensitiveBubbleGestures(
+                key = "media_tile_${item.url}_${needsDownload}_${downloadProgress != null}",
                 onClick = {
                     if (needsDownload) {
                         if (downloadProgress == null) {
@@ -1885,7 +1888,7 @@ private fun SingleChatMediaTile(
                         onClick()
                     }
                 },
-                onLongClick = onLongClick
+                onLongPress = onLongClick
             ),
         contentAlignment = Alignment.Center
     ) {

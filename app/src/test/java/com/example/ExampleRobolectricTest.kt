@@ -135,10 +135,10 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `settings displays Version 1_0_0_plus_1 and notifications use transparent app icon`() {
+  fun `settings displays Version 1_0_0_plus_2 and notifications use transparent app icon`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    assertEquals("1.0.0+1", BuildConfig.VERSION_NAME)
-    assertEquals("Version 1.0.0+1", context.getString(R.string.app_version))
+    assertEquals("1.0.0+2", BuildConfig.VERSION_NAME)
+    assertEquals("Version 1.0.0+2", context.getString(R.string.app_version))
     assertEquals(
       R.drawable.ic_notification_megachat_transparent,
       com.example.ui.components.MegaNotificationHelper.NOTIFICATION_TRANSPARENT_ICON_RES
@@ -152,7 +152,7 @@ class ExampleRobolectricTest {
       .buildMessageNotification(
         context = context,
         senderName = "Tebogo Seroke",
-        messageText = "MegaChat Go Version 1.0.0+1 is live ⚡"
+        messageText = "MegaChat Go Version 1.0.0+2 is live ⚡"
       )
       .build()
     assertEquals(
@@ -186,28 +186,16 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("settings_version_text")
       .performScrollTo()
       .assertIsDisplayed()
-    composeTestRule.onNodeWithText("Version 1.0.0+1").assertIsDisplayed()
+    composeTestRule.onNodeWithText("Version 1.0.0+2").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("settings_row_notifications")
       .performScrollTo()
       .performClick()
 
-    composeTestRule.onNodeWithTag("notifications_transparent_icon_preview_card")
+    composeTestRule.onNodeWithTag("notif_toggle_messages")
       .assertIsDisplayed()
-    composeTestRule.onNodeWithText("Tebogo Seroke").assertIsDisplayed()
-    composeTestRule.onNodeWithText("MegaChat Go Version 1.0.0+1 is live ⚡").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("transparent_notification_app_icon", useUnmergedTree = true)
+    composeTestRule.onNodeWithTag("notif_toggle_calls")
       .assertIsDisplayed()
-
-    composeTestRule.onNodeWithTag("notifications_transparent_icon_preview_card").performClick()
-    assertEquals(
-      "Tebogo Seroke",
-      com.example.ui.components.MegaNotificationHelper.activeHeadsUpBanner.value?.title
-    )
-    assertEquals(
-      "MegaChat Go Version 1.0.0+1 is live ⚡",
-      com.example.ui.components.MegaNotificationHelper.activeHeadsUpBanner.value?.message
-    )
   }
 
   @Test
@@ -429,7 +417,7 @@ class ExampleRobolectricTest {
   fun `updates posts and profile posts support like and comment with username placeholder plus menu create post and story and notifications screen`() {
     val longCaption =
       "Line one of a multi-line Botswana post from Gaborone.\n" +
-        "Line two with more details about MegaChat Go v1.0.0+1.\n" +
+        "Line two with more details about MegaChat Go v1.0.0+2.\n" +
         "Line three describing our real-time feed experience.\n" +
         "Line four that triggers the Facebook-style see more toggle when uploaded with an image!"
 

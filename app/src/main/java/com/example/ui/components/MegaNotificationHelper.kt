@@ -180,7 +180,7 @@ object MegaNotificationHelper {
     const val CHANNEL_GENERAL = "megachat_general_channel"
     const val KEY_REPLY_TEXT = "key_text_reply"
     const val DEEP_PURPLE_COLOR = 0xFF5B21B6.toInt()
-    const val APP_VERSION_DISPLAY = "Version 1.0.0"
+    const val APP_VERSION_DISPLAY = "Version 1.0.0+2"
 
     private val conversationHistory = ConcurrentHashMap<Int, MutableList<NotificationMessageEntry>>()
     private val avatarBitmapCache = ConcurrentHashMap<String, Bitmap>()
@@ -193,22 +193,31 @@ object MegaNotificationHelper {
         conversationHistory.remove(notificationId)
     }
 
-    fun isMissedCallNotificationType(type: String?, status: String? = null, mode: String? = null): Boolean {
+    fun isMissedCallNotificationType(type: String?, status: String? = null, mode: String? = null, messageText: String? = null): Boolean {
         val normType = type.orEmpty().trim().lowercase(Locale.US)
         val normStatus = status.orEmpty().trim().lowercase(Locale.US)
         val normMode = mode.orEmpty().trim().lowercase(Locale.US)
+        val normText = messageText.orEmpty().trim().lowercase(Locale.US)
         if (normMode == "missed") {
             return true
         }
-        if (normType in setOf("call_missed", "missed_call", "missed", "missed_voice", "missed_video")) {
+        if (normType in setOf("call_missed", "missed_call", "missed", "missed_voice", "missed_video") || normType.contains("missed")) {
+            return true
+        }
+        if (normText.contains("missed video call") || normText.contains("missed voice call") || normText.contains("missed call")) {
             return true
         }
         return normType.contains("call") && normStatus in setOf("missed", "no_answer", "timeout", "unanswered")
     }
 
-    fun isCallRelatedNotificationType(type: String?): Boolean {
+    fun isCallRelatedNotificationType(type: String?, mode: String? = null, messageText: String? = null): Boolean {
         val normType = type.orEmpty().trim().lowercase(Locale.US)
-        return normType.contains("call") || normType in setOf("missed", "missed_voice", "missed_video")
+        val normMode = mode.orEmpty().trim().lowercase(Locale.US)
+        val normText = messageText.orEmpty().trim().lowercase(Locale.US)
+        if (normMode in setOf("incoming", "missed", "call")) return true
+        if (normType.contains("call") || normType in setOf("missed", "missed_voice", "missed_video") || normType.contains("missed")) return true
+        if (normText.contains("missed video call") || normText.contains("missed voice call") || normText.contains("missed call") || normText.contains("incoming call")) return true
+        return false
     }
 
     fun isLiveNotificationType(type: String?): Boolean {
@@ -274,9 +283,16 @@ object MegaNotificationHelper {
         return result
     }
 
-    fun shouldShowMessageLikeAndReplyActions(type: String?): Boolean {
+    fun shouldShowMessageLikeAndReplyActions(type: String?, messageText: String? = null): Boolean {
         val normType = type.orEmpty().trim().lowercase(Locale.US)
-        if (normType == "verified" || normType == "verification" || normType == "verify_reminder" || normType == "warning" || normType == "banned" || isMissedCallNotificationType(normType) || isCallRelatedNotificationType(normType) || isLiveNotificationType(normType)) {
+        val normText = messageText.orEmpty().trim().lowercase(Locale.US)
+        if (normType == "verified" || normType == "verification" || normType == "verify_reminder" || normType == "warning" || normType == "banned" ||
+            isMissedCallNotificationType(normType, messageText = normText) ||
+            isCallRelatedNotificationType(normType, messageText = normText) ||
+            normType.contains("call") || normType.contains("missed") ||
+            normText.contains("missed") || normText.contains("call") ||
+            isLiveNotificationType(normType)
+        ) {
             return false
         }
         return normType.isBlank() || normType in setOf("message", "chat", "group", "text", "message_reaction", "voice_note", "video_note", "voice", "audio", "photo", "image", "video", "media")
@@ -363,9 +379,15 @@ object MegaNotificationHelper {
         _hasUnreadBoltBadge.value = remaining > 0
     }
 
+    fun clearAvatarBitmapCache() {
+        avatarBitmapCache.clear()
+        lastResolvedAvatarUrlForTest = null
+    }
+
     fun clearAllOnLogout(context: Context) {
         conversationHistory.clear()
         avatarBitmapCache.clear()
+        lastResolvedAvatarUrlForTest = null
         _activeHeadsUpBanner.value = null
         _globalNotifications.value = emptyList()
         _unreadActivityCount.value = 0
@@ -535,7 +557,8 @@ object MegaNotificationHelper {
     private fun resolveRawAvatarBitmap(
         context: Context,
         @Suppress("UNUSED_PARAMETER") senderName: String,
-        senderAvatar: String
+        senderAvatar: String,
+        peerUserId: String? = null
     ): Bitmap? {
         val clean = senderAvatar.trim()
         val isValidAvatar = clean.isNotBlank() &&
@@ -543,28 +566,43 @@ object MegaNotificationHelper {
             !clean.equals("none", ignoreCase = true) &&
             !clean.equals("undefined", ignoreCase = true) &&
             !clean.equals("MC", ignoreCase = true)
-        if (isValidAvatar) {
-            avatarBitmapCache[clean]?.let {
-                lastResolvedAvatarUrlForTest = clean
-                return it
+        if (!isValidAvatar) {
+            lastResolvedAvatarUrlForTest = null
+            return null
+        }
+        val resolvedOwnerId = peerUserId?.takeIf { it.isNotBlank() }
+            ?.let { com.example.network.ProfilePicturePrivacyRegistry.cleanId(it) }
+            ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(clean)
+        if (!resolvedOwnerId.isNullOrBlank()) {
+            val allowed = com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(resolvedOwnerId)
+            if (!allowed) {
+                lastResolvedAvatarUrlForTest = null
+                return null
             }
-            if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("content://", ignoreCase = true)) {
-                val resId = context.resources.getIdentifier(clean, "drawable", context.packageName)
-                if (resId != 0) {
-                    val bmp = runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
-                    if (bmp != null) {
-                        avatarBitmapCache[clean] = bmp
-                        lastResolvedAvatarUrlForTest = clean
-                        return bmp
-                    }
-                }
-            } else if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
-                val fetched = loadNotificationBitmapWithCoil(context, clean)
-                if (fetched != null) {
-                    avatarBitmapCache[clean] = fetched
+        }
+        val viewerKey = com.example.network.ProfilePicturePrivacyRegistry.currentViewerId.ifBlank { "anon" }
+        val privacyKey = com.example.network.ProfilePicturePrivacyRegistry.privacyKeyForOwner(resolvedOwnerId)
+        val cacheKey = "$clean|vw=$viewerKey|ow=${resolvedOwnerId.orEmpty()}|pv=$privacyKey"
+        avatarBitmapCache[cacheKey]?.let {
+            lastResolvedAvatarUrlForTest = clean
+            return it
+        }
+        if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true) && !clean.startsWith("content://", ignoreCase = true)) {
+            val resId = context.resources.getIdentifier(clean, "drawable", context.packageName)
+            if (resId != 0) {
+                val bmp = runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
+                if (bmp != null) {
+                    avatarBitmapCache[cacheKey] = bmp
                     lastResolvedAvatarUrlForTest = clean
-                    return fetched
+                    return bmp
                 }
+            }
+        } else if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            val fetched = loadNotificationBitmapWithCoil(context, clean)
+            if (fetched != null) {
+                avatarBitmapCache[cacheKey] = fetched
+                lastResolvedAvatarUrlForTest = clean
+                return fetched
             }
         }
         lastResolvedAvatarUrlForTest = null
@@ -687,14 +725,15 @@ object MegaNotificationHelper {
         context: Context,
         senderName: String,
         senderAvatar: String = "",
-        sizePx: Int = 192
+        sizePx: Int = 192,
+        peerUserId: String? = null
     ): Bitmap {
         val safeSize = sizePx.coerceAtLeast(72)
         val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bitmap)
         val radius = safeSize / 2f
 
-        val rawAvatar = resolveRawAvatarBitmap(context, senderName, senderAvatar)
+        val rawAvatar = resolveRawAvatarBitmap(context, senderName, senderAvatar, peerUserId = peerUserId)
         val resolvedBitmap = rawAvatar ?: runCatching {
             BitmapFactory.decodeResource(context.resources, EXACT_APP_ICON_RES)
         }.getOrNull()
@@ -849,7 +888,8 @@ object MegaNotificationHelper {
             context = context,
             senderName = senderName,
             senderAvatar = senderAvatar,
-            sizePx = 192
+            sizePx = 192,
+            peerUserId = peerUserId
         )
         val timeLabel = formatNotificationLocalTime(timestampMillis)
 
@@ -1213,7 +1253,8 @@ object MegaNotificationHelper {
             context = context,
             senderName = senderName,
             senderAvatar = senderAvatar,
-            sizePx = 192
+            sizePx = 192,
+            peerUserId = peerUserId
         )
 
         val normType = type.orEmpty().trim().lowercase(Locale.US)
@@ -2039,7 +2080,7 @@ object MegaNotificationHelper {
     fun postSampleNotification(
         context: Context,
         senderName: String = "Tebogo Seroke",
-        messageText: String = "MegaChat Go Version 1.0.0+1 is live ⚡",
+        messageText: String = "MegaChat Go Version 1.0.0+2 is live ⚡",
         highPriority: Boolean = true,
         notificationId: Int = 1001,
         chatId: String? = null,

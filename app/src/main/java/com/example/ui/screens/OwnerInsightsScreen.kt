@@ -65,10 +65,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.DobAgeHelper
 import com.example.data.OwnerInsightsResponse
+import com.example.data.OwnerLiveStreamRow
+import com.example.data.OwnerPostRow
+import com.example.data.OwnerStoryRow
 import com.example.data.OwnerWaveRow
+import com.example.data.UniversalReportRow
 import com.example.data.UserProfileState
+import com.example.data.WarningAppealRow
 import com.example.network.OwnerInsightsApi
+import com.example.network.SupabaseClient
 import com.example.network.SupabaseProfileRow
+import com.example.security.ImpersonationReportRow
+import com.example.security.UserWarningRow
 import com.example.ui.components.MegaAvatar
 import com.example.ui.components.OwnerNameBadge
 import com.example.ui.components.OwnerSendWarningSheet
@@ -103,13 +111,66 @@ fun OwnerInsightsScreen(
 
     var profileCache by remember { mutableStateOf<Map<String, SupabaseProfileRow>>(emptyMap()) }
     var allProfilesList by remember { mutableStateOf<List<SupabaseProfileRow>>(emptyList()) }
-    val unifiedOnlineProfiles = remember(allProfilesList) { computeUnifiedOnlineProfiles(allProfilesList) }
-    var upcomingBirthdays by remember { mutableStateOf<List<Pair<SupabaseProfileRow, Pair<Int, Long>>>>(emptyList()) }
-    var warningsTotal by remember { mutableIntStateOf(0) }
-    var warningsUnread by remember { mutableIntStateOf(0) }
-    var appealsPending by remember { mutableIntStateOf(0) }
-    var totalWavesCount by remember { mutableStateOf<Int?>(null) }
-    var warningsByUser by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var allWavesList by remember { mutableStateOf<List<OwnerWaveRow>>(emptyList()) }
+    var allUniversalReports by remember { mutableStateOf<List<UniversalReportRow>>(emptyList()) }
+    var allImpersonationReports by remember { mutableStateOf<List<ImpersonationReportRow>>(emptyList()) }
+    var allWarningsList by remember { mutableStateOf<List<UserWarningRow>>(emptyList()) }
+    var allAppealsList by remember { mutableStateOf<List<WarningAppealRow>>(emptyList()) }
+    var allPostsList by remember { mutableStateOf<List<OwnerPostRow>>(emptyList()) }
+    var allStoriesList by remember { mutableStateOf<List<OwnerStoryRow>>(emptyList()) }
+    var allLivesList by remember { mutableStateOf<List<OwnerLiveStreamRow>>(emptyList()) }
+    var officialForwardsList by remember { mutableStateOf<List<com.example.network.OfficialForwardInsightRow>>(emptyList()) }
+    var hasLoadedUnifiedLists by remember { mutableStateOf(false) }
+
+    var contentInitialTab by remember { mutableStateOf("posts") }
+    var reportsInitialFilter by remember { mutableStateOf("all") }
+    var warningsInitialTab by remember { mutableStateOf("appeals_pending") }
+
+    val unifiedAllPeeps = remember(allProfilesList, periodDays) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.ALL, periodDays = periodDays)
+    }
+    val unifiedNewPeeps = remember(allProfilesList, periodDays) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.NEW, periodDays = periodDays)
+    }
+    val unifiedOnlineProfiles = remember(allProfilesList) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.ONLINE)
+    }
+    val unifiedPremiumPeeps = remember(allProfilesList) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.PREMIUM)
+    }
+    val unifiedBannedPeeps = remember(allProfilesList) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.BANNED)
+    }
+    val unifiedDeletedPeeps = remember(allProfilesList) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.DELETED)
+    }
+    val unifiedCountries = remember(allProfilesList) {
+        computeInsightsCountries(allProfilesList)
+    }
+    val unifiedTopLocations = remember(allProfilesList) {
+        computeInsightsTopLocations(allProfilesList)
+    }
+    val upcomingBirthdays = remember(allProfilesList) {
+        computeInsightsUsersList(allProfilesList, UserFilterMode.BIRTHDAYS)
+            .mapNotNull { p -> DobAgeHelper.nextBirthdayInfo(p.dob)?.let { p to it } }
+            .take(5)
+    }
+
+    val pendingUniversalReports = remember(allUniversalReports) {
+        allUniversalReports.filter { it.status.isNullOrBlank() || it.status.equals("pending", true) }
+    }
+    val pendingImpersonationReports = remember(allImpersonationReports) {
+        allImpersonationReports.filter { it.status.isNullOrBlank() || it.status.equals("pending", true) }
+    }
+    val pendingReportsTotal = pendingUniversalReports.size + pendingImpersonationReports.size
+    val totalReportsCount = allUniversalReports.size + allImpersonationReports.size
+
+    val warningsTotal = allWarningsList.size
+    val warningsUnread = allWarningsList.count { !it.is_read }
+    val pendingWaveAppealsCount = remember(allWavesList) { allWavesList.count { it.appeal_status.equals("pending", true) } }
+    val appealsPending = allAppealsList.count { it.status.equals("pending", true) } + pendingWaveAppealsCount
+    val officialForwardsTotal = remember(officialForwardsList) { officialForwardsList.sumOf { it.forwardCount } }
+    val warningsByUser = remember(allWarningsList) { allWarningsList.groupingBy { it.user_id }.eachCount() }
     var activityMetric by remember { mutableStateOf("messages") }
 
     suspend fun ensureProfiles(ids: List<String>) {
@@ -120,27 +181,28 @@ fun OwnerInsightsScreen(
     }
 
     suspend fun refreshDashboard() {
-        loading = insights == null
+        loading = insights == null && !hasLoadedUnifiedLists
         errorMsg = null
         OwnerInsightsApi.fetchOwnerInsights(periodDays).fold(
             onSuccess = { insights = it },
             onFailure = { errorMsg = it.message ?: "Failed to load insights" }
         )
-        val allWarnings = OwnerInsightsApi.fetchAllUserWarnings(100, 0)
-        warningsTotal = allWarnings.size
-        warningsUnread = allWarnings.count { !it.is_read }
-        warningsByUser = allWarnings.groupingBy { it.user_id }.eachCount()
-        val allAppeals = OwnerInsightsApi.fetchAllWarningAppeals(100, 0)
-        appealsPending = allAppeals.count { it.status.equals("pending", true) }
-        totalWavesCount = OwnerInsightsApi.fetchTotalWavesCount()
+        allWarningsList = OwnerInsightsApi.fetchAllUserWarnings(500, 0).distinctBy { it.id }
+        allAppealsList = OwnerInsightsApi.fetchAllWarningAppeals(500, 0).distinctBy { it.id }
+        allWavesList = OwnerInsightsApi.fetchOwnerWaves(500, 0).distinctBy { it.wave_id }
+        allUniversalReports = OwnerInsightsApi.fetchAllUniversalReports(500, 0).distinctBy { it.id }
+        allImpersonationReports = SupabaseClient.fetchOwnerImpersonationReports().distinctBy { it.id }
+        allPostsList = OwnerInsightsApi.fetchOwnerPosts(100, 0).distinctBy { it.id }
+        allStoriesList = OwnerInsightsApi.fetchOwnerStories(100, 0).distinctBy { it.id }
+        allLivesList = OwnerInsightsApi.fetchOwnerLiveStreams(100, 0).distinctBy { it.id }
+        com.example.network.OfficialChannelApi.fetchOfficialForwardsSummary()
+            .onSuccess { officialForwardsList = it }
         val profs = OwnerInsightsApi.fetchAllOwnerProfiles()
         if (profs.isNotEmpty()) {
             allProfilesList = profs.distinctBy { it.id }
             profileCache = profileCache + allProfilesList.associateBy { it.id }
-            upcomingBirthdays = allProfilesList.filter { it.is_deleted != true }.mapNotNull { p ->
-                DobAgeHelper.nextBirthdayInfo(p.dob)?.let { p to it }
-            }.sortedBy { it.second.second }.take(5)
         }
+        hasLoadedUnifiedLists = true
         loading = false
     }
 
@@ -180,6 +242,10 @@ fun OwnerInsightsScreen(
         OwnerInsightsPage.CONTENT -> OwnerContentListView(
             ownerUserId = ownerProfile.id,
             profileCache = profileCache,
+            initialTab = contentInitialTab,
+            sharedPosts = allPostsList,
+            sharedStories = allStoriesList,
+            sharedLives = allLivesList,
             onLoadProfiles = { ensureProfiles(it) },
             onOpenProfile = onOpenProfile,
             onWarnUser = { warningTarget = it },
@@ -187,6 +253,7 @@ fun OwnerInsightsScreen(
         )
         OwnerInsightsPage.WAVES -> OwnerWavesListView(
             profileCache = profileCache,
+            sharedWaves = allWavesList,
             onLoadProfiles = { ensureProfiles(it) },
             onSelectWave = {
                 selectedWave = it
@@ -223,16 +290,37 @@ fun OwnerInsightsScreen(
         OwnerInsightsPage.REPORTS -> OwnerReportsCombinedView(
             ownerUserId = ownerProfile.id,
             profileCache = profileCache,
+            initialFilter = reportsInitialFilter,
+            sharedUniversalReports = allUniversalReports,
+            sharedImpersonationReports = allImpersonationReports,
             onLoadProfiles = { ensureProfiles(it) },
             onOpenProfile = onOpenProfile,
             onWarnUser = { warningTarget = it },
-            onBack = { activePage = OwnerInsightsPage.DASHBOARD }
+            onBack = {
+                activePage = OwnerInsightsPage.DASHBOARD
+                scope.launch { refreshDashboard() }
+            }
         )
         OwnerInsightsPage.WARNINGS_APPEALS -> OwnerWarningsAndAppealsView(
             ownerUserId = ownerProfile.id,
             profileCache = profileCache,
+            initialTab = warningsInitialTab,
+            sharedWarnings = allWarningsList,
+            sharedAppeals = allAppealsList,
+            sharedWaves = allWavesList,
+            onOpenWave = { wave ->
+                selectedWave = wave
+                activePage = OwnerInsightsPage.WAVE_MONITOR
+            },
             onLoadProfiles = { ensureProfiles(it) },
             onOpenProfile = onOpenProfile,
+            onBack = {
+                activePage = OwnerInsightsPage.DASHBOARD
+                scope.launch { refreshDashboard() }
+            }
+        )
+        OwnerInsightsPage.OFFICIAL_FORWARDS -> OwnerOfficialForwardsView(
+            sharedForwards = officialForwardsList,
             onBack = {
                 activePage = OwnerInsightsPage.DASHBOARD
                 scope.launch { refreshDashboard() }
@@ -363,35 +451,61 @@ fun OwnerInsightsScreen(
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 KpiPairRow(
-                                    KpiItem("Total Peeps", "${data.total_peeps}", DeepPurplePrimary) {
+                                    KpiItem(
+                                        "Total Peeps",
+                                        "${if (hasLoadedUnifiedLists && allProfilesList.isNotEmpty()) unifiedAllPeeps.size else data.total_peeps}",
+                                        DeepPurplePrimary
+                                    ) {
                                         userFilter = UserFilterMode.ALL; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     },
-                                    KpiItem("New Peeps", "${data.new_peeps}", InsightsGreen) {
+                                    KpiItem(
+                                        "New Peeps",
+                                        "${if (hasLoadedUnifiedLists && allProfilesList.isNotEmpty()) unifiedNewPeeps.size else data.new_peeps}",
+                                        InsightsGreen
+                                    ) {
                                         userFilter = UserFilterMode.NEW; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     }
                                 )
                                 KpiPairRow(
                                     KpiItem(
                                         "Online Now",
-                                        "${if (allProfilesList.isNotEmpty()) unifiedOnlineProfiles.size else data.online_now}",
+                                        "${if (hasLoadedUnifiedLists && allProfilesList.isNotEmpty()) unifiedOnlineProfiles.size else data.online_now}",
                                         InsightsGreen
                                     ) {
                                         userFilter = UserFilterMode.ONLINE; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     },
-                                    KpiItem("Premium Users", "${data.premium_users}", DeepPurplePrimary) {
+                                    KpiItem(
+                                        "Premium Users",
+                                        "${if (hasLoadedUnifiedLists && allProfilesList.isNotEmpty()) unifiedPremiumPeeps.size else data.premium_users}",
+                                        DeepPurplePrimary
+                                    ) {
                                         userFilter = UserFilterMode.PREMIUM; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     }
                                 )
                                 KpiPairRow(
-                                    KpiItem("Posts", "${data.posts_period}", InsightsPurpleSoft) {
+                                    KpiItem(
+                                        "Posts",
+                                        "${if (hasLoadedUnifiedLists) allPostsList.size else data.posts_period}",
+                                        InsightsPurpleSoft
+                                    ) {
+                                        contentInitialTab = "posts"
                                         activePage = OwnerInsightsPage.CONTENT
                                     },
-                                    KpiItem("Active Stories", "${data.stories_active}", InsightsPurpleSoft) {
+                                    KpiItem(
+                                        "Stories",
+                                        "${if (hasLoadedUnifiedLists) allStoriesList.size else data.stories_active}",
+                                        InsightsPurpleSoft
+                                    ) {
+                                        contentInitialTab = "stories"
                                         activePage = OwnerInsightsPage.CONTENT
                                     }
                                 )
                                 KpiPairRow(
-                                    KpiItem("Waves", "${totalWavesCount ?: data.waves_period}", DeepPurplePrimary) {
+                                    KpiItem(
+                                        "Waves",
+                                        "${if (hasLoadedUnifiedLists) allWavesList.size else data.waves_period}",
+                                        DeepPurplePrimary
+                                    ) {
                                         activePage = OwnerInsightsPage.WAVES
                                     },
                                     KpiItem("Wave Followers", "${data.wave_followers}", DeepPurplePrimary) {
@@ -407,27 +521,55 @@ fun OwnerInsightsScreen(
                                     KpiItem("Missed Calls", "${data.missed_calls_period}", InsightsAmber) {}
                                 )
                                 KpiPairRow(
-                                    KpiItem("Live Now", "${data.live_now}", InsightsRed) {
+                                    KpiItem(
+                                        "Live Streams",
+                                        "${if (hasLoadedUnifiedLists) allLivesList.size else data.live_now}",
+                                        InsightsRed
+                                    ) {
+                                        contentInitialTab = "live"
                                         activePage = OwnerInsightsPage.CONTENT
                                     },
-                                    KpiItem("Pending Reports", "${data.reports_pending}", InsightsRed) {
+                                    KpiItem(
+                                        "Pending Reports",
+                                        "${if (hasLoadedUnifiedLists) pendingReportsTotal else data.reports_pending}",
+                                        InsightsRed
+                                    ) {
+                                        reportsInitialFilter = "pending"
                                         activePage = OwnerInsightsPage.REPORTS
                                     }
                                 )
                                 KpiPairRow(
-                                    KpiItem("Banned Users", "${data.banned_users}", InsightsRed) {
+                                    KpiItem(
+                                        "Banned Users",
+                                        "${if (hasLoadedUnifiedLists && allProfilesList.isNotEmpty()) unifiedBannedPeeps.size else data.banned_users}",
+                                        InsightsRed
+                                    ) {
                                         userFilter = UserFilterMode.BANNED; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     },
-                                    KpiItem("Deleted Users", "${data.deleted_users}", Color.Gray) {
+                                    KpiItem(
+                                        "Deleted Users",
+                                        "${if (hasLoadedUnifiedLists && allProfilesList.isNotEmpty()) unifiedDeletedPeeps.size else data.deleted_users}",
+                                        Color.Gray
+                                    ) {
                                         userFilter = UserFilterMode.DELETED; userFilterArg = null; activePage = OwnerInsightsPage.USERS
                                     }
                                 )
                                 KpiPairRow(
                                     KpiItem("Warnings Sent", "$warningsTotal ($warningsUnread unread)", InsightsAmber) {
+                                        warningsInitialTab = "warnings"
                                         activePage = OwnerInsightsPage.WARNINGS_APPEALS
                                     },
                                     KpiItem("Pending Appeals", "$appealsPending", if (appealsPending > 0) InsightsRed else InsightsGreen) {
+                                        warningsInitialTab = "appeals_pending"
                                         activePage = OwnerInsightsPage.WARNINGS_APPEALS
+                                    }
+                                )
+                                KpiPairRow(
+                                    KpiItem("Official Forwards", "$officialForwardsTotal", DeepPurplePrimary) {
+                                        activePage = OwnerInsightsPage.OFFICIAL_FORWARDS
+                                    },
+                                    KpiItem("Forwarded Posts", "${officialForwardsList.size}", InsightsPurpleSoft) {
+                                        activePage = OwnerInsightsPage.OFFICIAL_FORWARDS
                                     }
                                 )
                             }
@@ -456,10 +598,17 @@ fun OwnerInsightsScreen(
                                     InsightsNavRow(Icons.Filled.VideoLibrary, "Posts, Stories & Live", "Inspect recent content & warn") {
                                         activePage = OwnerInsightsPage.CONTENT
                                     }
-                                    InsightsNavRow(Icons.Filled.Flag, "All Reports", "Combined reports + evidence snapshots", badge = data.reports_pending) {
+                                    InsightsNavRow(
+                                        Icons.Filled.Flag,
+                                        "All Reports",
+                                        "${if (hasLoadedUnifiedLists) totalReportsCount else data.reports_pending} total • $pendingReportsTotal pending",
+                                        badge = if (hasLoadedUnifiedLists) pendingReportsTotal else data.reports_pending
+                                    ) {
+                                        reportsInitialFilter = "all"
                                         activePage = OwnerInsightsPage.REPORTS
                                     }
                                     InsightsNavRow(Icons.Filled.Warning, "Warnings & Appeals", "Review apologies & MegaChat Go replies", badge = appealsPending) {
+                                        warningsInitialTab = "appeals_pending"
                                         activePage = OwnerInsightsPage.WARNINGS_APPEALS
                                     }
                                 }
@@ -527,8 +676,13 @@ fun OwnerInsightsScreen(
                             )
                         }
 
-                        // Countries
+                        // Countries (unified with OwnerUsersListView COUNTRY filter)
                         item {
+                            val countryRows = if (allProfilesList.isNotEmpty()) {
+                                unifiedCountries
+                            } else {
+                                data.peeps_by_country.map { it.country to it.peeps }
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 shape = RoundedCornerShape(18.dp),
@@ -539,31 +693,36 @@ fun OwnerInsightsScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Filled.Public, contentDescription = null, tint = DeepPurplePrimary, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Countries (${data.countries_count})", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        Text("Countries (${countryRows.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                     }
-                                    data.peeps_by_country.forEach { c ->
+                                    countryRows.forEach { (country, count) ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     userFilter = UserFilterMode.COUNTRY
-                                                    userFilterArg = c.country
+                                                    userFilterArg = country
                                                     activePage = OwnerInsightsPage.USERS
                                                 }
                                                 .padding(vertical = 8.dp, horizontal = 4.dp),
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Text(c.country.ifBlank { "Unknown" }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                            Text("${c.peeps} peeps", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary)
+                                            Text(country.ifBlank { "Unknown" }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                            Text("$count peeps", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary)
                                         }
                                     }
                                 }
                             }
                         }
 
-                        // Top Locations
-                        if (data.top_locations.isNotEmpty()) {
+                        // Top Locations (unified with OwnerUsersListView LOCATION filter)
+                        val locationRows = if (allProfilesList.isNotEmpty()) {
+                            unifiedTopLocations
+                        } else {
+                            data.top_locations.map { it.location to it.peeps }
+                        }
+                        if (locationRows.isNotEmpty()) {
                             item {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surface,
@@ -577,21 +736,21 @@ fun OwnerInsightsScreen(
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Top Locations", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                         }
-                                        data.top_locations.forEach { loc ->
+                                        locationRows.forEach { (loc, count) ->
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .clickable {
                                                         userFilter = UserFilterMode.LOCATION
-                                                        userFilterArg = loc.location
+                                                        userFilterArg = loc
                                                         activePage = OwnerInsightsPage.USERS
                                                     }
                                                     .padding(vertical = 8.dp, horizontal = 4.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
-                                                Text(loc.location.ifBlank { "Unknown" }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                                Text("${loc.peeps} peeps", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary)
+                                                Text(loc.ifBlank { "Unknown" }, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                                Text("$count peeps", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = DeepPurplePrimary)
                                             }
                                         }
                                     }

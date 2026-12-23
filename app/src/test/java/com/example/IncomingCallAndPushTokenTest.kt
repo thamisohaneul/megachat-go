@@ -27,14 +27,12 @@ import java.util.UUID
 class IncomingCallAndPushTokenTest {
 
     @Test
-    fun isRealFcmTokenRejectsPlaceholdersAndAcceptsRealTokens() {
+    fun isRealFcmTokenRejectsBlankAndAcceptsAnyNonBlankToken() {
         assertFalse(SupabaseClient.isRealFcmToken(""))
-        assertFalse(SupabaseClient.isRealFcmToken("fcm_token_device_android_1234567890"))
-        assertFalse(SupabaseClient.isRealFcmToken("placeholder:abcdef1234567890123456789012345678901234567890"))
-        assertFalse(SupabaseClient.isRealFcmToken("mock:token_abcdef1234567890123456789012345678901234567890"))
-        assertFalse(SupabaseClient.isRealFcmToken("short:token"))
-        assertFalse(SupabaseClient.isRealFcmToken("a".repeat(80)))
+        assertFalse(SupabaseClient.isRealFcmToken("   "))
 
+        assertTrue(SupabaseClient.isRealFcmToken("short:token"))
+        assertTrue(SupabaseClient.isRealFcmToken("a".repeat(80)))
         val validToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
         assertTrue(SupabaseClient.isRealFcmToken(validToken))
     }
@@ -220,5 +218,88 @@ class IncomingCallAndPushTokenTest {
         assertEquals("Missed voice call", singlePosted.extras.getString(Notification.EXTRA_TEXT))
         assertEquals("Call Back", singlePosted.actions[0].title.toString())
         assertEquals("Message", singlePosted.actions[1].title.toString())
+    }
+
+    @Test
+    fun pushSubscriptionPayloadIncludesRequiredAndroidColumns() {
+        val uid = "11111111-1111-4111-8111-111111111111"
+        val token = "fcmTok1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        val payload = SupabaseClient.buildPushSubscriptionPayload(uid, token)
+
+        assertEquals(uid, payload["user_id"])
+        assertEquals(token, payload["fcm_token"])
+        assertEquals("android", payload["device_type"])
+        assertEquals(token, payload["endpoint"])
+    }
+
+    @Test
+    fun registerPushTokenRejectsMissingUserOrBlankTokenAndDoesNotBlockOnMissingJwt() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        SupabaseClient.clearActiveSession(context)
+
+        val noUserResult = SupabaseClient.registerPushTokenForCurrentUser(
+            context = context,
+            overrideUserId = null,
+            explicitToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+            source = "unit_test_no_user"
+        )
+        assertFalse(noUserResult)
+        assertTrue(
+            SupabaseClient.lastPushRegistrationError.orEmpty()
+                .contains("No authenticated user_id", ignoreCase = true)
+        )
+
+        val blankTokenResult = SupabaseClient.registerPushTokenForCurrentUser(
+            context = context,
+            overrideUserId = "22222222-2222-4222-8222-222222222222",
+            explicitToken = "   ",
+            source = "unit_test_blank_token"
+        )
+        assertFalse(blankTokenResult)
+        assertTrue(
+            SupabaseClient.lastPushRegistrationError.orEmpty()
+                .contains("blank", ignoreCase = true)
+        )
+
+        // When user_id and non-blank token are present, missing in-memory JWT must NOT abort before PostgREST attempt.
+        SupabaseClient.registerPushTokenForCurrentUser(
+            context = context,
+            overrideUserId = "22222222-2222-4222-8222-222222222222",
+            explicitToken = "short_non_colon_token",
+            source = "unit_test_missing_jwt_allowed"
+        )
+        val postgrestErr = SupabaseClient.lastPushRegistrationError.orEmpty()
+        assertFalse(postgrestErr.contains("access_token is missing", ignoreCase = true))
+        assertFalse(postgrestErr.contains("placeholder", ignoreCase = true))
+    }
+
+    @Test
+    fun notificationTapChatFallbackResolvesDirectChatAndRespectsNonChatTypes() {
+        val myUid = "11111111-1111-4111-8111-111111111111"
+        val senderUid = "33333333-3333-4333-8333-333333333333"
+
+        val explicitChatIntent = android.content.Intent().apply {
+            putExtra("chatId", "chat_custom_123")
+            putExtra("sender_id", senderUid)
+        }
+        assertEquals(
+            "/chat/chat_custom_123",
+            MainActivity.resolveNotificationChatFallbackLink(explicitChatIntent, myUid)
+        )
+
+        val senderOnlyIntent = android.content.Intent().apply {
+            putExtra("type", "message")
+            putExtra("sender_id", senderUid)
+        }
+        assertEquals(
+            "/chat/chat_${myUid}_$senderUid",
+            MainActivity.resolveNotificationChatFallbackLink(senderOnlyIntent, myUid)
+        )
+
+        val waveIntent = android.content.Intent().apply {
+            putExtra("type", "wave")
+            putExtra("sender_id", senderUid)
+        }
+        assertNull(MainActivity.resolveNotificationChatFallbackLink(waveIntent, myUid))
     }
 }

@@ -98,7 +98,9 @@ fun AppearancePreviewScreen(
     onApplyTheme: (String) -> Unit,
     onApplyChatBubble: (String) -> Unit,
     onApplyCommentBubble: (String) -> Unit,
-    onOpenBenefits: () -> Unit
+    onOpenBenefits: () -> Unit,
+    canApplySharedTheme: Boolean = false,
+    onRequestApplyThemeScope: ((themeId: String, themeName: String) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -167,8 +169,13 @@ fun AppearancePreviewScreen(
         when (request.kind) {
             AppearancePreviewKind.THEME -> {
                 val chosen = currentThemeSpec ?: return
-                onApplyTheme(chosen.id)
-                Toast.makeText(context, "${chosen.name} applied", Toast.LENGTH_SHORT).show()
+                if (canApplySharedTheme && onRequestApplyThemeScope != null) {
+                    onRequestApplyThemeScope(chosen.id, chosen.name)
+                    return
+                } else {
+                    onApplyTheme(chosen.id)
+                    Toast.makeText(context, "${chosen.name} applied", Toast.LENGTH_SHORT).show()
+                }
             }
             AppearancePreviewKind.CHAT_BUBBLE -> {
                 val chosen = currentBubbleSpec ?: return

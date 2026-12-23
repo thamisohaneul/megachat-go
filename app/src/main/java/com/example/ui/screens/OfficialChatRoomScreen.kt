@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
@@ -95,6 +96,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import com.example.ui.components.sensitiveBubbleGestures
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,12 +165,16 @@ fun OfficialChatRoomScreen(
     currentUserId: String,
     isOwner: Boolean,
     isMuted: Boolean,
+    isPinned: Boolean = false,
     isDarkMode: Boolean,
     isDataSaverEnabled: Boolean = false,
     normalChatsForForward: List<ChatThreadEntity>,
     highlightAnnouncementId: String? = null,
     onHighlightConsumed: () -> Unit = {},
     onToggleMute: () -> Unit,
+    onTogglePin: () -> Unit = {},
+    onProfileUpdated: (OfficialProfile) -> Unit = {},
+    onSettingsUpdated: (OfficialSettings) -> Unit = {},
     onSendAnnouncement: suspend (body: String, mediaUri: Uri?, mediaType: String, durationSec: Int, onProgress: (Int) -> Unit) -> Result<Unit>,
     onSendAnnouncementBatch: (suspend (body: String, items: List<Pair<Uri, String>>, onProgress: (Int) -> Unit) -> Result<Unit>)? = null,
     onEditAnnouncement: suspend (id: String, body: String, newMediaUri: Uri?, mediaType: String?, durationSec: Int?, onProgress: (Int) -> Unit) -> Result<Unit>,
@@ -183,6 +190,7 @@ fun OfficialChatRoomScreen(
     val scope = rememberCoroutineScope()
 
     var showProfile by remember { mutableStateOf(false) }
+    var showEditSettings by remember { mutableStateOf(false) }
     var showAllMedia by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var searchMode by remember { mutableStateOf(false) }
@@ -199,6 +207,8 @@ fun OfficialChatRoomScreen(
     // Swipeable full-screen media viewer overlay: (announcement to initial media index)
     var mediaViewerState by remember { mutableStateOf<Pair<OfficialAnnouncement, Int>?>(null) }
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    var sendScrollTrigger by remember { mutableIntStateOf(0) }
+    var pendingScrollAfterSend by remember { mutableStateOf(false) }
 
     // Audio playback state
     var playingVoiceId by remember { mutableStateOf<String?>(null) }
@@ -309,6 +319,10 @@ fun OfficialChatRoomScreen(
                     showEmojiPicker = false
                     showGalleryPanel = false
                 }
+                if (editTarget == null) {
+                    pendingScrollAfterSend = true
+                    sendScrollTrigger++
+                }
             }.onFailure { err ->
                 // Keep caption/media intact so owner can retry without losing anything
                 if (clearDraftOnSuccess && mediaUri != null && pendingMediaUri == null) {
@@ -357,6 +371,8 @@ fun OfficialChatRoomScreen(
                 editingAnnouncement = null
                 showEmojiPicker = false
                 showGalleryPanel = false
+                pendingScrollAfterSend = true
+                sendScrollTrigger++
             }.onFailure { err ->
                 Toast.makeText(context, err.message ?: "Failed to send announcement", Toast.LENGTH_LONG).show()
             }
@@ -500,6 +516,21 @@ fun OfficialChatRoomScreen(
         return
     }
 
+    if (showEditSettings && isOwner) {
+        OwnerOfficialManagementScreen(
+            isOwner = isOwner,
+            isDarkMode = isDarkMode,
+            officialProfile = officialProfile,
+            officialSettings = officialSettings,
+            totalAnnouncements = announcements.size,
+            onProfileUpdated = onProfileUpdated,
+            onSettingsUpdated = onSettingsUpdated,
+            onOpenSendAnnouncement = { showEditSettings = false },
+            onBack = { showEditSettings = false }
+        )
+        return
+    }
+
     if (showProfile) {
         OfficialPublicProfileScreen(
             officialProfile = officialProfile,
@@ -508,6 +539,10 @@ fun OfficialChatRoomScreen(
             isDarkMode = isDarkMode,
             onToggleMute = onToggleMute,
             onOpenAllMedia = { showAllMedia = true },
+            onOpenMediaItem = { ann ->
+                showProfile = false
+                mediaViewerState = ann to 0
+            },
             onBack = { showProfile = false }
         )
         return
@@ -532,6 +567,83 @@ fun OfficialChatRoomScreen(
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (sortedAnnouncements.size - 1).coerceAtLeast(0)
     )
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    var prevImeBottomPx by remember { mutableIntStateOf(imeBottomPx) }
+    var stickToBottom by remember { mutableStateOf(true) }
+    var prevAnnouncementCount by remember { mutableIntStateOf(sortedAnnouncements.size) }
+    var pendingHighlightJump by remember(highlightAnnouncementId) {
+        mutableStateOf(!highlightAnnouncementId.isNullOrBlank())
+    }
+
+    // Track whether the user is currently near the bottom (matching ChatRoomScreen.kt)
+    LaunchedEffect(
+        listState.firstVisibleItemIndex,
+        listState.firstVisibleItemScrollOffset,
+        listState.layoutInfo.totalItemsCount,
+        imeBottomPx
+    ) {
+        if (imeBottomPx == 0) {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            stickToBottom = !listState.canScrollForward || total <= 1 || lastVisible >= (total - 2).coerceAtLeast(0)
+        } else if (prevImeBottomPx == 0) {
+            stickToBottom = true
+        }
+        prevImeBottomPx = imeBottomPx
+    }
+
+    // Start at latest on open/load, auto-scroll on send, and auto-scroll on incoming only while at bottom (matching ChatRoomScreen.kt)
+    LaunchedEffect(
+        sortedAnnouncements.lastOrNull()?.id,
+        sortedAnnouncements.size,
+        sendScrollTrigger
+    ) {
+        if (jumpTargetId != null || pendingHighlightJump) return@LaunchedEffect
+        val count = sortedAnnouncements.size
+        if (count > 0 && searchQuery.isBlank()) {
+            val total = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val wasAtBottom = prevAnnouncementCount == 0 || !listState.canScrollForward || lastVisible >= (total - 3).coerceAtLeast(0)
+            val shouldScroll = prevAnnouncementCount == 0 || pendingScrollAfterSend || wasAtBottom || stickToBottom || imeBottomPx > 0
+            val hadNewItem = count > prevAnnouncementCount
+
+            if (shouldScroll) {
+                stickToBottom = true
+                val targetIdx = (count - 1).coerceAtLeast(0)
+                listState.scrollToItem(targetIdx, scrollOffset = 100_000)
+                withFrameNanos { }
+                val measuredLast = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(targetIdx).coerceAtLeast(0)
+                listState.scrollToItem(measuredLast, scrollOffset = 100_000)
+                withFrameNanos { }
+                val settledLast = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(measuredLast).coerceAtLeast(0)
+                listState.scrollToItem(settledLast, scrollOffset = 100_000)
+                if (hadNewItem && pendingScrollAfterSend) {
+                    pendingScrollAfterSend = false
+                }
+            }
+        }
+        prevAnnouncementCount = count
+    }
+
+    // Keep latest announcement directly above the input bar / keyboard / panels (matching ChatRoomScreen.kt)
+    LaunchedEffect(imeBottomPx, bottomBarHeightPx, showEmojiPicker, showGalleryPanel) {
+        if (jumpTargetId != null || pendingHighlightJump) return@LaunchedEffect
+        if (sortedAnnouncements.isNotEmpty() && searchQuery.isBlank()) {
+            val shouldFollowKeyboard = imeBottomPx > 0 && stickToBottom
+            if (shouldFollowKeyboard || (stickToBottom && bottomBarHeightPx > 0)) {
+                withFrameNanos { }
+                val lastIdx = (listState.layoutInfo.totalItemsCount - 1)
+                    .coerceAtLeast(sortedAnnouncements.lastIndex)
+                    .coerceAtLeast(0)
+                listState.scrollToItem(lastIdx, scrollOffset = 100_000)
+                withFrameNanos { }
+                val measuredLast = (listState.layoutInfo.totalItemsCount - 1)
+                    .coerceAtLeast(lastIdx)
+                    .coerceAtLeast(0)
+                listState.scrollToItem(measuredLast, scrollOffset = 100_000)
+            }
+        }
+    }
 
     // View tracking: record official_views ONCE when each announcement becomes visible on screen
     val recordedViews = remember { mutableSetOf<String>() }
@@ -553,6 +665,7 @@ fun OfficialChatRoomScreen(
         val target = jumpTargetId ?: return@LaunchedEffect
         val idx = sortedAnnouncements.indexOfFirst { it.id == target }
         if (idx >= 0) {
+            stickToBottom = false
             val edgeMarginPx = with(density) { 14.dp.roundToPx() }
             val jumpMarginPx = with(density) { 56.dp.roundToPx() }
             listState.scrollToItemSmart(
@@ -563,6 +676,7 @@ fun OfficialChatRoomScreen(
             )
             activeHighlightId = target
             jumpTargetId = null
+            pendingHighlightJump = false
             onHighlightConsumed()
             delay(MegaJumpHighlightDefaults.HoldDurationMs)
             if (activeHighlightId == target) activeHighlightId = null
@@ -586,8 +700,6 @@ fun OfficialChatRoomScreen(
             .fillMaxSize()
             .background(if (isDarkMode) Color(0xFF0F0A1E) else Color(0xFFF6F3FD))
             .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .imePadding()
             .testTag("official_chatroom_screen")
     ) {
         // Header: Avatar, Name + Deep Purple Badge, subtitle EXACT "Official MegaChat Go Account", NO call/video icons
@@ -663,16 +775,26 @@ fun OfficialChatRoomScreen(
                         ) {
                             DropdownMenuItem(
                                 text = { Text("View profile") },
-                                onClick = { showOverflowMenu = false; showProfile = true }
+                                onClick = { showOverflowMenu = false; showProfile = true },
+                                modifier = Modifier.testTag("official_menu_view_profile")
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isPinned) "Unpin" else "Pin") },
+                                onClick = { showOverflowMenu = false; onTogglePin() },
+                                modifier = Modifier.testTag("official_menu_pin")
                             )
                             DropdownMenuItem(
                                 text = { Text(if (isMuted) "Unmute" else "Mute") },
-                                onClick = { showOverflowMenu = false; onToggleMute() }
+                                onClick = { showOverflowMenu = false; onToggleMute() },
+                                modifier = Modifier.testTag("official_menu_mute")
                             )
-                            DropdownMenuItem(
-                                text = { Text("Search") },
-                                onClick = { showOverflowMenu = false; searchMode = true }
-                            )
+                            if (isOwner) {
+                                DropdownMenuItem(
+                                    text = { Text("Edit") },
+                                    onClick = { showOverflowMenu = false; showEditSettings = true },
+                                    modifier = Modifier.testTag("official_menu_edit")
+                                )
+                            }
                         }
                     }
                 }
@@ -681,7 +803,9 @@ fun OfficialChatRoomScreen(
 
         // Chat background with owner-selected theme; overlaid bottom composer lets bubbles pass visibly under the input pill
         val bottomBarPadding = with(density) {
-            val measured = if (bottomBarHeightPx > 0) bottomBarHeightPx.toDp() else 76.dp
+            val measured = if (bottomBarHeightPx > 0) bottomBarHeightPx.toDp()
+            else if (showEmojiPicker || showGalleryPanel) 356.dp
+            else 76.dp
             measured + 12.dp
         }
         ChatWallpaperBackground(
@@ -702,6 +826,8 @@ fun OfficialChatRoomScreen(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .imePadding()
                             .padding(start = 32.dp, end = 32.dp, top = 32.dp, bottom = bottomBarPadding)
                     ) {
                         Surface(
@@ -726,7 +852,11 @@ fun OfficialChatRoomScreen(
                             bottom = bottomBarPadding
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
+                            .imePadding()
                     ) {
                     itemsIndexed(sortedAnnouncements, key = { _, item -> item.id }) { idx, item ->
                         val itemDate = if (item.createdAtMs > 0L) {
@@ -810,9 +940,9 @@ fun OfficialChatRoomScreen(
                                             )
                                         }
                                         .officialAnnouncementBubbleSurface(spec = rowBubbleSpec, isDarkMode = isDarkMode)
-                                        .combinedClickable(
-                                            onClick = {},
-                                            onLongClick = { actionAnnouncement = item }
+                                        .sensitiveBubbleGestures(
+                                            key = item.id,
+                                            onLongPress = { actionAnnouncement = item }
                                         )
                                         .padding(horizontal = 14.dp, vertical = 10.dp)
                                         .testTag("official_announcement_bubble_${item.id}")
@@ -897,9 +1027,10 @@ fun OfficialChatRoomScreen(
                                                         .height(210.dp)
                                                         .clip(RoundedCornerShape(12.dp))
                                                         .background(Color.Black)
-                                                        .combinedClickable(
+                                                        .sensitiveBubbleGestures(
+                                                            key = "${item.id}_vid",
                                                             onClick = { mediaViewerState = item to 0 },
-                                                            onLongClick = { actionAnnouncement = item }
+                                                            onLongPress = { actionAnnouncement = item }
                                                         )
                                                 ) {
                                                     AsyncImage(
@@ -924,9 +1055,10 @@ fun OfficialChatRoomScreen(
                                                         .fillMaxWidth()
                                                         .height(220.dp)
                                                         .clip(RoundedCornerShape(12.dp))
-                                                        .combinedClickable(
+                                                        .sensitiveBubbleGestures(
+                                                            key = "${item.id}_img",
                                                             onClick = { mediaViewerState = item to 0 },
-                                                            onLongClick = { actionAnnouncement = item }
+                                                            onLongPress = { actionAnnouncement = item }
                                                         )
                                                 )
                                             }
@@ -1095,6 +1227,8 @@ fun OfficialChatRoomScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(Color.Transparent)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .imePadding()
                         .onSizeChanged { bottomBarHeightPx = it.height }
                 ) {
                     if (!isOwner) {
@@ -1950,9 +2084,10 @@ private fun OfficialAnnouncementMediaCollage(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .background(Color.Black.copy(alpha = 0.56f))
-                                        .combinedClickable(
+                                        .sensitiveBubbleGestures(
+                                            key = "official_collage_more",
                                             onClick = { onMediaClick(3) },
-                                            onLongClick = onLongClick
+                                            onLongPress = onLongClick
                                         )
                                 ) {
                                     Text(
@@ -1983,7 +2118,11 @@ private fun OfficialCollageTile(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .background(Color.Black.copy(alpha = 0.25f))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .sensitiveBubbleGestures(
+                key = item.url,
+                onClick = onClick,
+                onLongPress = onLongClick
+            )
     ) {
         AsyncImage(
             model = if (item.isVideo) item.thumbnailUrl.ifBlank { item.url } else item.url,

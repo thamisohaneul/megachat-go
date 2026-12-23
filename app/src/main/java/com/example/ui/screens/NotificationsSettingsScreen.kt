@@ -271,59 +271,6 @@ fun NotificationsSettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp)
         ) {
-            // Notification Preview Card
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .clickable {
-                        MegaNotificationHelper.postAppNotification(
-                            context = context,
-                            title = "Tebogo Seroke",
-                            message = "MegaChat Go Version 1.0.0+1 is live ⚡",
-                            showInAppHeadsUp = true
-                        )
-                    }
-                    .testTag("notifications_transparent_icon_preview_card"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (profile.isDarkMode) Color(0xFF2E1065) else Color(0xFFF3E8FF)
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_notification_megachat_transparent),
-                        contentDescription = "Notification App Icon",
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("transparent_notification_app_icon")
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Tebogo Seroke",
-                            fontFamily = InterFontFamily,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = primaryTextColor
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "MegaChat Go Version 1.0.0+1 is live ⚡",
-                            fontFamily = InterFontFamily,
-                            fontSize = 13.sp,
-                            color = secondaryTextColor
-                        )
-                    }
-                }
-            }
-            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-
             // 1. Messages: ON (default) - "Pop-up + Sound"
             NotificationToggleItem(
                 title = "Messages",

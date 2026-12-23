@@ -36,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,16 +50,20 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -70,6 +75,11 @@ import com.example.data.AudiencePrivacyOption
 import com.example.data.ChatThreadEntity
 import com.example.data.PeepEntity
 import com.example.data.UserProfileState
+import com.example.network.ProfilePicturePrivacyRegistry
+import com.example.network.ProfilePrivacyAndLikesApi
+import com.example.network.SupabaseClient
+import com.example.network.SupabaseProfileRow
+import kotlinx.coroutines.launch
 import com.example.ui.components.MegaAvatar
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.InterFontFamily
@@ -120,12 +130,101 @@ fun PrivacySettingsScreen(
         )
     }
 
+    val privacyContext = LocalContext.current
+    val privacyScope = rememberCoroutineScope()
+
     // Local fallback state when rendered standalone in unit tests
     var localGhostMode by remember(profile.ghostMode) { mutableStateOf(profile.ghostMode) }
     var localLockedChatPins by remember(profile.lockedChatPins) { mutableStateOf(profile.lockedChatPins) }
-    var localProfilePicPrivacy by remember(profile.profilePicPrivacy) { mutableStateOf(profile.profilePicPrivacy) }
+    var localProfilePicPrivacy by remember(profile.profilePicPrivacy) {
+        mutableStateOf(
+            if (profile.profilePicPrivacy == AudiencePrivacyOption.CONVERSATIONAL_PEEPS) {
+                AudiencePrivacyOption.PEEPS
+            } else profile.profilePicPrivacy
+        )
+    }
     var localExcludedProfilePicIds by remember(profile.excludedProfilePicPeepIds) {
         mutableStateOf(profile.excludedProfilePicPeepIds)
+    }
+    var connectedFollowerFollowingPeeps by remember(profile.id) {
+        mutableStateOf<List<PeepEntity>>(emptyList())
+    }
+    var resolvedExcludedProfilePicPeeps by remember(profile.id) {
+        mutableStateOf<Map<String, PeepEntity>>(emptyMap())
+    }
+    var isLoadingConnectedPeeps by remember(profile.id) { mutableStateOf(false) }
+
+    fun SupabaseProfileRow.toPrivacyPeepEntity(): PeepEntity {
+        val cleanHandle = username?.trim()?.removePrefix("@").orEmpty()
+        val displayName = display_name?.takeIf { it.isNotBlank() }
+            ?: full_name?.takeIf { it.isNotBlank() }
+            ?: listOfNotNull(first_name?.takeIf { it.isNotBlank() }, last_name?.takeIf { it.isNotBlank() })
+                .joinToString(" ")
+                .takeIf { it.isNotBlank() }
+            ?: cleanHandle.takeIf { it.isNotBlank() }
+            ?: "MegaChat user"
+        return PeepEntity(
+            id = id.trim(),
+            name = displayName,
+            handle = if (cleanHandle.isNotBlank()) "@$cleanHandle" else "@user",
+            city = location ?: country ?: "",
+            roleBio = bio ?: "",
+            avatarResName = avatar_url?.trim().orEmpty(),
+            isOnline = is_online,
+            isVerified = is_verified == true || verified == true,
+            isOwner = is_owner == true,
+            verifiedUntil = verified_until.orEmpty()
+        )
+    }
+
+    LaunchedEffect(profile.id, currentSubScreen) {
+        if (profile.id.isNotBlank() && (currentSubScreen == PrivacySubScreen.MAIN || currentSubScreen == PrivacySubScreen.PROFILE_PICTURE)) {
+            ProfilePrivacyAndLikesApi.fetchMyProfilePicturePrivacy(profile.id).onSuccess { remoteOpt ->
+                val normalized = if (remoteOpt == AudiencePrivacyOption.CONVERSATIONAL_PEEPS) {
+                    AudiencePrivacyOption.PEEPS
+                } else remoteOpt
+                localProfilePicPrivacy = normalized
+            }
+            var latestExcluded = localExcludedProfilePicIds
+            ProfilePrivacyAndLikesApi.fetchExclusionsForOwner(profile.id).onSuccess { remoteExcl ->
+                latestExcluded = remoteExcl
+                localExcludedProfilePicIds = remoteExcl
+            }
+            if (currentSubScreen == PrivacySubScreen.PROFILE_PICTURE && SupabaseClient.isValidUuid(profile.id)) {
+                isLoadingConnectedPeeps = true
+                try {
+                    val cleanSelf = ProfilePicturePrivacyRegistry.cleanId(profile.id)
+                    val connectedIds = ProfilePrivacyAndLikesApi.fetchConnectedPeepIds(profile.id)
+                        .map { ProfilePicturePrivacyRegistry.cleanId(it) }
+                        .filter { SupabaseClient.isValidUuid(it) && !it.equals(cleanSelf, ignoreCase = true) }
+                        .distinct()
+                    val excludedIdsClean = latestExcluded
+                        .map { ProfilePicturePrivacyRegistry.cleanId(it) }
+                        .filter { SupabaseClient.isValidUuid(it) && !it.equals(cleanSelf, ignoreCase = true) }
+                        .distinct()
+                    val allIdsToFetch = (connectedIds + excludedIdsClean).distinct()
+                    val fetchedById = if (allIdsToFetch.isNotEmpty()) {
+                        SupabaseClient.fetchProfilesBatch(allIdsToFetch, forceRefresh = false)
+                    } else emptyMap()
+                    val localPeepMap = peeps.associateBy { ProfilePicturePrivacyRegistry.cleanId(it.id) }
+                    val lookupMap = LinkedHashMap<String, PeepEntity>()
+                    localPeepMap.forEach { (k, v) -> if (k.isNotBlank()) lookupMap[k] = v }
+                    fetchedById.forEach { (k, row) ->
+                        val cleanKey = ProfilePicturePrivacyRegistry.cleanId(k)
+                        if (cleanKey.isNotBlank()) {
+                            lookupMap[cleanKey] = row.toPrivacyPeepEntity()
+                        }
+                    }
+                    resolvedExcludedProfilePicPeeps = lookupMap
+                    connectedFollowerFollowingPeeps = connectedIds
+                        .mapNotNull { id -> lookupMap[id] }
+                        .distinctBy { ProfilePicturePrivacyRegistry.cleanId(it.id) }
+                        .sortedBy { it.name.lowercase() }
+                } finally {
+                    isLoadingConnectedPeeps = false
+                }
+            }
+        }
     }
     var localStoryPrivacy by remember(profile.storyPrivacy) {
         mutableStateOf(
@@ -277,28 +376,105 @@ fun PrivacySettingsScreen(
         }
 
         PrivacySubScreen.PROFILE_PICTURE -> {
+            val allowedProfilePicOptions = remember {
+                listOf(
+                    AudiencePrivacyOption.PUBLIC,
+                    AudiencePrivacyOption.PEEPS,
+                    AudiencePrivacyOption.PEEPS_EXCLUDING,
+                    AudiencePrivacyOption.NO_ONE
+                )
+            }
+            val isRealUuidProfile = remember(profile.id) { SupabaseClient.isValidUuid(profile.id) }
+            val profilePicAudienceList = remember(
+                isRealUuidProfile,
+                connectedFollowerFollowingPeeps,
+                availablePeeps
+            ) {
+                if (isRealUuidProfile) connectedFollowerFollowingPeeps else availablePeeps
+            }
+            val profilePicExcludedLookup = remember(
+                resolvedExcludedProfilePicPeeps,
+                connectedFollowerFollowingPeeps,
+                availablePeeps,
+                isRealUuidProfile
+            ) {
+                val merged = LinkedHashMap<String, PeepEntity>()
+                if (!isRealUuidProfile) {
+                    availablePeeps.forEach { merged[ProfilePicturePrivacyRegistry.cleanId(it.id)] = it }
+                } else {
+                    peeps.forEach { merged[ProfilePicturePrivacyRegistry.cleanId(it.id)] = it }
+                }
+                connectedFollowerFollowingPeeps.forEach { merged[ProfilePicturePrivacyRegistry.cleanId(it.id)] = it }
+                resolvedExcludedProfilePicPeeps.forEach { (k, v) -> merged[k] = v }
+                merged.values.toList()
+            }
             AudiencePrivacySubScreen(
                 title = "Profile picture",
                 subtitle = "Choose who can view/see your profile picture",
                 prefixTag = "profile_pic",
                 isDarkMode = profile.isDarkMode,
                 includeNoOneOption = true,
+                allowedOptions = allowedProfilePicOptions,
                 selectedOption = localProfilePicPrivacy,
                 excludedPeepIds = localExcludedProfilePicIds,
-                peeps = availablePeeps,
+                peeps = profilePicAudienceList,
+                excludedLookupPeeps = profilePicExcludedLookup,
+                showAllPeepsWithoutLimit = true,
+                showExcludedSection = true,
+                isLoadingPeeps = isLoadingConnectedPeeps,
+                allPeepsSectionTitle = "All followers & following",
+                peepSubtitleText = "Follower / Following",
                 onSelectOption = { opt ->
+                    val prev = localProfilePicPrivacy
                     localProfilePicPrivacy = opt
+                    com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(profile.id, opt)
+                    com.example.cache.SmartMediaCacheManager.clearAvatarCache(privacyContext, profile.id)
+                    com.example.ui.components.MegaNotificationHelper.clearAvatarBitmapCache()
                     onUpdateProfilePicPrivacy(opt, localExcludedProfilePicIds)
+                    privacyScope.launch {
+                        ProfilePrivacyAndLikesApi.saveProfilePicturePrivacy(profile.id, opt)
+                            .onFailure { err ->
+                                localProfilePicPrivacy = prev
+                                com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(profile.id, prev)
+                                com.example.cache.SmartMediaCacheManager.clearAvatarCache(privacyContext, profile.id)
+                                onUpdateProfilePicPrivacy(prev, localExcludedProfilePicIds)
+                                Toast.makeText(privacyContext, err.message ?: "Failed to save privacy", Toast.LENGTH_SHORT).show()
+                            }
+                    }
                 },
                 onToggleExcludePeep = { peepId ->
-                    val nextSet = if (peepId in localExcludedProfilePicIds) {
-                        localExcludedProfilePicIds - peepId
-                    } else {
-                        localExcludedProfilePicIds + peepId
-                    }
+                    val prevSet = localExcludedProfilePicIds
+                    val prevOpt = localProfilePicPrivacy
+                    val wasExcluded = peepId in prevSet
+                    val nextSet = if (wasExcluded) prevSet - peepId else prevSet + peepId
                     localExcludedProfilePicIds = nextSet
                     localProfilePicPrivacy = AudiencePrivacyOption.PEEPS_EXCLUDING
+                    com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(profile.id, AudiencePrivacyOption.PEEPS_EXCLUDING)
+                    com.example.cache.SmartMediaCacheManager.clearAvatarCache(privacyContext, profile.id)
+                    com.example.ui.components.MegaNotificationHelper.clearAvatarBitmapCache()
                     onUpdateProfilePicPrivacy(AudiencePrivacyOption.PEEPS_EXCLUDING, nextSet)
+                    privacyScope.launch {
+                        val savePriv = if (prevOpt != AudiencePrivacyOption.PEEPS_EXCLUDING) {
+                            ProfilePrivacyAndLikesApi.saveProfilePicturePrivacy(profile.id, AudiencePrivacyOption.PEEPS_EXCLUDING)
+                        } else Result.success(true)
+                        val exclRes = if (wasExcluded) {
+                            ProfilePrivacyAndLikesApi.removeExclusion(profile.id, peepId)
+                        } else {
+                            ProfilePrivacyAndLikesApi.addExclusion(profile.id, peepId)
+                        }
+                        if (savePriv.isFailure || exclRes.isFailure) {
+                            localExcludedProfilePicIds = prevSet
+                            localProfilePicPrivacy = prevOpt
+                            com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(profile.id, prevOpt)
+                            com.example.cache.SmartMediaCacheManager.clearAvatarCache(privacyContext, profile.id)
+                            onUpdateProfilePicPrivacy(prevOpt, prevSet)
+                            Toast.makeText(
+                                privacyContext,
+                                exclRes.exceptionOrNull()?.message ?: savePriv.exceptionOrNull()?.message ?: "Could not update exclusions",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 },
                 onBack = { currentSubScreen = PrivacySubScreen.MAIN }
             )
@@ -1303,8 +1479,8 @@ private data class SelectablePeepTarget(
 
 /**
  * Full-screen Audience Privacy sub-screen for:
- * - Profile picture (includes all 5 options: Public, Peeps, Conversational peeps, Peeps but excluding, No one only me)
- * - Story (includes ONLY 4 options: Public, Peeps, Conversational peeps, Peeps but excluding — NO "No one only me")
+ * - Profile picture (strictly 4 options: Public, Peeps, Peeps but excluding, No one only me)
+ * - Story (4 options: Public, Peeps, Conversational peeps, Peeps but excluding — NO "No one only me")
  * When "Peeps but excluding" is selected, allows the user to search for a user OR select from the
  * suggested first 5 peeps messaged lately.
  */
@@ -1315,28 +1491,50 @@ private fun AudiencePrivacySubScreen(
     prefixTag: String,
     isDarkMode: Boolean,
     includeNoOneOption: Boolean,
+    allowedOptions: List<AudiencePrivacyOption>? = null,
     selectedOption: AudiencePrivacyOption,
     excludedPeepIds: Set<String>,
     peeps: List<PeepEntity>,
+    excludedLookupPeeps: List<PeepEntity> = peeps,
+    showAllPeepsWithoutLimit: Boolean = false,
+    showExcludedSection: Boolean = false,
+    isLoadingPeeps: Boolean = false,
+    allPeepsSectionTitle: String? = null,
+    peepSubtitleText: String = "Messaged lately",
     onSelectOption: (AudiencePrivacyOption) -> Unit,
     onToggleExcludePeep: (String) -> Unit,
     onBack: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
 
-    val options = remember(includeNoOneOption) {
-        if (includeNoOneOption) {
+    val options = remember(includeNoOneOption, allowedOptions) {
+        allowedOptions ?: if (includeNoOneOption) {
             AudiencePrivacyOption.entries
         } else {
             AudiencePrivacyOption.entries.filter { it != AudiencePrivacyOption.NO_ONE }
         }
     }
 
-    val displayedPeeps = remember(peeps, searchQuery) {
+    val excludedLookupMap = remember(excludedLookupPeeps, peeps) {
+        val map = LinkedHashMap<String, PeepEntity>()
+        peeps.forEach { map[ProfilePicturePrivacyRegistry.cleanId(it.id)] = it }
+        excludedLookupPeeps.forEach { map[ProfilePicturePrivacyRegistry.cleanId(it.id)] = it }
+        map
+    }
+
+    val excludedPeepEntries = remember(excludedPeepIds, excludedLookupMap) {
+        excludedPeepIds
+            .map { rawId ->
+                val clean = ProfilePicturePrivacyRegistry.cleanId(rawId)
+                rawId to excludedLookupMap[clean]
+            }
+            .sortedBy { (rawId, peep) -> (peep?.name ?: rawId).lowercase() }
+    }
+
+    val displayedPeeps = remember(peeps, searchQuery, showAllPeepsWithoutLimit) {
         val q = searchQuery.trim()
         if (q.isEmpty()) {
-            // Suggested first 5 peeps messaged lately
-            peeps.take(5)
+            if (showAllPeepsWithoutLimit) peeps else peeps.take(5)
         } else {
             peeps.filter {
                 it.name.contains(q, ignoreCase = true) ||
@@ -1421,7 +1619,88 @@ private fun AudiencePrivacySubScreen(
                 }
             }
 
-            // When "Peeps but excluding" is selected, show search bar + suggested first 5 peeps messaged lately
+            // Explicitly list currently excluded peeps when Profile picture privacy has exclusions
+            if (showExcludedSection && excludedPeepEntries.isNotEmpty() && selectedOption == AudiencePrivacyOption.PEEPS_EXCLUDING) {
+                Surface(
+                    color = cardColor,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("${prefixTag}_excluded_peeps_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Excluded peeps (${excludedPeepEntries.size})",
+                            fontFamily = InterFontFamily,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DeepPurplePrimary
+                        )
+                        excludedPeepEntries.forEach { (rawId, peep) ->
+                            val displayName = peep?.name ?: "Excluded user"
+                            val displayHandle = peep?.handle ?: "Tap to remove"
+                            val avatarSource = peep?.avatarResName.orEmpty()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(DeepPurplePrimary.copy(alpha = 0.12f))
+                                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                    .testTag("${prefixTag}_excluded_item_$rawId"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    MegaAvatar(
+                                        avatarResName = avatarSource,
+                                        name = displayName,
+                                        size = 38.dp,
+                                        isOnline = false,
+                                        hasStoryRing = false,
+                                        ownerId = rawId
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = displayName,
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = primaryTextColor
+                                        )
+                                        Text(
+                                            text = displayHandle,
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 11.5.sp,
+                                            color = secondaryTextColor
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onToggleExcludePeep(rawId) },
+                                    modifier = Modifier.testTag("${prefixTag}_remove_excluded_$rawId")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Remove $displayName from excluded list",
+                                        tint = DeepPurplePrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // When "Peeps but excluding" is selected, show search bar + full followers/following list (or suggested 5 for Story)
             if (selectedOption == AudiencePrivacyOption.PEEPS_EXCLUDING) {
                 Surface(
                     color = cardColor,
@@ -1478,7 +1757,11 @@ private fun AudiencePrivacySubScreen(
 
                         Text(
                             text = if (searchQuery.isBlank()) {
-                                "Suggested (First 5 peeps messaged lately)"
+                                if (showAllPeepsWithoutLimit && allPeepsSectionTitle != null) {
+                                    "$allPeepsSectionTitle (${displayedPeeps.size})"
+                                } else {
+                                    "Suggested (First 5 peeps messaged lately)"
+                                }
                             } else {
                                 "Search results (${displayedPeeps.size})"
                             },
@@ -1488,56 +1771,88 @@ private fun AudiencePrivacySubScreen(
                             color = DeepPurplePrimary
                         )
 
-                        displayedPeeps.forEach { peep ->
-                            val isExcluded = peep.id in excludedPeepIds
-                            Row(
+                        if (isLoadingPeeps && displayedPeeps.isEmpty()) {
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (isExcluded) DeepPurplePrimary.copy(alpha = 0.12f)
-                                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
-                                    )
-                                    .clickable { onToggleExcludePeep(peep.id) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                                    .testTag("${prefixTag}_exclude_peep_${peep.id}"),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(vertical = 18.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    MegaAvatar(
-                                        avatarResName = peep.avatarResName,
-                                        name = peep.name,
-                                        size = 38.dp,
-                                        isOnline = false,
-                                        hasStoryRing = false
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
-                                        Text(
-                                            text = peep.name,
-                                            fontFamily = InterFontFamily,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = primaryTextColor
-                                        )
-                                        Text(
-                                            text = "${peep.handle} • Messaged lately",
-                                            fontFamily = InterFontFamily,
-                                            fontSize = 11.5.sp,
-                                            color = secondaryTextColor
-                                        )
-                                    }
-                                }
-
-                                Checkbox(
-                                    checked = isExcluded,
-                                    onCheckedChange = { onToggleExcludePeep(peep.id) },
-                                    colors = CheckboxDefaults.colors(checkedColor = DeepPurplePrimary)
+                                CircularProgressIndicator(
+                                    color = DeepPurplePrimary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp)
                                 )
+                            }
+                        } else if (displayedPeeps.isEmpty()) {
+                            Text(
+                                text = if (searchQuery.isBlank()) {
+                                    if (showAllPeepsWithoutLimit) "No followers or following found yet."
+                                    else "No peeps available."
+                                } else {
+                                    "No matching peeps found."
+                                },
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                color = secondaryTextColor,
+                                modifier = Modifier.padding(vertical = 10.dp)
+                            )
+                        } else {
+                            displayedPeeps.forEach { peep ->
+                                val cleanPeepId = ProfilePicturePrivacyRegistry.cleanId(peep.id)
+                                val isExcluded = excludedPeepIds.any {
+                                    ProfilePicturePrivacyRegistry.cleanId(it).equals(cleanPeepId, ignoreCase = true)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isExcluded) DeepPurplePrimary.copy(alpha = 0.12f)
+                                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                        )
+                                        .clickable { onToggleExcludePeep(peep.id) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        .testTag("${prefixTag}_exclude_peep_${peep.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        MegaAvatar(
+                                            avatarResName = peep.avatarResName,
+                                            name = peep.name,
+                                            size = 38.dp,
+                                            isOnline = false,
+                                            hasStoryRing = false,
+                                            ownerId = peep.id
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column {
+                                            Text(
+                                                text = peep.name,
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = primaryTextColor
+                                            )
+                                            Text(
+                                                text = "${peep.handle} • $peepSubtitleText",
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 11.5.sp,
+                                                color = secondaryTextColor
+                                            )
+                                        }
+                                    }
+
+                                    Checkbox(
+                                        checked = isExcluded,
+                                        onCheckedChange = { onToggleExcludePeep(peep.id) },
+                                        colors = CheckboxDefaults.colors(checkedColor = DeepPurplePrimary)
+                                    )
+                                }
                             }
                         }
                     }

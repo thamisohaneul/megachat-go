@@ -59,7 +59,7 @@ jobs:
             exit 1
           fi
 
-          APK_NAME="MegaChatGo-v1.0.0+1-debug.apk"
+          APK_NAME="MegaChatGo-v1.0.0+2-debug.apk"
           APK_DEST="${RUNNER_TEMP}/${APK_NAME}"
           cp "$APK_SOURCE" "$APK_DEST"
 
@@ -72,7 +72,7 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MegaChatGo-v1.0.0+1-debug-apk
+          name: MegaChatGo-v1.0.0+2-debug-apk
           path: ${{ steps.apk.outputs.apk_path }}
           retention-days: 14
           if-no-files-found: error
@@ -83,8 +83,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: v1.0.0+1-build-${{ github.run_number }}
-          name: MegaChat Go v1.0.0+1 Debug Build ${{ github.run_number }}
+          tag_name: v1.0.0+2-build-${{ github.run_number }}
+          name: MegaChat Go v1.0.0+2 Debug Build ${{ github.run_number }}
           prerelease: true
           make_latest: "false"
           fail_on_unmatched_files: true
@@ -92,7 +92,7 @@ jobs:
           body: |
             Debug APK for testing
 
-            - **App Version:** v1.0.0+1
+            - **App Version:** v1.0.0+2
             - **Repository:** thamisohaneul/megachat-go
             - **Commit SHA:** `${{ github.sha }}`
             - **Branch:** `${{ github.ref_name }}`

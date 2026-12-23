@@ -13,9 +13,33 @@ class MyFirebaseService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.d(TAG, "Refreshed FCM token: $token")
-        val savedUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid")
-        com.example.network.SupabaseClient.savePushToken(applicationContext, savedUid)
+        Log.i("PUSH_REG", "onNewToken called (MyFirebaseService) token length=${token.length}")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val completed = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                    com.example.network.SupabaseClient.initSessionContext(applicationContext)
+                    val savedUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid")
+                    val ok = com.example.network.SupabaseClient.registerPushTokenForCurrentUser(
+                        context = applicationContext,
+                        overrideUserId = savedUid,
+                        explicitToken = token,
+                        source = "fcm_onNewToken"
+                    )
+                    if (!ok) {
+                        Log.e(
+                            "PUSH_REG",
+                            "onNewToken upsert failed (MyFirebaseService): ${com.example.network.SupabaseClient.lastPushRegistrationError}"
+                        )
+                    }
+                    true
+                }
+                if (completed == null) {
+                    Log.e("PUSH_REG", "onNewToken timed out after 12s (MyFirebaseService)")
+                }
+            } catch (t: Throwable) {
+                Log.e("PUSH_REG", "onNewToken exception (MyFirebaseService) (${t::class.java.name}): ${t.message}", t)
+            }
+        }
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -178,12 +202,13 @@ class MyFirebaseService : FirebaseMessagingService() {
             rawBody
         }
 
-        val chatId = fcmData["chat_id"] ?: fcmData["chatId"]
-        val peerUserId = fcmData["caller_id"]
+        val rawChatId = (fcmData["chat_id"] ?: fcmData["chatId"])?.trim()
+        val peerUserId = (fcmData["caller_id"]
             ?: fcmData["callerId"]
             ?: fcmData["sender_id"]
-            ?: fcmData["senderId"]
-            ?: ""
+            ?: fcmData["senderId"])
+            ?.trim()
+            .orEmpty()
         val rawSenderName = (fcmData["sender_name"]
             ?: fcmData["senderName"]
             ?: fcmData["caller_name"]
@@ -204,16 +229,34 @@ class MyFirebaseService : FirebaseMessagingService() {
             lowerType == "incoming_call" ||
             lowerType == "missed_call" ||
             lowerType == "call_missed" ||
+            lowerType.contains("call") ||
+            lowerType.contains("missed") ||
             mode.equals("incoming", ignoreCase = true) ||
             mode.equals("missed", ignoreCase = true) ||
-            MegaNotificationHelper.isCallRelatedNotificationType(lowerType)
+            lowerMsgType.contains("call") ||
+            lowerMsgType.contains("missed") ||
+            rawBody.contains("missed video call", ignoreCase = true) ||
+            rawBody.contains("missed voice call", ignoreCase = true) ||
+            rawBody.contains("missed call", ignoreCase = true) ||
+            MegaNotificationHelper.isCallRelatedNotificationType(lowerType) ||
+            MegaNotificationHelper.isMissedCallNotificationType(type, fcmData["status"], mode, rawBody)
         val isChatPush = !isVerificationType &&
             !isCallType &&
             lowerType != "wave" &&
             lowerType != "wave_mention" &&
             !MegaNotificationHelper.isLiveNotificationType(lowerType) &&
             (lowerType in setOf("", "message", "chat", "chat_message", "direct_message", "group", "text", "voice_note", "video_note", "voice", "audio", "photo", "image", "video", "media") ||
-                !chatId.isNullOrBlank())
+                !rawChatId.isNullOrBlank())
+        val currentUserIdForChat = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
+            .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
+        val chatId = rawChatId?.takeIf { it.isNotBlank() }
+            ?: if (isChatPush && currentUserIdForChat.isNotBlank() && peerUserId.isNotBlank()) {
+                val s1 = com.example.network.SupabaseClient.ensureValidUuidString(currentUserIdForChat)
+                val s2 = com.example.network.SupabaseClient.ensureValidUuidString(peerUserId)
+                "chat_${listOf(s1, s2).sorted().joinToString("_")}"
+            } else {
+                null
+            }
         val rawSenderAvatar = when {
             isVerificationType || isCallType -> {
                 cleanAvatarValue(fcmData["avatar_url"])
@@ -475,7 +518,16 @@ class MyFirebaseService : FirebaseMessagingService() {
             return
         }
 
-        if (MegaNotificationHelper.isMissedCallNotificationType(type, status, mode)) {
+        val isMissedCall = MegaNotificationHelper.isMissedCallNotificationType(type, status, mode, rawBody) ||
+            lowerType == "missed_call" ||
+            lowerType == "call_missed" ||
+            lowerType.contains("missed") ||
+            mode.equals("missed", ignoreCase = true) ||
+            lowerMsgType.contains("missed") ||
+            rawBody.contains("missed video call", ignoreCase = true) ||
+            rawBody.contains("missed voice call", ignoreCase = true) ||
+            rawBody.contains("missed call", ignoreCase = true)
+        if (isMissedCall) {
             com.example.audio.CallRingtoneController.stop()
             com.example.telecom.IncomingCallTimeoutCoordinator.cancel(callId, roomName)
             com.example.telecom.MegaCallTelecomManager.markCallEnded(callId, roomName)
@@ -682,6 +734,11 @@ class MyFirebaseService : FirebaseMessagingService() {
             postId.isNotBlank() -> ("post_$postId").hashCode()
             targetId.isNotBlank() -> ("target_$targetId").hashCode()
             else -> System.currentTimeMillis().toInt()
+        }
+
+        if (isCallType || lowerType.contains("call") || lowerMsgType.contains("call") || lowerType.contains("missed") || effectiveBody.contains("missed call", ignoreCase = true)) {
+            Log.d("FCM", "Skipping generic FCM message notification for call/missed push ($type, $body)")
+            return
         }
 
         if (effectiveBody.isNotBlank()) {

@@ -259,7 +259,8 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                                         avatarResName = currentCall.avatarResName,
                                         name = currentCall.chatName,
                                         size = 56.dp,
-                                        isOnline = true
+                                        isOnline = true,
+                                        ownerId = currentCall.peerId
                                     )
                                 }
                             }
@@ -353,7 +354,8 @@ class CallFloatingOverlayService : Service(), androidx.lifecycle.LifecycleOwner,
                                     avatarResName = currentCall.avatarResName,
                                     name = currentCall.chatName,
                                     size = 42.dp,
-                                    isOnline = true
+                                    isOnline = true,
+                                    ownerId = currentCall.peerId
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {

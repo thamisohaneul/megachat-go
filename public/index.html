@@ -8,6 +8,75 @@
   <meta name="theme-color" content="#ffffff" id="theme-color-meta">
   <title>MegaChat Go 💬</title>
   <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <script>
+    (function () {
+      var DOWNLOAD_URL = "https://github.com/thamisohaneul/megachat-go-releases/releases/latest/download/megachat-go.apk";
+      var ANDROID_PACKAGE = "com.aistudio.megachatgo.bwkxmp";
+      var FALLBACK_DELAY_MS = 1500;
+
+      function getSmartLinkUsername() {
+        try {
+          var path = window.location.pathname || "";
+          if (path.indexOf("/@") !== -1) {
+            var afterAt = path.substring(path.indexOf("/@") + 2);
+            return afterAt.split("/")[0].split("?")[0].split("#")[0].replace(/^@+/, "").trim();
+          }
+          var params = new URLSearchParams(window.location.search || "");
+          var u = params.get("u");
+          if (u) {
+            return u.replace(/^@+/, "").trim();
+          }
+        } catch (_) {}
+        return "";
+      }
+
+      var username = getSmartLinkUsername();
+      if (!username) return;
+
+      var encodedUser = encodeURIComponent(username);
+      var deepLink = "megachatgo://profile/@" + encodedUser;
+      var ua = navigator.userAgent || "";
+      var isAndroid = /Android/i.test(ua);
+      var isAndroidChrome = isAndroid && /Chrome/i.test(ua) && !/Edge|EdgA|OPR/i.test(ua);
+      var androidIntentUrl =
+        "intent://profile/@" +
+        encodedUser +
+        "#Intent;scheme=megachatgo;package=" +
+        ANDROID_PACKAGE +
+        ";S.browser_fallback_url=" +
+        encodeURIComponent(DOWNLOAD_URL) +
+        ";end";
+
+      var appOpened = false;
+      var fallbackTimer = null;
+
+      function cancelFallback() {
+        appOpened = true;
+        if (fallbackTimer !== null) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+      }
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.hidden || document.visibilityState === "hidden") {
+          cancelFallback();
+        }
+      });
+      window.addEventListener("pagehide", cancelFallback);
+      window.addEventListener("blur", cancelFallback);
+
+      fallbackTimer = setTimeout(function () {
+        if (!appOpened && !document.hidden) {
+          window.location.replace(DOWNLOAD_URL);
+        }
+      }, FALLBACK_DELAY_MS);
+
+      try {
+        window.location.href = isAndroidChrome ? androidIntentUrl : deepLink;
+      } catch (_) {}
+    })();
+  </script>
 
   <!-- QRCode generation with Level H & html5-qrcode camera scanner -->
   <script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>

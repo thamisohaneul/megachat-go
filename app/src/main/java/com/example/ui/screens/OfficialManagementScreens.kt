@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -138,6 +139,54 @@ fun OwnerOfficialManagementScreen(
     val allThemes = remember {
         MegaAppearanceCatalog.allThemes.distinctBy { it.id }
     }
+    var activeOfficialPreview by remember { mutableStateOf<AppearancePreviewRequest?>(null) }
+
+    val previewReq = activeOfficialPreview
+    if (previewReq != null) {
+        AppearancePreviewScreen(
+            request = previewReq,
+            savedThemeId = selectedTheme,
+            initialDarkMode = isDarkMode,
+            isPremium = true,
+            isOwner = true,
+            isLaunchGiftClaimed = true,
+            onOpenLaunchGift = null,
+            onBack = { activeOfficialPreview = null },
+            onApplyTheme = { chosenThemeId ->
+                selectedTheme = chosenThemeId
+                scope.launch {
+                    OfficialChannelApi.saveOfficialSettings(
+                        bubbleStyle = selectedBubble,
+                        chatTheme = chosenThemeId,
+                        reactionMode = selectedReactionMode
+                    ).onSuccess { saved ->
+                        onSettingsUpdated(saved)
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Failed to save theme", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onApplyChatBubble = { chosenBubbleId ->
+                selectedBubble = chosenBubbleId
+                scope.launch {
+                    OfficialChannelApi.saveOfficialSettings(
+                        bubbleStyle = chosenBubbleId,
+                        chatTheme = selectedTheme,
+                        reactionMode = selectedReactionMode
+                    ).onSuccess { saved ->
+                        onSettingsUpdated(saved)
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Failed to save bubble", Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onApplyCommentBubble = {},
+            onOpenBenefits = {},
+            canApplySharedTheme = false,
+            onRequestApplyThemeScope = null
+        )
+        return
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -193,8 +242,8 @@ fun OwnerOfficialManagementScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = textColor)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Manage Official Account", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
-                    Text("$totalAnnouncements announcements", fontSize = 12.sp, color = DeepPurplePrimary)
+                    Text("MegaChat Go Settings", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = textColor)
+                    Text(OFFICIAL_SUBTITLE, fontSize = 12.sp, color = DeepPurplePrimary)
                 }
             }
 
@@ -348,7 +397,7 @@ fun OwnerOfficialManagementScreen(
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            allBubbles.forEach { spec ->
+                        allBubbles.forEachIndexed { idx, spec ->
                                 val active = selectedBubble == spec.id
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -360,7 +409,13 @@ fun OwnerOfficialManagementScreen(
                                             color = if (active) DeepPurplePrimary else DeepPurplePrimary.copy(alpha = 0.22f),
                                             shape = RoundedCornerShape(12.dp)
                                         )
-                                        .clickable { selectedBubble = spec.id }
+                                        .clickable {
+                                            activeOfficialPreview = AppearancePreviewRequest(
+                                                kind = AppearancePreviewKind.CHAT_BUBBLE,
+                                                initialIndex = idx,
+                                                bubbles = allBubbles
+                                            )
+                                        }
                                         .padding(6.dp)
                                 ) {
                                     Box(
@@ -399,7 +454,7 @@ fun OwnerOfficialManagementScreen(
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            allThemes.forEach { tSpec ->
+                        allThemes.forEachIndexed { idx, tSpec ->
                                 val active = selectedTheme == tSpec.id
                                 Box(
                                     modifier = Modifier
@@ -411,7 +466,13 @@ fun OwnerOfficialManagementScreen(
                                             color = if (active) DeepPurplePrimary else DeepPurplePrimary.copy(alpha = 0.25f),
                                             shape = RoundedCornerShape(12.dp)
                                         )
-                                        .clickable { selectedTheme = tSpec.id }
+                                        .clickable {
+                                            activeOfficialPreview = AppearancePreviewRequest(
+                                                kind = AppearancePreviewKind.THEME,
+                                                initialIndex = idx,
+                                                themes = allThemes
+                                            )
+                                        }
                                 ) {
                                     ChatWallpaperBackground(
                                         chatBackgroundId = tSpec.id,
@@ -509,13 +570,14 @@ fun OfficialPublicProfileScreen(
     isDarkMode: Boolean,
     onToggleMute: () -> Unit,
     onOpenAllMedia: () -> Unit,
+    onOpenMediaItem: ((OfficialAnnouncement) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
     val recentMedia = remember(announcements) {
         announcements.filter { it.isImage || it.isVideo || it.isVideoNote }
             .sortedByDescending { it.createdAtMs }
-            .take(6)
+            .take(3)
     }
 
     val bg = MaterialTheme.colorScheme.background
@@ -620,8 +682,11 @@ fun OfficialPublicProfileScreen(
                     .clickable(onClick = onOpenAllMedia)
                     .testTag("official_profile_media_row")
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                    ) {
                         Text(
                             text = "Media shared in this chat",
                             fontSize = 14.5.sp,
@@ -637,35 +702,72 @@ fun OfficialPublicProfileScreen(
                     }
                     if (recentMedia.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            recentMedia.take(4).forEach { m ->
-                                val shape = if (m.isVideoNote) CircleShape else RoundedCornerShape(10.dp)
+                        val previewItems = recentMedia.take(3)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("official_profile_media_grid_preview")
+                        ) {
+                            previewItems.forEach { m ->
+                                val isCircular = m.isVideoNote
+                                val tileShape = if (isCircular) CircleShape else RoundedCornerShape(10.dp)
                                 Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(shape)
-                                        .background(Color(0xFF1F1633))
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clickable {
+                                            if (onOpenMediaItem != null) onOpenMediaItem(m)
+                                            else onOpenAllMedia()
+                                        }
                                 ) {
-                                    AsyncImage(
-                                        model = if (m.isVideo || m.isVideoNote) m.effectiveThumbnailUrl.ifBlank { m.mediaUrl } else m.mediaUrl,
-                                        contentDescription = "Media preview",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    if (m.isVideo || m.isVideoNote) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Videocam,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp).align(Alignment.Center)
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(tileShape)
+                                            .background(Color(0xFF1F1633))
+                                            .then(
+                                                if (isCircular) Modifier.border(2.dp, DeepPurplePrimary, CircleShape)
+                                                else Modifier
+                                            )
+                                    ) {
+                                        AsyncImage(
+                                            model = if (m.isVideo || m.isVideoNote) m.effectiveThumbnailUrl.ifBlank { m.mediaUrl } else m.mediaUrl,
+                                            contentDescription = if (isCircular) "Video note" else if (m.isVideo) "Video" else "Photo",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
+                                        if (m.isVideo || m.isVideoNote) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.25f))
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Filled.Videocam,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(26.dp).align(Alignment.Center)
+                                            )
+                                        }
                                     }
                                 }
+                            }
+                            repeat(3 - previewItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     } else {
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text("Tap to view photos, videos, voice notes & links", fontSize = 12.sp, color = subColor)
+                        Text(
+                            text = "Tap to view photos, videos, voice notes & links",
+                            fontSize = 12.sp,
+                            color = subColor,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
                     }
                 }
             }

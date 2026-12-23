@@ -11,9 +11,33 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.d(TAG, "New Firebase Messaging token received: $token")
-        val savedUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid")
-        com.example.network.SupabaseClient.savePushToken(applicationContext, savedUid)
+        Log.i("PUSH_REG", "onNewToken called (MegaFirebaseMessagingService) token length=${token.length}")
+        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val completed = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                    com.example.network.SupabaseClient.initSessionContext(applicationContext)
+                    val savedUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid")
+                    val ok = com.example.network.SupabaseClient.registerPushTokenForCurrentUser(
+                        context = applicationContext,
+                        overrideUserId = savedUid,
+                        explicitToken = token,
+                        source = "fcm_onNewToken_alt"
+                    )
+                    if (!ok) {
+                        Log.e(
+                            "PUSH_REG",
+                            "onNewToken upsert failed (MegaFirebaseMessagingService): ${com.example.network.SupabaseClient.lastPushRegistrationError}"
+                        )
+                    }
+                    true
+                }
+                if (completed == null) {
+                    Log.e("PUSH_REG", "onNewToken timed out after 12s (MegaFirebaseMessagingService)")
+                }
+            } catch (t: Throwable) {
+                Log.e("PUSH_REG", "onNewToken exception (MegaFirebaseMessagingService) (${t::class.java.name}): ${t.message}", t)
+            }
+        }
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -92,12 +116,13 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
             rawBody
         }
 
-        val chatId = fcmData["chat_id"] ?: fcmData["chatId"]
-        val peerUserId = fcmData["caller_id"]
+        val rawChatId = (fcmData["chat_id"] ?: fcmData["chatId"])?.trim()
+        val peerUserId = (fcmData["caller_id"]
             ?: fcmData["callerId"]
             ?: fcmData["sender_id"]
-            ?: fcmData["senderId"]
-            ?: ""
+            ?: fcmData["senderId"])
+            ?.trim()
+            .orEmpty()
         val rawSenderName = (fcmData["sender_name"]
             ?: fcmData["senderName"]
             ?: fcmData["caller_name"]
@@ -128,7 +153,17 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
             lowerType != "wave_mention" &&
             !MegaNotificationHelper.isLiveNotificationType(lowerType) &&
             (lowerType in setOf("", "message", "chat", "chat_message", "direct_message", "group", "text", "voice_note", "video_note", "voice", "audio", "photo", "image", "video", "media") ||
-                !chatId.isNullOrBlank())
+                !rawChatId.isNullOrBlank())
+        val currentUserIdForChat = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
+            .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
+        val chatId = rawChatId?.takeIf { it.isNotBlank() }
+            ?: if (isChatPush && currentUserIdForChat.isNotBlank() && peerUserId.isNotBlank()) {
+                val s1 = com.example.network.SupabaseClient.ensureValidUuidString(currentUserIdForChat)
+                val s2 = com.example.network.SupabaseClient.ensureValidUuidString(peerUserId)
+                "chat_${listOf(s1, s2).sorted().joinToString("_")}"
+            } else {
+                null
+            }
         val rawSenderAvatar = when {
             isVerificationType || isCallType -> {
                 cleanAvatarValue(fcmData["avatar_url"])

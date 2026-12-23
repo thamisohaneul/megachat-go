@@ -81,28 +81,36 @@ import kotlinx.serialization.json.JsonObject
 @Composable
 internal fun OwnerWavesListView(
     profileCache: Map<String, SupabaseProfileRow>,
+    sharedWaves: List<OwnerWaveRow> = emptyList(),
     onLoadProfiles: suspend (List<String>) -> Unit,
     onSelectWave: (OwnerWaveRow) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
     val scope = rememberCoroutineScope()
-    var waves by remember { mutableStateOf<List<OwnerWaveRow>>(emptyList()) }
+    var waves by remember(sharedWaves) { mutableStateOf(sharedWaves.distinctBy { it.wave_id }) }
     var search by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(sharedWaves.isEmpty()) }
     var hasMore by remember { mutableStateOf(false) }
 
     fun load(reset: Boolean) {
         scope.launch {
-            if (reset) loading = true
-            val batch = OwnerInsightsApi.fetchOwnerWaves(100, if (reset) 0 else waves.size)
-            waves = if (reset) batch else (waves + batch).distinctBy { it.wave_id }
-            hasMore = batch.size >= 100
+            if (reset && waves.isEmpty()) loading = true
+            val batch = OwnerInsightsApi.fetchOwnerWaves(500, if (reset) 0 else waves.size)
+            waves = if (reset) batch.distinctBy { it.wave_id } else (waves + batch).distinctBy { it.wave_id }
+            hasMore = batch.size >= 500
             onLoadProfiles(batch.mapNotNull { it.admin_id })
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load(true) }
+    LaunchedEffect(Unit) {
+        if (sharedWaves.isEmpty()) {
+            load(true)
+        } else {
+            onLoadProfiles(sharedWaves.mapNotNull { it.admin_id })
+            loading = false
+        }
+    }
 
     val filtered = remember(waves, search) {
         val q = search.trim().lowercase()
@@ -1099,6 +1107,9 @@ internal fun OwnerCommentsMonitorView(
 internal fun OwnerReportsCombinedView(
     ownerUserId: String,
     profileCache: Map<String, SupabaseProfileRow>,
+    initialFilter: String = "all",
+    sharedUniversalReports: List<UniversalReportRow> = emptyList(),
+    sharedImpersonationReports: List<ImpersonationReportRow> = emptyList(),
     onLoadProfiles: suspend (List<String>) -> Unit,
     onOpenProfile: (String) -> Unit,
     onWarnUser: (WarningTargetInfo) -> Unit,
@@ -1107,16 +1118,22 @@ internal fun OwnerReportsCombinedView(
     BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var filter by remember { mutableStateOf("all") }
-    var universalReports by remember { mutableStateOf<List<UniversalReportRow>>(emptyList()) }
-    var impersonationReports by remember { mutableStateOf<List<ImpersonationReportRow>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var filter by remember(initialFilter) { mutableStateOf(initialFilter) }
+    var universalReports by remember(sharedUniversalReports) {
+        mutableStateOf(sharedUniversalReports.distinctBy { it.id })
+    }
+    var impersonationReports by remember(sharedImpersonationReports) {
+        mutableStateOf(sharedImpersonationReports.distinctBy { it.id })
+    }
+    var loading by remember {
+        mutableStateOf(sharedUniversalReports.isEmpty() && sharedImpersonationReports.isEmpty())
+    }
 
     fun load() {
         scope.launch {
             loading = true
-            universalReports = OwnerInsightsApi.fetchAllUniversalReports(100, 0)
-            impersonationReports = SupabaseClient.fetchOwnerImpersonationReports()
+            universalReports = OwnerInsightsApi.fetchAllUniversalReports(500, 0).distinctBy { it.id }
+            impersonationReports = SupabaseClient.fetchOwnerImpersonationReports().distinctBy { it.id }
             val uids = buildList {
                 universalReports.forEach {
                     it.reporter_id?.let(::add)
@@ -1131,16 +1148,41 @@ internal fun OwnerReportsCombinedView(
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        if (sharedUniversalReports.isEmpty() && sharedImpersonationReports.isEmpty()) {
+            load()
+        } else {
+            val uids = buildList {
+                sharedUniversalReports.forEach {
+                    it.reporter_id?.let(::add)
+                    it.reported_user_id?.let(::add)
+                }
+                sharedImpersonationReports.forEach {
+                    it.reporter_id?.let(::add)
+                    it.reported_id?.let(::add)
+                }
+            }
+            onLoadProfiles(uids)
+            loading = false
+        }
+    }
 
     val filteredUniversal = remember(universalReports, filter) {
         when (filter) {
             "all" -> universalReports
+            "pending" -> universalReports.filter { it.status.isNullOrBlank() || it.status.equals("pending", true) }
             "impersonation" -> emptyList()
             else -> universalReports.filter { it.report_type.equals(filter, true) }
         }
     }
-    val showImpersonation = filter == "all" || filter == "impersonation"
+    val filteredImpersonation = remember(impersonationReports, filter) {
+        when (filter) {
+            "all", "impersonation" -> impersonationReports
+            "pending" -> impersonationReports.filter { it.status.isNullOrBlank() || it.status.equals("pending", true) }
+            else -> emptyList()
+        }
+    }
+    val showImpersonation = filter == "all" || filter == "pending" || filter == "impersonation"
 
     Column(
         modifier = Modifier
@@ -1149,8 +1191,8 @@ internal fun OwnerReportsCombinedView(
             .navigationBarsPadding()
     ) {
         InsightsSubScreenTopBar(
-            title = "All Reports",
-            subtitle = "${filteredUniversal.size + (if (showImpersonation) impersonationReports.size else 0)} reports",
+            title = if (filter == "pending") "Pending Reports" else "All Reports",
+            subtitle = "${filteredUniversal.size + filteredImpersonation.size} reports",
             onBack = onBack,
             onRefresh = { load() }
         )
@@ -1161,7 +1203,7 @@ internal fun OwnerReportsCombinedView(
                 .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("all", "chat", "story", "post", "wave", "wave_post", "comment", "profile", "live", "impersonation").forEach { key ->
+            listOf("all", "pending", "chat", "story", "post", "wave", "wave_post", "comment", "profile", "live", "impersonation").forEach { key ->
                 FilterChip(
                     selected = filter == key,
                     onClick = { filter = key },
@@ -1304,7 +1346,7 @@ internal fun OwnerReportsCombinedView(
                     }
                 }
                 if (showImpersonation) {
-                    items(impersonationReports, key = { "imp_${it.id}" }) { imp ->
+                    items(filteredImpersonation, key = { "imp_${it.id}" }) { imp ->
                         val reported = imp.reported_id?.let { profileCache[it] }
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
@@ -1338,6 +1380,11 @@ internal fun OwnerReportsCombinedView(
 internal fun OwnerWarningsAndAppealsView(
     ownerUserId: String,
     profileCache: Map<String, SupabaseProfileRow>,
+    initialTab: String = "appeals_pending",
+    sharedWarnings: List<UserWarningRow> = emptyList(),
+    sharedAppeals: List<WarningAppealRow> = emptyList(),
+    sharedWaves: List<OwnerWaveRow> = emptyList(),
+    onOpenWave: ((OwnerWaveRow) -> Unit)? = null,
     onLoadProfiles: suspend (List<String>) -> Unit,
     onOpenProfile: (String) -> Unit,
     onBack: () -> Unit
@@ -1345,25 +1392,36 @@ internal fun OwnerWarningsAndAppealsView(
     BackHandler { onBack() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf("appeals_pending") }
-    var warnings by remember { mutableStateOf<List<UserWarningRow>>(emptyList()) }
-    var appeals by remember { mutableStateOf<List<WarningAppealRow>>(emptyList()) }
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
+    var warnings by remember(sharedWarnings) { mutableStateOf(sharedWarnings.distinctBy { it.id }) }
+    var appeals by remember(sharedAppeals) { mutableStateOf(sharedAppeals.distinctBy { it.id }) }
+    var allWaves by remember(sharedWaves) { mutableStateOf(sharedWaves.distinctBy { it.wave_id }) }
     var wavesById by remember { mutableStateOf<Map<String, OwnerWaveRow>>(emptyMap()) }
     var replyDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(sharedWarnings.isEmpty() && sharedAppeals.isEmpty()) }
 
     fun load() {
         scope.launch {
             loading = true
-            warnings = OwnerInsightsApi.fetchAllUserWarnings(100, 0)
-            appeals = OwnerInsightsApi.fetchAllWarningAppeals(100, 0)
+            warnings = OwnerInsightsApi.fetchAllUserWarnings(500, 0).distinctBy { it.id }
+            appeals = OwnerInsightsApi.fetchAllWarningAppeals(500, 0).distinctBy { it.id }
+            allWaves = OwnerInsightsApi.fetchOwnerWaves(500, 0).distinctBy { it.wave_id }
             val wIds = warnings.mapNotNull { it.wave_id?.takeIf { id -> id.isNotBlank() } }.distinct()
             wavesById = if (wIds.isNotEmpty()) OwnerInsightsApi.fetchWavesByIds(wIds) else emptyMap()
             onLoadProfiles((warnings.map { it.user_id } + appeals.map { it.user_id }).distinct())
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(Unit) {
+        if (sharedWarnings.isEmpty() && sharedAppeals.isEmpty()) {
+            load()
+        } else {
+            val wIds = sharedWarnings.mapNotNull { it.wave_id?.takeIf { id -> id.isNotBlank() } }.distinct()
+            wavesById = if (wIds.isNotEmpty()) OwnerInsightsApi.fetchWavesByIds(wIds) else emptyMap()
+            onLoadProfiles((sharedWarnings.map { it.user_id } + sharedAppeals.map { it.user_id }).distinct())
+            loading = false
+        }
+    }
 
     val filteredWarnings = remember(warnings, tab) {
         when (tab) {
@@ -1375,6 +1433,15 @@ internal fun OwnerWarningsAndAppealsView(
     val filteredAppeals = remember(appeals, tab) {
         if (tab == "appeals_pending") appeals.filter { it.status.equals("pending", true) } else appeals
     }
+    val filteredWaveAppeals = remember(allWaves, tab) {
+        when (tab) {
+            "appeals_pending" -> allWaves.filter { it.appeal_status.equals("pending", true) }
+            "appeals_all" -> allWaves.filter { !it.appeal_status.isNullOrBlank() }
+            else -> emptyList()
+        }
+    }
+    val totalPendingCount = appeals.count { it.status.equals("pending", true) } +
+        allWaves.count { it.appeal_status.equals("pending", true) }
 
     Column(
         modifier = Modifier
@@ -1384,7 +1451,7 @@ internal fun OwnerWarningsAndAppealsView(
     ) {
         InsightsSubScreenTopBar(
             title = "Warnings & Appeals",
-            subtitle = "${appeals.count { it.status.equals("pending", true) }} pending appeals",
+            subtitle = "$totalPendingCount pending appeals",
             onBack = onBack,
             onRefresh = { load() }
         )
@@ -1420,9 +1487,55 @@ internal fun OwnerWarningsAndAppealsView(
         } else {
             LazyColumn(contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (tab == "appeals_pending" || tab == "appeals_all") {
-                    if (filteredAppeals.isEmpty()) {
+                    if (filteredAppeals.isEmpty() && filteredWaveAppeals.isEmpty()) {
                         item {
                             Text("No appeals in this view.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+                        }
+                    }
+                    items(filteredWaveAppeals, key = { "wave_appeal_${it.wave_id}" }) { w ->
+                        val adminName = w.admin_full_name?.takeIf { it.isNotBlank() }
+                            ?: w.admin_username?.takeIf { it.isNotBlank() }
+                            ?: w.admin_id?.let { profileCache[it]?.bestName() }
+                            ?: "Wave Admin"
+                        val adminHandle = w.admin_username?.takeIf { it.isNotBlank() }?.let { "@${it.trimStart('@')}" }
+                            ?: w.admin_id?.let { profileCache[it]?.bestHandle() }.orEmpty()
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, InsightsAmber.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenWave?.invoke(w) }
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    StatusPill("WAVE APPEAL", DeepPurplePrimary)
+                                    StatusPill(
+                                        (w.appeal_status ?: "pending").replaceFirstChar { it.uppercase() },
+                                        when (w.appeal_status?.lowercase()) {
+                                            "accepted" -> InsightsGreen
+                                            "rejected" -> InsightsRed
+                                            else -> InsightsAmber
+                                        }
+                                    )
+                                }
+                                Text(w.wave_name.ifBlank { "Suspended Wave" }, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    text = "Admin: $adminName ${if (adminHandle.isNotBlank()) "($adminHandle)" else ""}".trim(),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!w.appeal_message.isNullOrBlank()) {
+                                    Text(w.appeal_message, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                                }
+                                if (!w.appeal_at.isNullOrBlank()) {
+                                    Text(DobAgeHelper.formatTimestamp(w.appeal_at), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                     items(filteredAppeals, key = { it.id }) { ap ->
@@ -1606,6 +1719,118 @@ internal fun OwnerWarningsAndAppealsView(
                                     text = if (w.is_read) "Read by user" else "Unread",
                                     fontSize = 11.sp,
                                     color = if (w.is_read) InsightsGreen else InsightsRed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OwnerOfficialForwardsView(
+    sharedForwards: List<com.example.network.OfficialForwardInsightRow> = emptyList(),
+    onBack: () -> Unit
+) {
+    BackHandler { onBack() }
+    val scope = rememberCoroutineScope()
+    var rows by remember(sharedForwards) { mutableStateOf(sharedForwards) }
+    var loading by remember { mutableStateOf(sharedForwards.isEmpty()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun load() {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            com.example.network.OfficialChannelApi.fetchOfficialForwardsSummary()
+                .onSuccess { rows = it }
+                .onFailure { errorMsg = it.message ?: "Failed to load official forwards" }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (sharedForwards.isEmpty()) load()
+    }
+
+    val totalForwards = remember(rows) { rows.sumOf { it.forwardCount } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+    ) {
+        InsightsSubScreenTopBar(
+            title = "Official Forwards",
+            subtitle = "$totalForwards total forwards • ${rows.size} announcements",
+            onBack = onBack,
+            onRefresh = { load() }
+        )
+        if (!errorMsg.isNullOrBlank()) {
+            Text(
+                text = errorMsg.orEmpty(),
+                color = InsightsRed,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+        }
+        if (loading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = DeepPurplePrimary)
+            }
+        } else if (rows.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No official announcement forwards yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            LazyColumn(
+                contentPadding = PaddingValues(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(rows, key = { it.announcementId }) { item ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                StatusPill(item.mediaType.replace('_', ' ').uppercase(), DeepPurplePrimary)
+                                Text(
+                                    text = item.body.ifBlank { "(${item.mediaType.replace('_', ' ')})" },
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (item.lastForwardedAt.isNotBlank()) {
+                                    Text(
+                                        text = "Last forwarded ${DobAgeHelper.formatTimestamp(item.lastForwardedAt)}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "${item.forwardCount}",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = DeepPurplePrimary
+                                )
+                                Text(
+                                    text = if (item.forwardCount == 1) "forward" else "forwards",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

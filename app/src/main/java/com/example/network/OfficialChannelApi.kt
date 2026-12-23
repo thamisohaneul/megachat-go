@@ -68,6 +68,15 @@ data class OfficialSettings(
 }
 
 @Serializable
+data class OfficialForwardInsightRow(
+    val announcementId: String = "",
+    val body: String = "",
+    val mediaType: String = "text",
+    val forwardCount: Int = 0,
+    val lastForwardedAt: String = ""
+)
+
+@Serializable
 data class OfficialAnnouncement(
     val id: String = "",
     val body: String = "",
@@ -913,7 +922,7 @@ object OfficialChannelApi {
     suspend fun fetchAllEngagementCounts(): Result<Pair<Map<String, Int>, Map<String, Int>>> = withContext(Dispatchers.IO) {
         runCatching {
             val viewRows = getJsonArray("official_views?select=announcement_id&limit=10000").getOrDefault(emptyList())
-            val forwardRows = getJsonArray("official_actions?select=announcement_id&action=eq.forward&limit=10000").getOrDefault(emptyList())
+            val forwardRows = getJsonArray("official_actions?select=announcement_id&action_type=eq.forward&limit=10000").getOrThrow()
             val viewCounts = HashMap<String, Int>()
             viewRows.forEach { r ->
                 val id = r["announcement_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -925,6 +934,41 @@ object OfficialChannelApi {
                 if (id.isNotBlank()) forwardCounts[id] = (forwardCounts[id] ?: 0) + 1
             }
             viewCounts to forwardCounts
+        }
+    }
+
+    /** Fetches per-announcement forward counts and last forwarded timestamp from public.official_actions (action_type='forward'). */
+    suspend fun fetchOfficialForwardsSummary(): Result<List<OfficialForwardInsightRow>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val forwardRows = getJsonArray("official_actions?select=announcement_id,created_at&action_type=eq.forward&order=created_at.desc&limit=10000")
+                .getOrThrow()
+            val annRows = getJsonArray("official_announcements?select=id,body,media_type,created_at&order=created_at.desc&limit=1000")
+                .getOrDefault(emptyList())
+            val annMap = annRows.associateBy { it["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty() }
+            val countsByAnn = HashMap<String, Int>()
+            val lastAtByAnn = HashMap<String, String>()
+            forwardRows.forEach { row ->
+                val annId = row["announcement_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (annId.isNotBlank()) {
+                    countsByAnn[annId] = (countsByAnn[annId] ?: 0) + 1
+                    val ts = row["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (ts.isNotBlank() && annId !in lastAtByAnn) {
+                        lastAtByAnn[annId] = ts
+                    }
+                }
+            }
+            countsByAnn.entries
+                .map { (annId, cnt) ->
+                    val ann = annMap[annId]
+                    OfficialForwardInsightRow(
+                        announcementId = annId,
+                        body = ann?.get("body")?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        mediaType = ann?.get("media_type")?.jsonPrimitive?.contentOrNull?.ifBlank { "text" } ?: "text",
+                        forwardCount = cnt,
+                        lastForwardedAt = lastAtByAnn[annId].orEmpty()
+                    )
+                }
+                .sortedWith(compareByDescending<OfficialForwardInsightRow> { it.forwardCount }.thenByDescending { it.lastForwardedAt })
         }
     }
 
@@ -994,22 +1038,29 @@ object OfficialChannelApi {
         targetUserId: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            if (announcementId.isBlank() || userId.isBlank()) return@runCatching
-            val token = activeToken()
+            val cleanAnn = announcementId.trim()
+            val cleanUid = userId.trim()
+            if (cleanAnn.isBlank() || cleanUid.isBlank()) error("Missing announcement or user ID")
+            val normalizedAction = action.trim().lowercase(Locale.US)
             val payload = buildJsonObject {
-                put("announcement_id", announcementId)
-                put("user_id", userId)
-                put("action", action.trim().lowercase(Locale.US))
-                if (!targetUserId.isNullOrBlank()) put("target_user_id", targetUserId.trim())
+                put("announcement_id", cleanAnn)
+                put("user_id", cleanUid)
+                put("action_type", normalizedAction)
             }.toString()
-            val req = Request.Builder()
-                .url("${baseUrl()}/rest/v1/official_actions")
-                .header("apikey", anonKey())
-                .header("Authorization", "Bearer $token")
-                .header("Content-Type", "application/json")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
-            httpClient.newCall(req).execute().close()
+            val (code, raw) = executeWithAuthRetry { token ->
+                Request.Builder()
+                    .url("${baseUrl()}/rest/v1/official_actions")
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $token")
+                    .header("Content-Type", "application/json")
+                    .header("Prefer", "return=minimal")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+            }
+            if (code !in 200..299) {
+                Log.w("OfficialChannelApi", "recordAction($normalizedAction) HTTP $code: $raw")
+                error("Could not record $normalizedAction action (HTTP $code)")
+            }
         }
     }
 
@@ -1062,7 +1113,7 @@ object OfficialChannelApi {
         runCatching {
             val views = getJsonArray("official_views?select=user_id,viewed_at&announcement_id=eq.${enc(announcementId)}&order=viewed_at.desc").getOrDefault(emptyList())
             val reactions = getJsonArray("official_reactions?select=user_id,emoji,created_at&announcement_id=eq.${enc(announcementId)}&order=created_at.desc").getOrDefault(emptyList())
-            val actions = getJsonArray("official_actions?select=user_id,action,target_user_id,created_at&announcement_id=eq.${enc(announcementId)}&order=created_at.desc").getOrDefault(emptyList())
+            val actions = getJsonArray("official_actions?select=user_id,action_type,created_at&announcement_id=eq.${enc(announcementId)}&order=created_at.desc").getOrDefault(emptyList())
 
             val allUserIds = buildSet {
                 views.mapNotNullTo(this) { it["user_id"]?.jsonPrimitive?.contentOrNull }
@@ -1103,21 +1154,21 @@ object OfficialChannelApi {
                         it["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     )
                 },
-                forwarders = actions.filter { it["action"]?.jsonPrimitive?.contentOrNull.equals("forward", true) }.map {
+                forwarders = actions.filter { it["action_type"]?.jsonPrimitive?.contentOrNull.equals("forward", true) }.map {
                     toSnippet(
                         it["user_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         "Forwarded",
                         it["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     )
                 },
-                copies = actions.filter { it["action"]?.jsonPrimitive?.contentOrNull.equals("copy", true) }.map {
+                copies = actions.filter { it["action_type"]?.jsonPrimitive?.contentOrNull.equals("copy", true) }.map {
                     toSnippet(
                         it["user_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         "Copied",
                         it["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     )
                 },
-                saves = actions.filter { it["action"]?.jsonPrimitive?.contentOrNull.equals("save", true) }.map {
+                saves = actions.filter { it["action_type"]?.jsonPrimitive?.contentOrNull.equals("save", true) }.map {
                     toSnippet(
                         it["user_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                         "Saved",

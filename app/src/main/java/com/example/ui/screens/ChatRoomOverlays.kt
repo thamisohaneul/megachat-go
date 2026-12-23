@@ -59,6 +59,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import com.example.ui.components.ChatThemeScopeBottomSheet
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
@@ -3297,6 +3298,7 @@ fun FullScreenForwardPhotoScreen(
     messageToForward: ChatMessageEntity,
     allChats: List<ChatThreadEntity>,
     isDarkMode: Boolean,
+    deletedAccountIds: Set<String> = emptySet(),
     onClose: () -> Unit,
     onForwardToChats: (List<ChatThreadEntity>) -> Unit
 ) {
@@ -3392,8 +3394,17 @@ fun FullScreenForwardPhotoScreen(
         }
     }
 
-    val filteredPeeps = remember(defaultFrequentPeeps, searchQuery) {
-        val nonAiList = defaultFrequentPeeps.filterNot { isMegaAiChatTarget(it) }
+    val filteredPeeps = remember(defaultFrequentPeeps, searchQuery, deletedAccountIds) {
+        val nonAiList = defaultFrequentPeeps.filterNot { chat ->
+            isMegaAiChatTarget(chat) || (!chat.isGroup && deletedAccountIds.any { del ->
+                val clean = del.removePrefix("peep_").trim()
+                clean.isNotBlank() && (
+                    chat.id == clean ||
+                        chat.id == "chat_$clean" ||
+                        chat.id.contains(clean, ignoreCase = true)
+                    )
+            })
+        }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) {
             nonAiList
@@ -3525,7 +3536,8 @@ fun FullScreenForwardPhotoScreen(
                                 name = target.name,
                                 size = 44.dp,
                                 isOnline = target.isOnline,
-                                isGroup = target.isGroup
+                                isGroup = target.isGroup,
+                                ownerId = if (!target.isGroup) com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(target.id) else null
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -4031,7 +4043,8 @@ fun FullScreenNewGroupWithPeepScreen(
                                 avatarResName = member.avatarResName,
                                 name = member.name,
                                 size = 26.dp,
-                                isOnline = member.isOnline
+                                isOnline = member.isOnline,
+                                ownerId = com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(member.id)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
@@ -4091,7 +4104,8 @@ fun FullScreenNewGroupWithPeepScreen(
                                 avatarResName = peepChat.avatarResName,
                                 name = peepChat.name,
                                 size = 42.dp,
-                                isOnline = peepChat.isOnline
+                                isOnline = peepChat.isOnline,
+                                ownerId = com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(peepChat.id)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -4167,7 +4181,9 @@ fun FullScreenPeepChatThemeScreen(
     onSelectChatBubble: (String) -> Unit = {},
     onSelectCommentBubble: (String) -> Unit = {},
     onOpenBenefits: () -> Unit = {},
-    onApplyAll: ((themeId: String, chatBubbleId: String, commentBubbleId: String) -> Unit)? = null
+    onApplyAll: ((themeId: String, chatBubbleId: String, commentBubbleId: String) -> Unit)? = null,
+    canApplySharedTheme: Boolean = false,
+    onApplySharedThemeForEveryone: ((themeId: String, onResult: (Boolean, String?) -> Unit) -> Unit)? = null
 ) {
     BackHandler(onBack = onClose)
     val context = LocalContext.current
@@ -4255,6 +4271,11 @@ fun FullScreenPeepChatThemeScreen(
 
     val previewReq = activePreview
     if (previewReq != null) {
+        var showThemeScopeSheet by remember { mutableStateOf(false) }
+        var pendingScopeThemeId by remember { mutableStateOf("") }
+        var pendingScopeThemeName by remember { mutableStateOf("") }
+        var isApplyingEveryone by remember { mutableStateOf(false) }
+
         AppearancePreviewScreen(
             request = previewReq,
             savedThemeId = selectedPreviewTheme,
@@ -4279,7 +4300,50 @@ fun FullScreenPeepChatThemeScreen(
                 selectedCommentBubble = chosenBubbleId
                 onSelectCommentBubble(chosenBubbleId)
             },
-            onOpenBenefits = onOpenBenefits
+            onOpenBenefits = onOpenBenefits,
+            canApplySharedTheme = canApplySharedTheme && onApplySharedThemeForEveryone != null,
+            onRequestApplyThemeScope = { themeId, themeName ->
+                pendingScopeThemeId = themeId
+                pendingScopeThemeName = themeName
+                showThemeScopeSheet = true
+            }
+        )
+
+        ChatThemeScopeBottomSheet(
+            isOpen = showThemeScopeSheet,
+            onDismiss = { showThemeScopeSheet = false },
+            themeName = pendingScopeThemeName,
+            onApplyForMe = {
+                selectedPreviewTheme = pendingScopeThemeId
+                onSelectTheme(pendingScopeThemeId)
+                showThemeScopeSheet = false
+                activePreview = null
+                onClose()
+            },
+            onApplyForEveryone = {
+                if (onApplySharedThemeForEveryone != null) {
+                    isApplyingEveryone = true
+                    onApplySharedThemeForEveryone(pendingScopeThemeId) { success, err ->
+                        isApplyingEveryone = false
+                        if (success) {
+                            selectedPreviewTheme = pendingScopeThemeId
+                            showThemeScopeSheet = false
+                            activePreview = null
+                            onClose()
+                        } else {
+                            Toast.makeText(context, err ?: "Failed to apply shared theme", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    selectedPreviewTheme = pendingScopeThemeId
+                    onSelectTheme(pendingScopeThemeId)
+                    showThemeScopeSheet = false
+                    activePreview = null
+                    onClose()
+                }
+            },
+            isApplyingEveryone = isApplyingEveryone,
+            isDarkMode = isDarkMode
         )
         return
     }
@@ -6423,7 +6487,9 @@ fun FullScreenPeepProfileDetailScreen(
                                         avatarResName = peep.avatarResName,
                                         name = peep.name,
                                         size = 42.dp,
-                                        isOnline = peep.isOnline
+                                        isOnline = peep.isOnline,
+                                        ownerId = peep.id,
+                                        isConnectedPeep = peep.isAdded
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -6928,7 +6994,10 @@ fun FullScreenPeepProfileDetailScreen(
                         isGroup = chat.isGroup,
                         groupInitials = chat.groupMemberInitials,
                         isAiBot = isMegaAi,
-                        showOnlineDotCutout = false
+                        showOnlineDotCutout = false,
+                        ownerId = if (!chat.isGroup && !isMegaAi) {
+                            com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(chat.id)
+                        } else null
                     )
                 }
             }
@@ -7157,22 +7226,24 @@ fun FullScreenPeepProfileDetailScreen(
                         )
                     }
                 } else {
-                    LazyRow(
+                    val previewItems = peepMediaItems.take(3)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("peep_profile_media_scrollable_row"),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .testTag("peep_profile_media_scrollable_row")
                     ) {
-                        items(peepMediaItems) { (mediaUrl, mediaItem, desc) ->
+                        previewItems.forEach { (mediaUrl, mediaItem, desc) ->
                             val isVid = mediaItem.type == "video"
                             val thumbSource = if (isVid) (mediaItem.thumbnail ?: mediaUrl) else mediaUrl
                             val resId = resolveDrawableId(thumbSource.removePrefix("drawable://"))
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .width(128.dp)
-                                    .height(125.dp)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(Color.Black.copy(alpha = 0.1f))
                                     .clickable {
                                         activeFullScreenMediaDrawable = mediaUrl
@@ -7212,6 +7283,9 @@ fun FullScreenPeepProfileDetailScreen(
                                     }
                                 }
                             }
+                        }
+                        repeat(3 - previewItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

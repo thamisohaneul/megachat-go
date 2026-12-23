@@ -143,7 +143,9 @@ fun UserListItem(
             avatarResName = user.avatarResName,
             name = user.name,
             size = 50.dp,
-            isOnline = user.isOnline
+            isOnline = user.isOnline,
+            ownerId = user.id,
+            isConnectedPeep = user.isAdded
         )
 
         Spacer(modifier = Modifier.width(12.dp))

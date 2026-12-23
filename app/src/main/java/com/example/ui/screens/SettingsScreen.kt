@@ -996,7 +996,7 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Version 1.0.0+1",
+                    text = "Version 1.0.0+2",
                     fontFamily = InterFontFamily,
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -1144,14 +1144,14 @@ fun SettingsScreen(
 
                     ActiveSettingsSheet.HELP -> {
                         Text(
-                            text = "MegaChat Go Help Center • Version 1.0.0+1",
+                            text = "MegaChat Go Help Center • Version 1.0.0+2",
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "End-to-end encrypted messaging, 24h stories, waves, and low-data voice & video calls built by Lyno (Version 1.0.0+1).",
+                            text = "End-to-end encrypted messaging, 24h stories, waves, and low-data voice & video calls built by Lyno (Version 1.0.0+2).",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

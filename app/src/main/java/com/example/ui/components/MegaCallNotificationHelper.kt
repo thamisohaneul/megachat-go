@@ -94,6 +94,7 @@ object MegaCallNotificationHelper {
     val ringingCallIdsSet: MutableSet<String> get() = ringingCallIds
 
     private val recentLivePushTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val shownMissedCallTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val activeIncomingCallTags = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     fun recreateIncomingCallChannel(context: Context) {
@@ -362,7 +363,8 @@ object MegaCallNotificationHelper {
             context = appContext,
             senderName = safeCallerName,
             senderAvatar = callerAvatar,
-            sizePx = 192
+            sizePx = 192,
+            peerUserId = callerId
         )
 
         val callerPerson = Person.Builder()
@@ -430,7 +432,7 @@ object MegaCallNotificationHelper {
         activeIncomingCallTags.add(notifTag)
         activeIncomingCallTags.add(callKey)
         runCatching {
-            NotificationManagerCompat.from(appContext).notify(notificationId, builder.build())
+            NotificationManagerCompat.from(appContext).notify(notifTag, notificationId, builder.build())
         }.onFailure { e ->
             Log.w("CallNotif", "Incoming call notification failed: ${e.message}")
         }
@@ -473,7 +475,9 @@ object MegaCallNotificationHelper {
                 manager.cancel("call_$rawKey", rawKey.hashCode())
                 manager.cancel(rawKey.hashCode())
                 manager.cancel(key, INCOMING_CALL_NOTIFICATION_ID)
+                manager.cancel("call_$rawKey", INCOMING_CALL_NOTIFICATION_ID)
                 activeIncomingCallTags.remove(key)
+                activeIncomingCallTags.remove("call_$rawKey")
             }
         }
     }
@@ -494,7 +498,23 @@ object MegaCallNotificationHelper {
         val appContext = context.applicationContext
         ensureCallChannels(appContext)
         if (!hasPostNotificationPermission(appContext)) return
-        val notifId = MISSED_CALL_NOTIFICATION_ID_BASE + (callerId.ifBlank { callerName }.hashCode() and 0x0FFF)
+
+        val cleanCallId = callId.trim().ifBlank { chatId.trim() }
+        val callKey = cleanCallId.removePrefix("call_")
+        val dedupeKey = if (callKey.isNotBlank()) callKey else "${callerId.trim()}_${callerName.trim()}"
+        val now = System.currentTimeMillis()
+        val lastShown = shownMissedCallTimestamps[dedupeKey] ?: 0L
+        if (now - lastShown < 45_000L) {
+            Log.d("CallNotif", "Skipping duplicate missed call notification for $dedupeKey (already shown ${now - lastShown}ms ago)")
+            return
+        }
+        shownMissedCallTimestamps[dedupeKey] = now
+
+        // Cancel/replace incoming notification when missed arrives with same ID
+        cancelIncomingCallNotification(appContext, callId = callId, roomName = "")
+
+        val notifTag = if (callKey.isNotBlank()) "call_$callKey" else "call_${callerId.ifBlank { callerName }}"
+        val notifId = if (callKey.isNotBlank()) callKey.hashCode() else (MISSED_CALL_NOTIFICATION_ID_BASE + (callerId.ifBlank { callerName }.hashCode() and 0x0FFF))
         val safeAction1 = action1.trim()
             .takeIf { it.isNotBlank() && !it.equals("Call back", ignoreCase = false) }
             ?: "Call Back"
@@ -536,7 +556,8 @@ object MegaCallNotificationHelper {
             context = appContext,
             senderName = callerName,
             senderAvatar = callerAvatar,
-            sizePx = 192
+            sizePx = 192,
+            peerUserId = callerId
         )
 
         val safeCount = missedCount.coerceAtLeast(1)
@@ -570,12 +591,7 @@ object MegaCallNotificationHelper {
             )
 
         runCatching {
-            val tag = callId.trim().takeIf { it.isNotBlank() }
-            if (tag != null) {
-                NotificationManagerCompat.from(appContext).notify(tag, notifId, builder.build())
-            } else {
-                NotificationManagerCompat.from(appContext).notify(notifId, builder.build())
-            }
+            NotificationManagerCompat.from(appContext).notify(notifTag, notifId, builder.build())
         }.onFailure { e ->
             Log.w("CallNotif", "Missed call notification failed: ${e.message}")
         }
@@ -631,7 +647,8 @@ object MegaCallNotificationHelper {
             context = appContext,
             senderName = cleanHostName,
             senderAvatar = hostAvatar,
-            sizePx = 192
+            sizePx = 192,
+            peerUserId = hostId
         )
 
         val builder = NotificationCompat.Builder(appContext, MegaNotificationHelper.CHANNEL_FCM_MESSAGES)

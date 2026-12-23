@@ -1692,8 +1692,8 @@ fun UpdatesScreen(
                                 rawUploadedAvatar = rawStoryAvatar,
                                 profilePicPrivacy = userProfile.profilePicPrivacy,
                                 excludedPeepIds = userProfile.excludedProfilePicPeepIds,
-                                targetPeepId = matchedPeep?.id,
-                                isFollowingOrFollower = matchedPeep?.isAdded ?: true
+                                targetPeepId = matchedPeep?.id?.takeIf { it.isNotBlank() } ?: firstStory.userId,
+                                isFollowingOrFollower = matchedPeep?.isAdded ?: false
                             )
                             StoryCircleItem(
                                 story = firstStory.copy(
@@ -1811,8 +1811,8 @@ fun UpdatesScreen(
                         rawUploadedAvatar = rawPostAvatar,
                         profilePicPrivacy = userProfile.profilePicPrivacy,
                         excludedPeepIds = userProfile.excludedProfilePicPeepIds,
-                        targetPeepId = matchedPeep?.id,
-                        isFollowingOrFollower = if (isSelfPost) true else (matchedPeep?.isAdded ?: true)
+                        targetPeepId = if (isSelfPost) userProfile.id else (matchedPeep?.id?.takeIf { it.isNotBlank() } ?: post.adminId),
+                        isFollowingOrFollower = if (isSelfPost) true else (matchedPeep?.isAdded ?: false)
                     )
                     val nowMs = remember { System.currentTimeMillis() }
                     val authorStoriesList = remember(activeStories, post.adminId, post.authorHandle, post.authorName) {
@@ -2176,8 +2176,8 @@ fun UpdatesScreen(
                     rawUploadedAvatar = rawPostAvatar,
                     profilePicPrivacy = userProfile.profilePicPrivacy,
                     excludedPeepIds = userProfile.excludedProfilePicPeepIds,
-                    targetPeepId = matchedPeep?.id,
-                    isFollowingOrFollower = if (isSelfPost) true else (matchedPeep?.isAdded ?: true)
+                    targetPeepId = if (isSelfPost) userProfile.id else (matchedPeep?.id?.takeIf { it.isNotBlank() } ?: p.adminId),
+                    isFollowingOrFollower = if (isSelfPost) true else (matchedPeep?.isAdded ?: false)
                 )
                 val resolvedDrawable = resolveDrawableId(p.imageResName)
                     ?: com.example.R.drawable.img_botswana_sunset_1790436069455
@@ -4451,16 +4451,6 @@ fun WaveRoomFullScreen(
     val peepsList by (viewModel?.peeps ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(emptyList())
     val mainChats by (viewModel?.mainChats ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(emptyList())
     val waveDeletedAccountIds by (viewModel?.deletedAccountIds ?: kotlinx.coroutines.flow.flowOf(emptySet())).collectAsStateWithLifecycle(emptySet())
-    LaunchedEffect(waveDeletedAccountIds, selectedPeepForProfileScreen) {
-        val activePeep = selectedPeepForProfileScreen
-        if (activePeep != null) {
-            val cleanPeepId = activePeep.id.removePrefix("peep_").trim()
-            if (cleanPeepId.isNotBlank() && (cleanPeepId in waveDeletedAccountIds || "peep_$cleanPeepId" in waveDeletedAccountIds)) {
-                android.widget.Toast.makeText(context, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
-                selectedPeepForProfileScreen = null
-            }
-        }
-    }
 
     val searchUsersResults by (viewModel?.searchResults ?: kotlinx.coroutines.flow.flowOf(emptyList())).collectAsStateWithLifecycle(emptyList())
 
@@ -4482,14 +4472,18 @@ fun WaveRoomFullScreen(
         }
     }
 
-    val allWavePeeps = remember(peepsList, searchUsersResults, activeMentionQuery) {
-        if (activeMentionQuery.isNullOrBlank()) {
+    val allWavePeeps = remember(peepsList, searchUsersResults, activeMentionQuery, waveDeletedAccountIds) {
+        val combined = if (activeMentionQuery.isNullOrBlank()) {
             peepsList
         } else {
             (peepsList + searchUsersResults).distinctBy { peep ->
                 val handleKey = peep.handle.removePrefix("@").trim().lowercase(Locale.US)
                 handleKey.ifBlank { peep.id }
             }
+        }
+        combined.filterNot { peep ->
+            val cleanId = peep.id.removePrefix("peep_").trim()
+            cleanId.isNotBlank() && (cleanId in waveDeletedAccountIds || "peep_$cleanId" in waveDeletedAccountIds)
         }
     }
 
@@ -4528,30 +4522,47 @@ fun WaveRoomFullScreen(
         } else {
             coroutineScope.launch {
                 val resolved = if (viewModel != null) {
-                    viewModel.resolveVerifiedPeepByHandle(cleanHandle)
+                    viewModel.resolveVerifiedPeepByHandle(cleanHandle, includeDeleted = true)
                 } else {
-                    com.example.network.SupabaseClient.fetchProfileByUsername(bareHandle)?.takeIf {
-                        it.id.isNotBlank() && it.is_deleted != true
+                    com.example.network.SupabaseClient.fetchProfileByUsernameIncludingDeleted(bareHandle)?.takeIf {
+                        it.id.isNotBlank()
                     }?.let { row ->
-                        val resolvedAtHandle = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(
-                            row.username?.takeIf { it.isNotBlank() } ?: bareHandle
-                        )
-                        PeepEntity(
-                            id = row.id,
-                            name = row.display_name?.takeIf { it.isNotBlank() } ?: row.full_name ?: bareHandle,
-                            handle = resolvedAtHandle,
-                            city = row.location ?: row.country ?: "Botswana",
-                            roleBio = row.bio.orEmpty(),
-                            avatarResName = row.avatar_url.orEmpty(),
-                            coverUrl = row.cover_url.orEmpty(),
-                            isOnline = row.is_online,
-                            hasStory = false,
-                            mutualCount = 0,
-                            isAdded = false,
-                            linkedChatId = "chat_${row.id}",
-                            isVerified = row.is_verified == true || row.verified == true,
-                            public_key = row.public_key.orEmpty()
-                        )
+                        if (row.is_deleted == true) {
+                            viewModel?.markAccountDeleted(row.id)
+                            PeepEntity(
+                                id = row.id,
+                                name = "User",
+                                handle = cleanHandle,
+                                city = "",
+                                roleBio = "",
+                                avatarResName = "MC",
+                                isOnline = false,
+                                hasStory = false,
+                                mutualCount = 0,
+                                isAdded = false,
+                                linkedChatId = ""
+                            )
+                        } else {
+                            val resolvedAtHandle = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(
+                                row.username?.takeIf { it.isNotBlank() } ?: bareHandle
+                            )
+                            PeepEntity(
+                                id = row.id,
+                                name = row.display_name?.takeIf { it.isNotBlank() } ?: row.full_name ?: bareHandle,
+                                handle = resolvedAtHandle,
+                                city = row.location ?: row.country ?: "Botswana",
+                                roleBio = row.bio.orEmpty(),
+                                avatarResName = row.avatar_url.orEmpty(),
+                                coverUrl = row.cover_url.orEmpty(),
+                                isOnline = row.is_online,
+                                hasStory = false,
+                                mutualCount = 0,
+                                isAdded = false,
+                                linkedChatId = "chat_${row.id}",
+                                isVerified = row.is_verified == true || row.verified == true,
+                                public_key = row.public_key.orEmpty()
+                            )
+                        }
                     }
                 }
                 if (resolved != null) {
@@ -7337,7 +7348,9 @@ fun WaveRoomFullScreen(
                                         avatarResName = peep.avatarResName,
                                         name = peep.name,
                                         size = 32.dp,
-                                        isOnline = peep.isOnline
+                                        isOnline = peep.isOnline,
+                                        ownerId = peep.id,
+                                        isConnectedPeep = peep.isAdded
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -7609,7 +7622,8 @@ fun WaveRoomFullScreen(
                 onRequestLiveCoverPreview = { stream -> viewModel?.requestLiveCoverPreview(stream) },
                 onJoinLiveStream = { stream -> viewModel?.joinLiveStream(stream) },
                 onUploadCoverPhoto = { uri -> viewModel?.uploadAndSaveCoverPhoto(context, uri) },
-                onRemoveCoverPhoto = { viewModel?.removeCoverPhoto() }
+                onRemoveCoverPhoto = { viewModel?.removeCoverPhoto() },
+                deletedAccountIds = waveDeletedAccountIds
             )
         }
 
@@ -8136,6 +8150,7 @@ fun WaveRoomFullScreen(
                     messageToForward = previewMsg,
                     allChats = forwardTargetChats,
                     isDarkMode = isDarkMode,
+                    deletedAccountIds = waveDeletedAccountIds,
                     onClose = { pendingForwardWaveItem = null },
                     onForwardToChats = { targetChats ->
                         viewModel?.forwardWavePostToChats(
@@ -10942,7 +10957,9 @@ fun ShareWaveFullScreen(
                                         avatarResName = peep.avatarResName,
                                         name = peep.name,
                                         size = 42.dp,
-                                        isOnline = peep.isOnline
+                                        isOnline = peep.isOnline,
+                                        ownerId = peep.id,
+                                        isConnectedPeep = peep.isAdded
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {

@@ -1205,6 +1205,7 @@ data class Profile(
     val is_official: Boolean? = false,
     val is_owner: Boolean? = false,
     val is_banned: Boolean? = false,
+    val is_deleted: Boolean? = false,
     val banned_until: String? = null,
     val verified_until: String? = null,
     val verified_since: String? = null,

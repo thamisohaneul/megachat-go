@@ -236,6 +236,10 @@ object SmartMediaCacheManager {
             }
         }
         val safeEntityKey = entityKey.trim()
+        if (safeEntityKey.startsWith("avatar_")) {
+            val ownerId = safeEntityKey.removePrefix("avatar_")
+            com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(cleanUrl, ownerId)
+        }
         if (safeEntityKey.isNotBlank()) {
             val previous = entityUrlRegistry.put(safeEntityKey, normUrl to cleanVersion)
             if (previous != null && (previous.first != normUrl || (cleanVersion.isNotBlank() && previous.second != cleanVersion))) {
@@ -272,7 +276,10 @@ object SmartMediaCacheManager {
         mediaCategory: CachedMediaCategory? = null,
         isOwnProfileMedia: Boolean = false,
         sizePx: Int? = null,
-        memoryCacheSuffix: String = ""
+        memoryCacheSuffix: String = "",
+        avatarOwnerId: String? = null,
+        viewerId: String? = null,
+        privacyValue: String? = null
     ): ImageRequest {
         val appCtx = context.applicationContext
         ensureIndexLoaded(appCtx)
@@ -295,10 +302,26 @@ object SmartMediaCacheManager {
             urlUpdatedAtRegistry[normUrl] = effectiveUpdated
         }
         val versionedKey = buildVersionedCacheKey(trimmed, effectiveUpdated)
+        val isAvatarEntry = resolvedCategory == CachedMediaCategory.AVATAR ||
+            resolvedCategory == CachedMediaCategory.OWN_AVATAR ||
+            bucket == SupabaseMediaBucket.AVATARS
+        val privacyScopedKey = if (isAvatarEntry && versionedKey.isNotBlank()) {
+            val cleanViewer = com.example.network.ProfilePicturePrivacyRegistry.cleanId(
+                viewerId ?: com.example.network.ProfilePicturePrivacyRegistry.currentViewerId
+            ).ifBlank { "anon" }
+            val cleanOwner = com.example.network.ProfilePicturePrivacyRegistry.cleanId(
+                avatarOwnerId ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(trimmed)
+            ).ifBlank { "unknown" }
+            val effectivePrivacy = privacyValue?.takeIf { it.isNotBlank() }
+                ?: com.example.network.ProfilePicturePrivacyRegistry.privacyKeyForOwner(cleanOwner)
+            "$versionedKey|vw=$cleanViewer|ow=$cleanOwner|pv=$effectivePrivacy"
+        } else {
+            versionedKey
+        }
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             recordAccess(
                 context = appCtx,
-                cacheKey = versionedKey,
+                cacheKey = privacyScopedKey,
                 normalizedUrl = normUrl,
                 updatedAt = effectiveUpdated,
                 bucket = bucket,
@@ -313,7 +336,7 @@ object SmartMediaCacheManager {
             trimmed
         }
         val memKey = buildString {
-            append(versionedKey)
+            append(privacyScopedKey)
             if (sizePx != null && sizePx > 0) append("_${sizePx}")
             if (memoryCacheSuffix.isNotBlank()) append(memoryCacheSuffix)
         }
@@ -326,7 +349,7 @@ object SmartMediaCacheManager {
                 }
             }
             .memoryCacheKey(memKey.ifBlank { null })
-            .diskCacheKey(versionedKey.ifBlank { null })
+            .diskCacheKey(privacyScopedKey.ifBlank { null })
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
@@ -724,10 +747,57 @@ object SmartMediaCacheManager {
         }
     }
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearAvatarCache(context: Context, ownerId: String? = null) {
+        val appCtx = context.applicationContext
+        val cleanOwner = com.example.network.ProfilePicturePrivacyRegistry.cleanId(ownerId)
+        synchronized(lock) {
+            val loader = runCatching { Coil.imageLoader(appCtx) }.getOrNull()
+            val ownerMarker = if (cleanOwner.isNotBlank()) "|ow=$cleanOwner|" else null
+            val ownerUrlNorm = if (cleanOwner.isNotBlank()) {
+                entityUrlRegistry["avatar_$cleanOwner"]?.first
+                    ?: entityUrlRegistry["avatar_peep_$cleanOwner"]?.first
+            } else null
+            val keysToRemove = entries.entries.filter { (key, meta) ->
+                val isAvatarMeta = meta.category == CachedMediaCategory.AVATAR ||
+                    meta.category == CachedMediaCategory.OWN_AVATAR ||
+                    meta.bucket == SupabaseMediaBucket.AVATARS
+                if (ownerMarker != null) {
+                    key.contains(ownerMarker, ignoreCase = true) ||
+                        (!ownerUrlNorm.isNullOrBlank() && meta.normalizedUrl == ownerUrlNorm)
+                } else {
+                    isAvatarMeta || key.contains("|ow=")
+                }
+            }.map { it.key }
+            keysToRemove.forEach { k ->
+                entries.remove(k)
+                runCatching { loader?.diskCache?.remove(k) }
+            }
+            runCatching {
+                loader?.memoryCache?.keys?.filter { memKey ->
+                    val raw = memKey.key
+                    if (ownerMarker != null) {
+                        raw.contains(ownerMarker, ignoreCase = true) ||
+                            (!ownerUrlNorm.isNullOrBlank() && raw.startsWith(ownerUrlNorm))
+                    } else {
+                        raw.contains("|ow=") || raw.contains("/avatars/", ignoreCase = true)
+                    }
+                }?.forEach { k ->
+                    loader.memoryCache?.remove(k)
+                }
+            }
+            if (cleanOwner.isBlank()) {
+                runCatching { loader?.memoryCache?.clear() }
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class, coil.annotation.ExperimentalCoilApi::class)
     fun clearAllCachesOnLogout(context: Context) {
         val appCtx = context.applicationContext
         Log.d(TAG, "Clearing ALL SmartMediaCache (images, videos, index, Coil, SimpleCache) on logout/switch")
+        com.example.network.ProfilePicturePrivacyRegistry.clear()
+        com.example.ui.components.MegaNotificationHelper.clearAvatarBitmapCache()
         synchronized(lock) {
             entries.clear()
             urlUpdatedAtRegistry.clear()

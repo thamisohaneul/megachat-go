@@ -248,8 +248,8 @@ fun buildHighlightedPostText(
     highlightColor: Color = Color(0xFF3B82F6),
     isOwn: Boolean = false
 ): AnnotatedString {
-    val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
-    val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_.]+)""")
+    val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
+    val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_.]+)""")
     val linkColor = if (isOwn) Color(0xFFE9D5FF) else DeepPurplePrimary
 
     return buildAnnotatedString {
@@ -1717,6 +1717,16 @@ fun MegaSearchScreen(
     LaunchedEffect(Unit) {
         onSyncSupabase()
     }
+    val searchLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(searchLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                onSyncSupabase()
+            }
+        }
+        searchLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { searchLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var searchQuery by rememberSaveable(initialSearchQuery) { mutableStateOf(initialSearchQuery) }
     var dismissedAccountIds by remember { mutableStateOf(setOf<String>()) }
@@ -2289,6 +2299,35 @@ fun MegaSearchScreen(
                 .fillMaxSize()
                 .testTag("search_content_list")
         ) {
+            if (searchQuery.isNotBlank() &&
+                !isHashtagSearch &&
+                filteredAccounts.isEmpty() &&
+                filteredWaves.isEmpty() &&
+                megaChatPostsWithPhotos.isEmpty() &&
+                displayedSearchLives.isEmpty()
+            ) {
+                item(
+                    key = "search_no_results_item",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp, horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No results",
+                            color = secondaryTextColor,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = InterFontFamily,
+                            modifier = Modifier.testTag("search_no_results")
+                        )
+                    }
+                }
+            }
+
             // Section 1: Accounts matching search query (only shown when searching)
             if (searchQuery.isNotBlank() && filteredAccounts.isNotEmpty()) {
                 item(
@@ -2349,7 +2388,10 @@ fun MegaSearchScreen(
                                 avatarResName = visibleAvatar,
                                 name = account.name,
                                 size = 44.dp,
-                                isOnline = false
+                                isOnline = false,
+                                ownerId = account.id,
+                                isConnectedPeep = if (isSelf) true else account.isAdded,
+                                isOwnProfileMedia = isSelf
                             )
 
                             Spacer(modifier = Modifier.width(12.dp))
@@ -3120,7 +3162,7 @@ fun MegaPostDetailScreen(
         rawUploadedAvatar = rawAuthorAvatar,
         profilePicPrivacy = userProfile.profilePicPrivacy,
         excludedPeepIds = userProfile.excludedProfilePicPeepIds,
-        targetPeepId = matchedAuthorPeep.id,
+        targetPeepId = if (isSelfPost) userProfile.id else (matchedAuthorPeep.id.takeIf { it.isNotBlank() } ?: post.adminId),
         isFollowingOrFollower = if (isSelfPost) true else matchedAuthorPeep.isAdded
     )
     val isAuthorOnline = remember(isSelfPost, userProfile.ghostMode, matchedAuthorPeep.isOnline) {
@@ -4488,7 +4530,9 @@ fun MegaPostDetailScreen(
                                         avatarResName = peep.avatarResName,
                                         name = peep.name,
                                         size = 24.dp,
-                                        isOnline = peep.isOnline
+                                        isOnline = peep.isOnline,
+                                        ownerId = peep.id,
+                                        isConnectedPeep = peep.isAdded
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Column {
@@ -4542,7 +4586,9 @@ fun MegaPostDetailScreen(
                 avatarResName = userProfile.effectiveUploadedAvatar(),
                 name = userProfile.name,
                 size = 34.dp,
-                isOnline = true
+                isOnline = true,
+                ownerId = userProfile.id,
+                isOwnProfileMedia = true
             )
             Spacer(modifier = Modifier.width(8.dp))
             Box(
@@ -6282,6 +6328,7 @@ fun MegaNotificationsScreen(
                                 size = 46.dp,
                                 isOnline = false,
                                 useLogoFallback = true,
+                                ownerId = notif.actorId,
                                 modifier = Modifier.testTag("notification_message_right_avatar_${notif.id}")
                             )
                         } else if (notif.type == ActivityNotificationType.BROADCAST_MAINTENANCE ||
@@ -6788,6 +6835,7 @@ fun PostActivityPeepsSheet(
                                 size = 44.dp,
                                 isOnline = false,
                                 useLogoFallback = true,
+                                ownerId = peepItem.id,
                                 modifier = Modifier.testTag("peep_avatar_${peepItem.id}")
                             )
                             Spacer(modifier = Modifier.width(12.dp))

@@ -59,6 +59,7 @@ fun isInternalMegaChatUrl(rawUrl: String): Boolean {
     val clean = rawUrl.trim().lowercase()
     return clean.startsWith("/") ||
         clean.startsWith("megachat://") ||
+        clean.startsWith("megachatgo://") ||
         clean.startsWith("#") ||
         clean.contains("megachat.app") ||
         clean.contains("megachatgo.app") ||
@@ -169,7 +170,7 @@ fun LinkifiedText(
     val effectiveMentionClick = onMentionClick ?: ambientMentionClick
 
     val urlPattern = remember {
-        Regex("""(https?://[^\s]+|www\.[^\s]+|megachat://[^\s]+|megachat\.app/[^\s]+|megachatgo\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
+        Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachatgo\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
     }
     val mentionRegex = remember {
         Regex("""(@[A-Za-z0-9_.]+)""")
@@ -217,7 +218,7 @@ fun LinkifiedText(
         badgeDirectory
     ) {
         buildAnnotatedString {
-            val combinedRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat://[^\s]+|megachat\.app/[^\s]+|megachatgo\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_]+)""")
+            val combinedRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachatgo\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_]+)""")
             var lastIdx = 0
             val matches = combinedRegex.findAll(text)
 

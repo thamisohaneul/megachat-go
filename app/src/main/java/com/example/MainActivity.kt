@@ -492,24 +492,15 @@ class MainActivity : ComponentActivity() {
             MegaChatGoApp(megaViewModel = megaViewModel, initialDeepLink = initialDeepLink ?: "")
         }
 
-        // 1. Ask permission Android 10+
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
-            }
-        }
-
-        // 2. Create channel for status panel
+        // Create channel for status panel
         val channel = NotificationChannel("megachat_all", "MegaChat Go", NotificationManager.IMPORTANCE_HIGH)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-
-        // 3. Save FCM token to YOUR push_subscriptions table
-        savePushToken()
     }
 
     fun extractDeepLinkFromIntent(intent: android.content.Intent?): String? {
         intent?.getStringExtra("deep_link")?.let { if (it.isNotBlank()) return it }
         intent?.getStringExtra("link_url")?.let { if (it.isNotBlank()) return it }
+        intent?.getStringExtra("linkUrl")?.let { if (it.isNotBlank()) return it }
         intent?.data?.let { uri ->
             val postIdParam = uri.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
                 ?: uri.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
@@ -534,16 +525,23 @@ class MainActivity : ComponentActivity() {
     private fun parseIntentToInternalLink(intent: android.content.Intent?): String? {
         val rawPath = extractDeepLinkFromIntent(intent)?.trim().orEmpty()
         if (rawPath.isBlank() || rawPath == "/") {
-            val extraWaveId = intent?.getStringExtra("wave_id")?.trim().orEmpty()
+            val extraWaveId = (intent?.getStringExtra("wave_id") ?: intent?.getStringExtra("waveId"))?.trim().orEmpty()
             if (extraWaveId.isNotBlank()) {
                 val notifAction = intent?.getStringExtra("notification_action").orEmpty().trim()
                 val extraPostId = if (notifAction.equals("view_wave", ignoreCase = true)) {
-                    intent?.getStringExtra("post_id")?.trim().orEmpty()
+                    (intent?.getStringExtra("post_id") ?: intent?.getStringExtra("postId"))?.trim().orEmpty()
                 } else ""
                 return if (extraPostId.isNotBlank()) "/wave/$extraWaveId#post=$extraPostId" else "/wave/$extraWaveId"
             }
-            val extraChatId = intent?.getStringExtra("chat_id")?.trim().orEmpty()
-            return if (extraChatId.isNotBlank()) "/chat/$extraChatId" else null
+            val fallbackChatLink = resolveNotificationChatFallbackLink(
+                intent = intent,
+                myUserId = EncryptedPrefs(this).get("current_uid").orEmpty()
+                    .ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+            )
+            if (!fallbackChatLink.isNullOrBlank()) {
+                return fallbackChatLink
+            }
+            return null
         }
         val path = if (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true)) {
             runCatching {
@@ -763,6 +761,39 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun resolveNotificationChatFallbackLink(intent: Intent?, myUserId: String): String? {
+            if (intent == null) return null
+            val extraChatId = (intent.getStringExtra("chat_id") ?: intent.getStringExtra("chatId"))?.trim().orEmpty()
+            if (extraChatId.isNotBlank()) return "/chat/$extraChatId"
+
+            val rawType = intent.getStringExtra("type")?.trim()?.lowercase().orEmpty()
+            val isNonChat = rawType == "wave" ||
+                rawType == "wave_mention" ||
+                rawType == "post" ||
+                rawType == "new_post" ||
+                rawType == "live" ||
+                rawType == "live_stream" ||
+                rawType == "verified" ||
+                rawType == "verification" ||
+                rawType == "verify_reminder" ||
+                rawType == "warning" ||
+                rawType == "banned"
+            if (isNonChat) return null
+
+            val peerId = (intent.getStringExtra("peer_user_id")
+                ?: intent.getStringExtra("sender_id")
+                ?: intent.getStringExtra("senderId"))
+                ?.trim()
+                .orEmpty()
+            val cleanMyId = myUserId.trim()
+            if (peerId.isNotBlank() && cleanMyId.isNotBlank()) {
+                val s1 = SupabaseClient.ensureValidUuidString(cleanMyId)
+                val s2 = SupabaseClient.ensureValidUuidString(peerId)
+                return "/chat/chat_${listOf(s1, s2).sorted().joinToString("_")}"
+            }
+            return null
+        }
+
         fun createJoinLiveIntent(
             context: android.content.Context,
             liveId: String,
@@ -877,6 +908,9 @@ fun MegaChatGoApp(
         hasPromptedNotification.value = true
         if (isGranted) {
             megaViewModel.showToast("Notifications enabled! 🔔")
+            if (userProfile.isAuthenticated) {
+                megaViewModel.registerCurrentDevicePushToken(userProfile.id.takeIf { it.isNotBlank() }, source = "notif_perm_granted")
+            }
             MegaNotificationHelper.postAppNotification(
                 context = context,
                 title = "Lyno • MegaChat Go",
@@ -885,6 +919,11 @@ fun MegaChatGoApp(
                 notificationId = 1001,
                 showInAppHeadsUp = false
             )
+        } else {
+            android.util.Log.i("PUSH_REG", "POST_NOTIFICATIONS denied; push token registration remains active")
+            if (userProfile.isAuthenticated) {
+                megaViewModel.registerCurrentDevicePushToken(userProfile.id.takeIf { it.isNotBlank() }, source = "notif_perm_denied_ensure")
+            }
         }
         checkFullScreenIntentFirstOpen()
     }
@@ -964,13 +1003,23 @@ fun MegaChatGoApp(
                 // Fallback to searching saved accounts if ID is blank but authenticated
                 savedAccounts.find { it.handle == userProfile.handle }?.id ?: ""
             }
-            
             if (uid.isNotBlank()) {
                 // Set online immediately
                 megaViewModel.setOnlineStatus(uid)
-                
-                // Save push notification subscription to Supabase push_subscriptions table
-                SupabaseClient.savePushToken(context, uid)
+            }
+            // Always register current device FCM push token unconditionally (POST_NOTIFICATIONS denied must NOT block)
+            megaViewModel.registerCurrentDevicePushToken(
+                overrideUserId = uid.takeIf { it.isNotBlank() },
+                source = "main_activity_auth_effect"
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val hasNotifPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasNotifPerm) {
+                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
     }
@@ -1003,6 +1052,107 @@ fun MegaChatGoApp(
     val followerIds by megaViewModel.followerIds.collectAsStateWithLifecycle()
     val followsPairs by megaViewModel.followsPairs.collectAsStateWithLifecycle()
     val searchResults by megaViewModel.searchResults.collectAsStateWithLifecycle()
+
+    LaunchedEffect(
+        userProfile.isAuthenticated,
+        userProfile.id,
+        peeps.size,
+        mainChats.size,
+        messageRequests.size,
+        stories.size,
+        channels.size,
+        updatePosts.size,
+        feedPosts.size,
+        postComments.size,
+        activityNotifications.size,
+        searchResults.size,
+        followerIds.size,
+        followsPairs.size
+    ) {
+        val viewerId = userProfile.id
+        if (userProfile.isAuthenticated && viewerId.isNotBlank()) {
+            com.example.network.ProfilePicturePrivacyRegistry.currentViewerId =
+                com.example.network.ProfilePicturePrivacyRegistry.cleanId(viewerId)
+            val allOwnerIds = buildSet<String> {
+                peeps.forEach { p ->
+                    add(p.id)
+                    com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(p.avatarResName, p.id)
+                }
+                mainChats.forEach { c ->
+                    if (!c.isGroup && !c.isAiBot) {
+                        val pid = com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(c.id, viewerId)
+                        if (pid.isNotBlank()) {
+                            add(pid)
+                            com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(c.avatarResName, pid)
+                        }
+                    }
+                }
+                messageRequests.forEach { r ->
+                    if (!r.isGroup && !r.isAiBot) {
+                        val pid = com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(r.id, viewerId)
+                        if (pid.isNotBlank()) {
+                            add(pid)
+                            com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(r.avatarResName, pid)
+                        }
+                    }
+                }
+                stories.forEach { s ->
+                    if (s.userId.isNotBlank()) {
+                        add(s.userId)
+                        com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(s.avatarResName, s.userId)
+                    }
+                }
+                channels.forEach { ch ->
+                    if (ch.adminId.isNotBlank()) add(ch.adminId)
+                }
+                updatePosts.forEach { p ->
+                    if (p.adminId.isNotBlank()) {
+                        add(p.adminId)
+                        com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(p.authorAvatarResName, p.adminId)
+                    }
+                }
+                feedPosts.forEach { p ->
+                    if (p.adminId.isNotBlank()) {
+                        add(p.adminId)
+                        com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(p.authorAvatarResName, p.adminId)
+                    }
+                }
+                postComments.values.forEach { list ->
+                    list.forEach { cm ->
+                        if (cm.userId.isNotBlank()) {
+                            add(cm.userId)
+                            com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(cm.authorAvatarResName, cm.userId)
+                        }
+                    }
+                }
+                activityNotifications.forEach { n ->
+                    if (n.actorId.isNotBlank()) {
+                        add(n.actorId)
+                        com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(n.actorAvatarResName, n.actorId)
+                    }
+                }
+                searchResults.forEach { sr ->
+                    if (sr.id.isNotBlank()) {
+                        add(sr.id)
+                        com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(sr.avatarResName, sr.id)
+                    }
+                }
+                addAll(followerIds)
+                followsPairs.forEach { (a, b) ->
+                    add(a)
+                    add(b)
+                }
+            }
+            com.example.network.ProfilePrivacyAndLikesApi.refreshViewerAvatarVisibilityCache(
+                viewerId = viewerId,
+                ownerIds = allOwnerIds,
+                context = context
+            )
+            com.example.network.ProfilePrivacyAndLikesApi.fetchMyProfilePicturePrivacy(viewerId).onSuccess { saved ->
+                com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(viewerId, saved)
+            }
+        }
+    }
 
     val chatSearchQuery by megaViewModel.chatSearchQuery.collectAsStateWithLifecycle()
     val channelSearchQuery by megaViewModel.channelSearchQuery.collectAsStateWithLifecycle()
@@ -1483,6 +1633,12 @@ fun MegaChatGoApp(
                         restoreState = true
                     }
                 }
+                MegaNavRoutes.ROUTE_AUTH -> {
+                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
                 else -> {
                     navController.navigate(route) { launchSingleTop = true }
                 }
@@ -1655,7 +1811,7 @@ fun MegaChatGoApp(
                 }
             } else {
                 coroutineScope.launch {
-                    val resolvedPeep = megaViewModel.resolveVerifiedPeepByHandle(cleanHandle)
+                    val resolvedPeep = megaViewModel.resolveVerifiedPeepByHandle(cleanHandle, includeDeleted = true)
                     if (resolvedPeep != null) {
                         navController.navigate(MegaNavRoutes.peepProfileRoute(resolvedPeep.id)) {
                             launchSingleTop = true
@@ -1679,7 +1835,8 @@ fun MegaChatGoApp(
         } else {
             val path = try {
                 val normalized = when {
-                    cleanUrl.startsWith("megachat://", ignoreCase = true) -> {
+                    cleanUrl.startsWith("megachat://", ignoreCase = true) ||
+                        cleanUrl.startsWith("megachatgo://", ignoreCase = true) -> {
                         val u = android.net.Uri.parse(cleanUrl)
                         "/${u.host.orEmpty()}${u.path.orEmpty()}".replace("//", "/")
                     }
@@ -2774,6 +2931,7 @@ fun MegaChatGoApp(
                             chatsLoadError = chatsLoadError,
                             activelyBannedUserIds = activelyBannedUserIds,
                             bannedUntilByUserId = bannedUntilByUserId,
+                            deletedAccountIds = deletedAccountIds,
                             onRefresh = {
                                 megaViewModel.triggerTabRefresh(MegaBottomTab.CHATS)
                                 megaViewModel.refreshUserWarningCounts()
@@ -3183,18 +3341,21 @@ fun MegaChatGoApp(
                         val requestedPeepId = backStackEntry.arguments?.getString("peepId")
                         val currentContext = LocalContext.current
                         val cleanRequestedPeepId = requestedPeepId?.removePrefix("peep_")?.trim().orEmpty()
+                        val cleanReqLookup = cleanRequestedPeepId
+                        var remoteResolvedPeep by remember(requestedPeepId) { mutableStateOf<PeepEntity?>(null) }
+                        var isTargetDeleted by remember(requestedPeepId, cleanRequestedPeepId) {
+                            mutableStateOf(
+                                cleanRequestedPeepId.isNotBlank() &&
+                                    (cleanRequestedPeepId in deletedAccountIds || "peep_$cleanRequestedPeepId" in deletedAccountIds)
+                            )
+                        }
                         LaunchedEffect(deletedAccountIds, cleanRequestedPeepId) {
                             if (cleanRequestedPeepId.isNotBlank() &&
                                 (cleanRequestedPeepId in deletedAccountIds || "peep_$cleanRequestedPeepId" in deletedAccountIds)
                             ) {
-                                android.widget.Toast.makeText(currentContext, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
-                                if (!navController.popBackStack()) {
-                                    navController.navigate(MegaNavRoutes.ROUTE_PEEPS)
-                                }
+                                isTargetDeleted = true
                             }
                         }
-                        val cleanReqLookup = requestedPeepId?.removePrefix("peep_")?.trim().orEmpty()
-                        var remoteResolvedPeep by remember(requestedPeepId) { mutableStateOf<PeepEntity?>(null) }
                         val localMatchedPeep = peeps.find {
                             it.id == requestedPeepId ||
                                 (cleanReqLookup.isNotBlank() && it.id.removePrefix("peep_").equals(cleanReqLookup, ignoreCase = true)) ||
@@ -3228,54 +3389,77 @@ fun MegaChatGoApp(
                         }
                         
                         LaunchedEffect(requestedPeepId) {
-                            if (localMatchedPeep == null && cleanReqLookup.isNotBlank()) {
+                            if (cleanReqLookup.isNotBlank()) {
                                 val row = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     if (com.example.network.SupabaseClient.isValidUuid(cleanReqLookup)) {
-                                        com.example.network.SupabaseClient.fetchProfileById(cleanReqLookup)
+                                        com.example.network.SupabaseClient.fetchProfileById(cleanReqLookup, forceRefresh = true)
                                     } else {
-                                        com.example.network.SupabaseClient.fetchProfileByUsername(cleanReqLookup)
+                                        com.example.network.SupabaseClient.fetchProfileByUsernameIncludingDeleted(cleanReqLookup)
                                     }
                                 }
-                                if (row != null && row.id.isNotBlank() && row.is_deleted != true) {
-                                    val resolvedUsername = row.username?.trim()?.removePrefix("@").orEmpty()
-                                    val resolvedName = (row.full_name ?: row.display_name).orEmpty().ifBlank { resolvedUsername.ifBlank { "User" } }
-                                    remoteResolvedPeep = PeepEntity(
-                                        id = row.id,
-                                        name = resolvedName,
-                                        handle = if (resolvedUsername.isNotBlank()) "@$resolvedUsername" else "@user",
-                                        city = row.location.orEmpty(),
-                                        roleBio = row.bio.orEmpty(),
-                                        avatarResName = row.avatar_url.orEmpty(),
-                                        isOnline = row.is_online,
-                                        hasStory = false,
-                                        mutualCount = 0,
-                                        isAdded = false,
-                                        linkedChatId = "",
-                                        isVerified = com.example.ui.theme.MegaPremiumHelper.isPremium(row) || row.is_verified == true || row.verified == true,
-                                        isOwner = row.is_owner == true,
-                                        public_key = row.public_key.orEmpty(),
-                                        lastSeenText = row.last_seen_text.orEmpty(),
-                                        coverUrl = row.cover_url.orEmpty(),
-                                        verifiedUntil = row.verified_until.orEmpty()
-                                    )
-                                } else {
-                                    android.widget.Toast.makeText(currentContext, "Profile not found", android.widget.Toast.LENGTH_SHORT).show()
+                                if (row?.is_deleted == true) {
+                                    megaViewModel.markAccountDeleted(row.id)
+                                    isTargetDeleted = true
+                                    return@LaunchedEffect
+                                }
+                                if (localMatchedPeep == null) {
+                                    if (row != null && row.id.isNotBlank()) {
+                                        val resolvedUsername = row.username?.trim()?.removePrefix("@").orEmpty()
+                                        val resolvedName = (row.full_name ?: row.display_name).orEmpty().ifBlank { resolvedUsername.ifBlank { "User" } }
+                                        remoteResolvedPeep = PeepEntity(
+                                            id = row.id,
+                                            name = resolvedName,
+                                            handle = if (resolvedUsername.isNotBlank()) "@$resolvedUsername" else "@user",
+                                            city = row.location.orEmpty(),
+                                            roleBio = row.bio.orEmpty(),
+                                            avatarResName = row.avatar_url.orEmpty(),
+                                            isOnline = row.is_online,
+                                            hasStory = false,
+                                            mutualCount = 0,
+                                            isAdded = false,
+                                            linkedChatId = "",
+                                            isVerified = com.example.ui.theme.MegaPremiumHelper.isPremium(row) || row.is_verified == true || row.verified == true,
+                                            isOwner = row.is_owner == true,
+                                            public_key = row.public_key.orEmpty(),
+                                            lastSeenText = row.last_seen_text.orEmpty(),
+                                            coverUrl = row.cover_url.orEmpty(),
+                                            verifiedUntil = row.verified_until.orEmpty()
+                                        )
+                                    } else if (!isTargetDeleted) {
+                                        android.widget.Toast.makeText(currentContext, "Profile not found", android.widget.Toast.LENGTH_SHORT).show()
+                                        if (!navController.popBackStack()) {
+                                            navController.navigate(MegaNavRoutes.ROUTE_PEEPS) {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                        return@LaunchedEffect
+                                    }
+                                }
+                            }
+                            if (!isTargetDeleted) {
+                                requestedPeepId?.let { id ->
+                                    com.example.data.FollowCache.get(currentContext, id)?.let { cached ->
+                                        followersCount = cached.followers
+                                        followingCount = cached.following
+                                    }
+                                    followersCount = megaViewModel.getFollowersCount(id)
+                                    followingCount = megaViewModel.getFollowingCount(id)
+                                }
+                            }
+                        }
+
+                        if (isTargetDeleted) {
+                            com.example.ui.screens.UnavailableAccountProfileScreen(
+                                isDarkMode = userProfile.isDarkMode,
+                                onBack = {
                                     if (!navController.popBackStack()) {
                                         navController.navigate(MegaNavRoutes.ROUTE_PEEPS) {
                                             launchSingleTop = true
                                         }
                                     }
-                                    return@LaunchedEffect
                                 }
-                            }
-                            requestedPeepId?.let { id ->
-                                com.example.data.FollowCache.get(currentContext, id)?.let { cached ->
-                                    followersCount = cached.followers
-                                    followingCount = cached.following
-                                }
-                                followersCount = megaViewModel.getFollowersCount(id)
-                                followingCount = megaViewModel.getFollowingCount(id)
-                            }
+                            )
+                            return@composable
                         }
 
                         ProfileScreen(
@@ -3349,7 +3533,8 @@ fun MegaChatGoApp(
                             onRemoveCoverPhoto = { megaViewModel.removeCoverPhoto() },
                             onAddToStoryFromPost = { post -> megaViewModel.sharePostToStory(post) },
                             activelyBannedUserIds = activelyBannedUserIds,
-                            bannedUntilByUserId = bannedUntilByUserId
+                            bannedUntilByUserId = bannedUntilByUserId,
+                            deletedAccountIds = deletedAccountIds
                         )
                     }
 
@@ -3369,7 +3554,7 @@ fun MegaChatGoApp(
 
                         LaunchedEffect(targetUsername) {
                             isResolvingProfile = true
-                            val resolved = megaViewModel.resolveVerifiedPeepByHandle(targetUsername)
+                            val resolved = megaViewModel.resolveVerifiedPeepByHandle(targetUsername, includeDeleted = true)
                             verifiedPeep = resolved
                             isResolvingProfile = false
                             if (resolved == null) {
@@ -3396,6 +3581,23 @@ fun MegaChatGoApp(
                             return@composable
                         }
 
+                        val cleanTargetPeepId = targetPeep.id.removePrefix("peep_").trim()
+                        val isTargetDeleted = cleanTargetPeepId.isNotBlank() &&
+                            (cleanTargetPeepId in deletedAccountIds || "peep_$cleanTargetPeepId" in deletedAccountIds)
+                        if (isTargetDeleted) {
+                            com.example.ui.screens.UnavailableAccountProfileScreen(
+                                isDarkMode = userProfile.isDarkMode,
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_PEEPS) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
+                            )
+                            return@composable
+                        }
+
                         var followersCount by remember(targetUsername, targetPeep.id) {
                             val cached = com.example.data.FollowCache.get(currentContext, targetPeep.id)
                             mutableStateOf<Long?>(cached?.followers)
@@ -3403,18 +3605,6 @@ fun MegaChatGoApp(
                         var followingCount by remember(targetUsername, targetPeep.id) {
                             val cached = com.example.data.FollowCache.get(currentContext, targetPeep.id)
                             mutableStateOf<Long?>(cached?.following)
-                        }
-
-                        val cleanTargetPeepId = targetPeep.id.removePrefix("peep_").trim()
-                        LaunchedEffect(deletedAccountIds, cleanTargetPeepId) {
-                            if (cleanTargetPeepId.isNotBlank() &&
-                                (cleanTargetPeepId in deletedAccountIds || "peep_$cleanTargetPeepId" in deletedAccountIds)
-                            ) {
-                                android.widget.Toast.makeText(currentContext, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
-                                if (!navController.popBackStack()) {
-                                    navController.navigate(MegaNavRoutes.ROUTE_PEEPS)
-                                }
-                            }
                         }
 
                         LaunchedEffect(targetPeep.id) {
@@ -3434,6 +3624,7 @@ fun MegaChatGoApp(
                             viewedPeep = targetPeep,
                             activelyBannedUserIds = activelyBannedUserIds,
                             bannedUntilByUserId = bannedUntilByUserId,
+                            deletedAccountIds = deletedAccountIds,
                             onBackFromPeepProfile = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_PEEPS)
@@ -3846,10 +4037,14 @@ fun MegaChatGoApp(
                             currentUserId = userProfile.id,
                             isOwner = userProfile.isOwner,
                             isMuted = officialMuteState.muted,
+                            isPinned = officialMuteState.pinned,
                             isDarkMode = userProfile.isDarkMode,
                             isDataSaverEnabled = userProfile.isDataSaverEnabled,
                             normalChatsForForward = mainChats,
                             onToggleMute = { megaViewModel.toggleOfficialMute() },
+                            onTogglePin = { megaViewModel.toggleOfficialPin() },
+                            onProfileUpdated = { updated -> megaViewModel.onOfficialProfileUpdated(updated) },
+                            onSettingsUpdated = { updated -> megaViewModel.onOfficialSettingsUpdated(updated) },
                             onSendAnnouncement = { body, mediaUri, mediaType, durationSec, onProgress ->
                                 megaViewModel.sendOfficialAnnouncement(body, mediaUri, mediaType, durationSec, onProgress)
                             },
@@ -4241,6 +4436,11 @@ fun MegaChatGoApp(
                             savedAccounts = savedAccounts,
                             bannedAccountStates = savedAccountBanStates,
                             onSelectAccount = { account ->
+                                val cleanAccountId = account.id.removePrefix("peep_").trim()
+                                if (cleanAccountId.isNotBlank() && (cleanAccountId in deletedAccountIds || "peep_$cleanAccountId" in deletedAccountIds)) {
+                                    megaViewModel.showToast("This account is unavailable.")
+                                    return@LoggedInAccountsScreen
+                                }
                                 val cachedBan = savedAccountBanStates[account.id.trim().lowercase()]
                                     ?: savedAccountBanStates["@${account.handle.trim().removePrefix("@").lowercase()}"]
                                 val stillBanned = !account.isOwner && cachedBan != null &&
@@ -4254,6 +4454,10 @@ fun MegaChatGoApp(
                                     return@LoggedInAccountsScreen
                                 }
                                 megaViewModel.switchToAccount(account)
+                                val handleKey = "@${account.handle.trim().removePrefix("@").lowercase()}"
+                                if (cleanAccountId in deletedAccountIds || handleKey in deletedAccountIds) {
+                                    return@LoggedInAccountsScreen
+                                }
                                 megaViewModel.selectTab(MegaBottomTab.UPDATES)
                                 navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
                                     popUpTo(0) { inclusive = true }
@@ -4440,36 +4644,6 @@ fun MegaChatGoApp(
                         }
 
                         if (resolvedChat != null) {
-                            val rememberedPeerId = remember(resolvedChat.id, peeps) {
-                                if (!resolvedChat.isGroup && !resolvedChat.isAiBot) {
-                                    val matched = peeps.find {
-                                        it.linkedChatId == resolvedChat.id ||
-                                            it.id == resolvedChat.id ||
-                                            (userProfile.id.isNotBlank() && it.id.isNotBlank() && megaViewModel.getChatId(userProfile.id, it.id) == resolvedChat.id) ||
-                                            (resolvedChat.handle.isNotBlank() && it.handle.equals(resolvedChat.handle, ignoreCase = true))
-                                    }
-                                    matched?.id?.removePrefix("peep_")?.trim().orEmpty()
-                                } else ""
-                            }
-                            LaunchedEffect(deletedAccountIds, resolvedChat.id, rememberedPeerId) {
-                                if (!resolvedChat.isGroup && !resolvedChat.isAiBot) {
-                                    val isPeerDeleted = deletedAccountIds.any { delId ->
-                                        val cleanDel = delId.removePrefix("peep_").trim()
-                                        cleanDel.isNotBlank() &&
-                                            !cleanDel.equals(userProfile.id, ignoreCase = true) &&
-                                            (cleanDel == rememberedPeerId || resolvedChat.id.contains(cleanDel, ignoreCase = true))
-                                    }
-                                    if (isPeerDeleted) {
-                                        android.widget.Toast.makeText(context, "This account is no longer available", android.widget.Toast.LENGTH_SHORT).show()
-                                        megaViewModel.closeChatRoom()
-                                        if (!navController.popBackStack()) {
-                                            navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
-                                                launchSingleTop = true
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             LaunchedEffect(resolvedChat.id) {
                                 if (activeChatId != resolvedChat.id) {
                                     megaViewModel.openChatRoom(resolvedChat.id)
@@ -4683,7 +4857,7 @@ fun MegaChatGoApp(
                             onCompleteAuth = { phone, name, bio, avatar ->
                                 megaViewModel.completePhoneAuth(phone, name, bio, avatar) { success ->
                                     if (success) {
-                                        SupabaseClient.savePushToken(context)
+                                        megaViewModel.registerCurrentDevicePushToken()
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)
                                         navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
                                             popUpTo(0) { inclusive = true }
@@ -4725,7 +4899,6 @@ fun MegaChatGoApp(
                                     email = email,
                                     password = password,
                                     onSuccess = { profile ->
-                                        SupabaseClient.savePushToken(ctx, profile.id)
                                         android.widget.Toast.makeText(ctx, "Logged in as ${profile.full_name}", android.widget.Toast.LENGTH_LONG).show()
                                         onSuccess(profile)
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)

@@ -73,7 +73,7 @@ object PostShareLinkHelper {
     private val secureRandom = SecureRandom()
 
     private val postUrlRegex = Regex(
-        pattern = """(?:(?:https?://)?(?:www\.)?(?:megachat\.app|megachatgo\.app|megachatgo\.vercel\.app)|megachat://)(/(?:s|share|p|post)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?|/@[A-Za-z0-9_.]+/p/[A-Za-z0-9_-]+|(?:s|share|p|post)/[A-Za-z0-9_-]+)(?:\?[^\s]*)?""",
+        pattern = """(?:(?:https?://)?(?:www\.)?(?:megachat\.app|megachatgo\.app|megachatgo\.vercel\.app)|megachat(?:go)?://)(/(?:s|share|p|post)/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)?|/@[A-Za-z0-9_.]+/p/[A-Za-z0-9_-]+|(?:s|share|p|post)/[A-Za-z0-9_-]+)(?:\?[^\s]*)?""",
         option = RegexOption.IGNORE_CASE
     )
 
@@ -121,13 +121,14 @@ object PostShareLinkHelper {
         if (cleanUrl.isBlank()) return null
         val lower = cleanUrl.lowercase()
         val isSupportedDomainOrScheme = lower.startsWith("megachat://") ||
+            lower.startsWith("megachatgo://") ||
             lower.contains("megachat.app/") ||
             lower.contains("megachatgo.app/") ||
             lower.contains("megachatgo.vercel.app/")
         if (!isSupportedDomainOrScheme) return null
 
         val pathPart = when {
-            lower.startsWith("megachat://") -> "/" + cleanUrl.substringAfter("://").trimStart('/')
+            lower.startsWith("megachat://") || lower.startsWith("megachatgo://") -> "/" + cleanUrl.substringAfter("://").trimStart('/')
             lower.contains("://") -> "/" + cleanUrl.substringAfter("://").substringAfter("/", "").trimStart('/')
             else -> "/" + cleanUrl.substringAfter("/", "").trimStart('/')
         }.substringBefore("?").substringBefore("#")

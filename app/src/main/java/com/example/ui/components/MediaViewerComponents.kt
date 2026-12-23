@@ -329,7 +329,9 @@ fun FullScreenMediaViewerModal(
     getItemLikesCount: (ViewableMediaItem) -> Int = { likesCount },
     onToggleItemLike: (ViewableMediaItem) -> Unit = { onToggleLike() },
     onAddToStory: ((ViewableMediaItem) -> Unit)? = null,
-    showTextOverlay: Boolean = false
+    showTextOverlay: Boolean = false,
+    isOwnProfilePicture: Boolean = false,
+    canShowProfilePicLikes: Boolean = true
 ) {
     val context = LocalContext.current
     val mediaList = remember(items, item) {
@@ -880,35 +882,70 @@ fun FullScreenMediaViewerModal(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Like button showing counts
-                        Button(
-                            onClick = { onToggleItemLike(currentItem) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (currentLiked) Color(0xFFEC4899) else Color.White.copy(alpha = 0.14f),
-                                contentColor = Color.White
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("viewer_like_button")
-                        ) {
-                            Icon(
-                                imageVector = if (currentLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = "Like",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (currentLikesCount == 1) "1 Like" else "$currentLikesCount Likes",
-                                fontFamily = InterFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = Color.White,
-                                modifier = Modifier.testTag("viewer_like_count")
-                            )
+                        // Like button / count
+                        if (currentItem.isProfilePicture && !canShowProfilePicLikes) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        } else if (currentItem.isProfilePicture && isOwnProfilePicture) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("viewer_like_count_readonly")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (currentLikesCount > 0) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                        contentDescription = "Profile picture likes",
+                                        tint = if (currentLikesCount > 0) Color(0xFFEC4899) else Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (currentLikesCount == 1) "1 Like" else "$currentLikesCount Likes",
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color.White,
+                                        modifier = Modifier.testTag("viewer_like_count")
+                                    )
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = { onToggleItemLike(currentItem) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (currentLiked) Color(0xFFEC4899) else Color.White.copy(alpha = 0.14f),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("viewer_like_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (currentLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                    contentDescription = "Like",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (currentLikesCount == 1) "1 Like" else "$currentLikesCount Likes",
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = Color.White,
+                                    modifier = Modifier.testTag("viewer_like_count")
+                                )
+                            }
                         }
 
                         // Download button which saves to gallery

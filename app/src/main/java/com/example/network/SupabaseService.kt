@@ -452,6 +452,7 @@ interface SupabasePostgrestApi {
     @GET("rest/v1/profiles")
     suspend fun fetchProfiles(
         @Query("select") select: String = PROFILE_COLUMNS,
+        @Query("or") notDeleted: String? = "(is_deleted.eq.false,is_deleted.is.null)",
         @Query("limit") limit: Int = 500
     ): List<SupabaseProfileRow>
 
@@ -459,6 +460,7 @@ interface SupabasePostgrestApi {
     suspend fun findProfileByUsername(
         @Query("username") usernameQuery: String,
         @Query("select") select: String = PROFILE_COLUMNS,
+        @Query("or") notDeleted: String? = "(is_deleted.eq.false,is_deleted.is.null)",
         @Query("limit") limit: Int = 1
     ): List<SupabaseProfileRow>
 
@@ -473,6 +475,7 @@ interface SupabasePostgrestApi {
     suspend fun findProfileByFullName(
         @Query("full_name") fullNameQuery: String,
         @Query("select") select: String = PROFILE_COLUMNS,
+        @Query("or") notDeleted: String? = "(is_deleted.eq.false,is_deleted.is.null)",
         @Query("limit") limit: Int = 1
     ): List<SupabaseProfileRow>
 
@@ -650,6 +653,10 @@ object SupabaseClient {
     var lastInsertError: String? = null
 
     private val tokenRefreshMutex = Mutex()
+    private val pushTokenMutex = Mutex()
+
+    @Volatile
+    var lastPushRegistrationError: String? = null
     private val appStartStoryCleanupDone = java.util.concurrent.atomic.AtomicBoolean(false)
     private val waveTextIdToRemoteUuid = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val remoteUuidToWaveTextId = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -3712,15 +3719,25 @@ object SupabaseClient {
         }
     }
 
-    suspend fun fetchProfileByUsername(rawUsername: String): SupabaseProfileRow? = withContext(Dispatchers.IO) {
+    suspend fun fetchProfileByUsername(rawUsername: String): SupabaseProfileRow? =
+        fetchProfileByUsernameInternal(rawUsername = rawUsername, includeDeleted = false)
+
+    suspend fun fetchProfileByUsernameIncludingDeleted(rawUsername: String): SupabaseProfileRow? =
+        fetchProfileByUsernameInternal(rawUsername = rawUsername, includeDeleted = true)
+
+    private suspend fun fetchProfileByUsernameInternal(
+        rawUsername: String,
+        includeDeleted: Boolean
+    ): SupabaseProfileRow? = withContext(Dispatchers.IO) {
         val clean = rawUsername.trim().trimStart('@').trim()
         if (clean.isBlank()) return@withContext null
         val service = api ?: return@withContext null
-        val minimalCols = "id,username,full_name,avatar_url"
+        val minimalCols = "id,username,full_name,avatar_url,is_deleted"
+        val notDeletedFilter = if (includeDeleted) null else "(is_deleted.eq.false,is_deleted.is.null)"
         fun matchValidRow(rows: List<SupabaseProfileRow>): SupabaseProfileRow? {
             return rows.firstOrNull { row ->
                 row.id.isNotBlank() &&
-                    row.is_deleted != true &&
+                    (includeDeleted || row.is_deleted != true) &&
                     row.username?.trim()?.trimStart('@').equals(clean, ignoreCase = true)
             }
         }
@@ -3730,12 +3747,14 @@ object SupabaseClient {
                     service.findProfileByUsername(
                         usernameQuery = "ilike.$clean",
                         select = SupabasePostgrestApi.PROFILE_COLUMNS,
+                        notDeleted = notDeletedFilter,
                         limit = 5
                     )
                 ) ?: matchValidRow(
                     service.findProfileByUsername(
                         usernameQuery = "ilike.@$clean",
                         select = SupabasePostgrestApi.PROFILE_COLUMNS,
+                        notDeleted = notDeletedFilter,
                         limit = 5
                     )
                 )
@@ -3744,16 +3763,22 @@ object SupabaseClient {
                     service.findProfileByUsername(
                         usernameQuery = "ilike.$clean",
                         select = minimalCols,
+                        notDeleted = notDeletedFilter,
                         limit = 5
                     )
                 ) ?: matchValidRow(
                     service.findProfileByUsername(
                         usernameQuery = "ilike.@$clean",
                         select = minimalCols,
+                        notDeleted = notDeletedFilter,
                         limit = 5
                     )
                 )
-            }.getOrNull()?.also { cacheProfilePrivacy(it) }
+            }.getOrNull()?.also { row ->
+                if (row.is_deleted != true) {
+                    cacheProfilePrivacy(row)
+                }
+            }
         }
     }
 
@@ -3761,21 +3786,21 @@ object SupabaseClient {
         val clean = rawFullName.trim()
         if (clean.isBlank()) return@withContext null
         val service = api ?: return@withContext null
-        val publicCols = "id,username,public_key,full_name,display_name,avatar_url,cover_url,bio,location,is_online,last_seen,last_seen_text,is_verified,is_private,is_private_account,ghost_mode,profile_qr_link,profile_qr_code,qr_updated_at,updated_at"
-        val minimalCols = "id,username,full_name,avatar_url"
+        val publicCols = "id,username,public_key,full_name,display_name,avatar_url,cover_url,bio,location,is_online,last_seen,last_seen_text,is_verified,is_private,is_private_account,ghost_mode,profile_qr_link,profile_qr_code,qr_updated_at,updated_at,is_deleted"
+        val minimalCols = "id,username,full_name,avatar_url,is_deleted"
         withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
             runCatching {
                 service.findProfileByFullName(
                     fullNameQuery = "ilike.$clean",
                     select = publicCols,
                     limit = 1
-                ).firstOrNull()
+                ).firstOrNull { it.is_deleted != true }
             }.recoverCatching {
                 service.findProfileByFullName(
                     fullNameQuery = "ilike.$clean",
                     select = minimalCols,
                     limit = 1
-                ).firstOrNull()
+                ).firstOrNull { it.is_deleted != true }
             }.getOrNull()?.also { cacheProfilePrivacy(it) }
         }
     }
@@ -3828,18 +3853,26 @@ object SupabaseClient {
         if (clean.isBlank()) return@withContext null
         withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
             runCatching {
-                val exact = from("profiles").select("id") {
-                    filter { eq("username", clean) }
+                val exact = from("profiles").select("id,is_deleted") {
+                    filter {
+                        eq("username", clean)
+                        notTrue("is_deleted")
+                    }
                     limit(1)
                 }.decodeSingleOrNull<JsonObject>()
+                if (exact?.get("is_deleted")?.jsonPrimitive?.booleanOrNull == true) return@runCatching null
                 exact?.get("id")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
             }.getOrNull()?.let { return@withTimeoutOrNull it }
 
             runCatching {
-                val row = from("profiles").select("id") {
-                    filter { ilike("username", clean) }
+                val row = from("profiles").select("id,is_deleted") {
+                    filter {
+                        ilike("username", clean)
+                        notTrue("is_deleted")
+                    }
                     limit(1)
                 }.decodeSingleOrNull<JsonObject>()
+                if (row?.get("is_deleted")?.jsonPrimitive?.booleanOrNull == true) return@runCatching null
                 row?.get("id")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
             }.getOrNull()?.let { return@withTimeoutOrNull it }
 
@@ -4925,8 +4958,9 @@ object SupabaseClient {
         val cleanQuery = query.trim().removePrefix("@")
         runCatching {
             val rows = from("profiles").select("id,full_name,username,avatar_url,is_verified,is_official,is_deleted") {
-                if (cleanQuery.isNotBlank()) {
-                    filter {
+                filter {
+                    notTrue("is_deleted")
+                    if (cleanQuery.isNotBlank()) {
                         or {
                             ilike("username", "%$cleanQuery%")
                             ilike("full_name", "%$cleanQuery%")
@@ -4994,6 +5028,7 @@ object SupabaseClient {
             val byUsername = service.findProfileByUsername(
                 usernameQuery = "ilike.$cleanInput",
                 select = "email,username,full_name,id",
+                notDeleted = null,
                 limit = 1
             )
             val firstEmail = byUsername.firstOrNull()?.email?.trim()
@@ -5010,6 +5045,7 @@ object SupabaseClient {
                 val byUsernameNoAt = service.findProfileByUsername(
                     usernameQuery = "ilike.$handleWithoutAt",
                     select = "email,username,full_name,id",
+                    notDeleted = null,
                     limit = 1
                 )
                 val firstEmail = byUsernameNoAt.firstOrNull()?.email?.trim()
@@ -5024,6 +5060,7 @@ object SupabaseClient {
                 val byUsernameWithAt = service.findProfileByUsername(
                     usernameQuery = "ilike.$handleWithAt",
                     select = "email,username,full_name,id",
+                    notDeleted = null,
                     limit = 1
                 )
                 val firstEmail = byUsernameWithAt.firstOrNull()?.email?.trim()
@@ -5040,6 +5077,7 @@ object SupabaseClient {
             val byFullName = service.findProfileByFullName(
                 fullNameQuery = "ilike.$cleanInput",
                 select = "email,username,full_name,id",
+                notDeleted = null,
                 limit = 1
             )
             val firstEmail = byFullName.firstOrNull()?.email?.trim()
@@ -5184,159 +5222,282 @@ object SupabaseClient {
     }
 
     fun isRealFcmToken(token: String): Boolean {
-        val trimmed = token.trim()
-        if (trimmed.isBlank()) return false
-        if (trimmed.startsWith("fcm_token_device_", ignoreCase = true)) return false
-        if (trimmed.startsWith("placeholder", ignoreCase = true)) return false
-        if (trimmed.startsWith("mock", ignoreCase = true)) return false
-        if (trimmed.length <= 50) return false
-        if (!trimmed.contains(":")) return false
-        return true
+        return token.trim().isNotBlank()
     }
 
-    fun savePushToken(context: android.content.Context? = null, overrideUserId: String? = null) {
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching { ensureValidAccessToken(forceRefresh = false) }
-            val rawUserId = overrideUserId?.takeIf { it.isNotBlank() }
-                ?: auth.currentSessionOrNull()?.user?.id
-                ?: auth.currentUserOrNull()?.id
-                ?: lastSignedInUser?.id
-                ?: context?.let { com.megachatgo.data.EncryptedPrefs(it).get("current_uid") }
-
-            if (rawUserId.isNullOrBlank()) {
-                Log.d("FCM", "savePushToken: user_id is null or blank, returning early and will try again later after login")
-                return@launch
+    internal fun ensureFirebaseAppInitialized(context: android.content.Context?) {
+        val ctx = context?.applicationContext ?: appContextRef ?: return
+        try {
+            if (com.google.firebase.FirebaseApp.getApps(ctx).isEmpty()) {
+                val app = com.google.firebase.FirebaseApp.initializeApp(ctx)
+                Log.i("PUSH_REG", "FirebaseApp initialized: success=${app != null}")
             }
+        } catch (t: Throwable) {
+            Log.e("PUSH_REG", "FirebaseApp init failed (${t::class.java.name}): ${t.message}", t)
+        }
+    }
 
-            val userId = rawUserId.trim().takeIf { isValidUuid(it) }
-                ?: ensureValidUuidString(rawUserId).takeIf { isValidUuid(it) }
-                ?: ""
-            if (userId.isBlank()) {
-                Log.d("FCM", "savePushToken: sanitized UUID is blank, returning early")
-                return@launch
-            }
+    fun buildPushSubscriptionPayload(userId: String, token: String): Map<String, Any?> = mapOf(
+        "user_id" to userId,
+        "fcm_token" to token,
+        "device_type" to "android",
+        "endpoint" to token
+    )
 
-            val token = runCatching {
-                val task = com.google.firebase.messaging.FirebaseMessaging.getInstance().token
-                kotlin.coroutines.suspendCoroutine<String> { cont ->
-                    task.addOnCompleteListener { t ->
-                        if (t.isSuccessful && !t.result.isNullOrBlank()) {
-                            cont.resumeWith(Result.success(t.result))
-                        } else {
-                            cont.resumeWith(Result.failure(t.exception ?: RuntimeException("No FCM token")))
-                        }
+    internal suspend fun fetchFcmTokenWithRetry(
+        context: android.content.Context? = appContextRef,
+        maxAttempts: Int = 3
+    ): Result<String> {
+        ensureFirebaseAppInitialized(context)
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            val result = withTimeoutOrNull(12_000L) {
+                kotlin.coroutines.suspendCoroutine<Result<String>> { cont ->
+                    try {
+                        com.google.firebase.messaging.FirebaseMessaging.getInstance().token
+                            .addOnCompleteListener { task ->
+                                val value = if (task.isSuccessful) task.result?.trim().orEmpty() else ""
+                                if (task.isSuccessful && value.isNotBlank()) {
+                                    cont.resumeWith(Result.success(Result.success(value)))
+                                } else {
+                                    val ex = task.exception
+                                        ?: RuntimeException("FirebaseMessaging returned empty token (isSuccessful=${task.isSuccessful})")
+                                    cont.resumeWith(Result.success(Result.failure(ex)))
+                                }
+                            }
+                    } catch (t: Throwable) {
+                        cont.resumeWith(Result.success(Result.failure(t)))
                     }
                 }
-            }.getOrNull()
+            } ?: Result.failure(java.util.concurrent.TimeoutException("Timed out waiting for FirebaseMessaging token (attempt $attempt)"))
 
-            if (token.isNullOrBlank() || !isRealFcmToken(token)) {
-                Log.d("FCM", "No real FCM token available yet")
-                return@launch
+            val token = result.getOrNull()
+            if (!token.isNullOrBlank()) {
+                return Result.success(token)
+            }
+            lastError = result.exceptionOrNull() ?: RuntimeException("Empty FCM token (attempt $attempt)")
+            Log.e(
+                "PUSH_REG",
+                "FirebaseMessaging.token failed on attempt $attempt/$maxAttempts (${lastError::class.java.name}): ${lastError.message}",
+                lastError
+            )
+            if (attempt < maxAttempts) {
+                kotlinx.coroutines.delay(if (attempt == 1) 600L else 1500L)
+            }
+        }
+        return Result.failure(lastError ?: RuntimeException("Unable to obtain FCM token"))
+    }
+
+    suspend fun registerPushTokenForCurrentUser(
+        context: android.content.Context? = null,
+        overrideUserId: String? = null,
+        explicitToken: String? = null,
+        source: String = "unspecified"
+    ): Boolean = withContext(Dispatchers.IO) {
+        pushTokenMutex.withLock {
+            Log.i(
+                "PUSH_REG",
+                "called (source=$source, overrideUserId=${overrideUserId ?: "null"}, hasExplicitToken=${!explicitToken.isNullOrBlank()})"
+            )
+            if (!isConfigured()) {
+                lastPushRegistrationError = "Supabase client is not configured"
+                Log.e("PUSH_REG", "aborted: $lastPushRegistrationError")
+                return@withLock false
             }
 
-            val payload = mapOf(
-                "user_id" to userId,
-                "endpoint" to token,
-                "fcm_token" to token,
-                "device_type" to "android"
-            )
+            val appCtx = context?.applicationContext ?: appContextRef
+            if (appCtx != null) {
+                initSessionContext(appCtx)
+                ensureFirebaseAppInitialized(appCtx)
+            }
 
-            val success = from("push_subscriptions").upsert(payload, onConflict = "fcm_token")
-            if (success) {
-                Log.d("FCM", "✅ Real FCM Push token saved to push_subscriptions: $token for user_id: $userId")
+            try {
+                ensureValidAccessToken(forceRefresh = false)
+                if (currentAccessToken.isNullOrBlank() && appCtx != null) {
+                    val hintUid = overrideUserId?.trim()?.takeIf { it.isNotBlank() }
+                        ?: EncryptedPrefs(appCtx).get("current_uid")
+                    restoreSessionForUser(appCtx, hintUid)
+                    ensureValidAccessToken(forceRefresh = false)
+                }
+            } catch (ex: Throwable) {
+                Log.w("PUSH_REG", "token refresh/restore warning (${ex::class.java.name}): ${ex.message}")
+            }
+
+            val sessionUserId = auth.currentSessionOrNull()?.user?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: lastSignedInUser?.id?.trim()?.takeIf { it.isNotBlank() }
+
+            val candidateUserId = sessionUserId
+                ?: overrideUserId?.trim()?.takeIf { it.isNotBlank() }
+                ?: appCtx?.let { EncryptedPrefs(it).get("current_uid")?.trim()?.takeIf { uid -> uid.isNotBlank() } }
+                ?: extractJwtSub(currentAccessToken)
+
+            if (candidateUserId.isNullOrBlank()) {
+                lastPushRegistrationError = "No authenticated user_id available yet"
+                Log.w("PUSH_REG", "session user missing (source=$source): $lastPushRegistrationError")
+                return@withLock false
+            }
+
+            val trimmedCandidate = candidateUserId.trim()
+            val userId = if (isValidUuid(trimmedCandidate)) {
+                trimmedCandidate
             } else {
-                Log.w("FCM", "FCM token upsert returned false for user_id: $userId")
+                ensureValidUuidString(trimmedCandidate)
+            }
+            if (userId.isBlank()) {
+                lastPushRegistrationError = "Resolved user_id is blank for candidate=$trimmedCandidate"
+                Log.e("PUSH_REG", "session user invalid: $lastPushRegistrationError")
+                return@withLock false
+            }
+
+            val hasJwt = !currentAccessToken.isNullOrBlank()
+            Log.i(
+                "PUSH_REG",
+                "session user present (userId=$userId, hasSession=${sessionUserId != null}, hasJwt=$hasJwt)"
+            )
+            if (!hasJwt) {
+                Log.w("PUSH_REG", "access_token missing in memory for userId=$userId; continuing PostgREST upsert without blocking")
+            }
+
+            val tokenResult = if (explicitToken != null) {
+                val trimmed = explicitToken.trim()
+                if (trimmed.isBlank()) {
+                    Result.failure(IllegalArgumentException("Explicit FCM token is blank"))
+                } else {
+                    Result.success(trimmed)
+                }
+            } else {
+                fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 3)
+            }
+            val token = tokenResult.getOrElse { ex ->
+                lastPushRegistrationError = "FCM getToken failed (${ex::class.java.name}): ${ex.message}"
+                Log.e("PUSH_REG", "token error for user_id=$userId (${ex::class.java.name}): ${ex.message}", ex)
+                return@withLock false
+            }.trim()
+
+            if (token.isBlank()) {
+                lastPushRegistrationError = "FCM token is blank"
+                Log.e("PUSH_REG", "token error for user_id=$userId: $lastPushRegistrationError")
+                return@withLock false
+            }
+            Log.i("PUSH_REG", "token success length=${token.length}")
+
+            val payload = buildPushSubscriptionPayload(userId = userId, token = token)
+            Log.i(
+                "PUSH_REG",
+                "upsert start table=push_subscriptions onConflict=fcm_token user_id=$userId device_type=android"
+            )
+            val (success, errorDetail) = from("push_subscriptions").insertWithError(payload, onConflict = "fcm_token")
+            if (success) {
+                lastPushRegistrationError = null
+                Log.i("PUSH_REG", "upsert success user_id=$userId")
+                true
+            } else {
+                val errText = errorDetail ?: lastInsertError ?: "Unknown PostgREST upsert error"
+                lastPushRegistrationError = errText
+                Log.e("PUSH_REG", "upsert error user_id=$userId $errText")
+                false
             }
         }
     }
 
-    suspend fun deletePushTokenForAccountSwitch(previousUserId: String?) = withContext(Dispatchers.IO) {
+    fun savePushToken(
+        context: android.content.Context? = null,
+        overrideUserId: String? = null,
+        source: String = "savePushToken"
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            registerPushTokenForCurrentUser(context = context, overrideUserId = overrideUserId, source = source)
+        }
+    }
+
+    suspend fun deletePushTokenForAccountSwitch(
+        previousUserId: String?,
+        context: android.content.Context? = null
+    ) = withContext(Dispatchers.IO) {
         val cleanUid = previousUserId?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext
         val safeUid = cleanUid.takeIf { isValidUuid(it) } ?: ensureValidUuidString(cleanUid)
         if (!isValidUuid(safeUid)) return@withContext
-        runCatching {
+        val appCtx = context?.applicationContext ?: appContextRef
+        if (appCtx != null) {
+            initSessionContext(appCtx)
+        }
+        try {
             ensureValidAccessToken(forceRefresh = false)
-            val token = withTimeoutOrNull(2000L) {
-                runCatching {
-                    val task = com.google.firebase.messaging.FirebaseMessaging.getInstance().token
-                    kotlin.coroutines.suspendCoroutine<String?> { cont ->
-                        task.addOnCompleteListener { t ->
-                            cont.resumeWith(Result.success(if (t.isSuccessful) t.result else null))
-                        }
-                    }
-                }.getOrNull()
-            }
-            if (!token.isNullOrBlank() && isRealFcmToken(token)) {
-                from("push_subscriptions").delete {
+            val token = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1).getOrNull()?.trim()
+            if (!token.isNullOrBlank()) {
+                val (ok, err) = from("push_subscriptions").deleteWithError {
                     filter {
                         eq("user_id", safeUid)
                         eq("fcm_token", token)
                     }
                 }
-                Log.d("FCM", "🗑️ Push subscription removed for switched-out user_id=$safeUid")
+                if (ok) {
+                    Log.i("PUSH_REG", "Push subscription removed for switched-out user_id=$safeUid")
+                } else {
+                    Log.e("PUSH_REG", "deletePushTokenForAccountSwitch failed for user_id=$safeUid: $err")
+                }
+            } else {
+                Log.w("PUSH_REG", "deletePushTokenForAccountSwitch: could not fetch FCM token for user_id=$safeUid")
             }
-        }.onFailure { e ->
-            Log.w("FCM", "deletePushTokenForAccountSwitch notice: ${e.message}")
+        } catch (e: Exception) {
+            Log.e("PUSH_REG", "deletePushTokenForAccountSwitch exception (${e::class.java.name}): ${e.message}", e)
         }
     }
 
-    suspend fun deletePushTokenOnLogout(userId: String? = null) = withContext(Dispatchers.IO) {
-        runCatching {
+    suspend fun deletePushTokenOnLogout(
+        userId: String? = null,
+        context: android.content.Context? = null
+    ) = withContext(Dispatchers.IO) {
+        val appCtx = context?.applicationContext ?: appContextRef
+        if (appCtx != null) {
+            initSessionContext(appCtx)
+        }
+        try {
             ensureValidAccessToken(forceRefresh = false)
-            val token = withTimeoutOrNull(2500L) {
-                runCatching {
-                    val task = com.google.firebase.messaging.FirebaseMessaging.getInstance().token
-                    kotlin.coroutines.suspendCoroutine<String?> { cont ->
-                        task.addOnCompleteListener { t ->
-                            if (t.isSuccessful && !t.result.isNullOrBlank()) {
-                                cont.resumeWith(Result.success(t.result))
-                            } else {
-                                cont.resumeWith(Result.success(null))
-                            }
-                        }
-                    }
-                }.getOrNull()
-            }
+            val token = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1).getOrNull()?.trim()
             val cleanUid = userId?.trim()?.takeIf { it.isNotBlank() }
-                ?: auth.currentSessionOrNull()?.user?.id
-                ?: auth.currentUserOrNull()?.id
+                ?: currentAuthUserId()
+                ?: appCtx?.let { EncryptedPrefs(it).get("current_uid") }
             val safeUid = cleanUid?.let { if (isValidUuid(it)) it else ensureValidUuidString(it) }?.takeIf { isValidUuid(it) }
 
-            if (!safeUid.isNullOrBlank() && !token.isNullOrBlank()) {
-                from("push_subscriptions").delete {
-                    filter {
-                        eq("user_id", safeUid)
-                        eq("fcm_token", token)
+            val (deleted, err) = when {
+                !safeUid.isNullOrBlank() && !token.isNullOrBlank() -> {
+                    from("push_subscriptions").deleteWithError {
+                        filter {
+                            eq("user_id", safeUid)
+                            eq("fcm_token", token)
+                        }
                     }
                 }
-                Log.d("FCM", "🗑️ Push subscription deleted on logout for user_id=$safeUid token=$token")
-            } else if (!token.isNullOrBlank()) {
-                from("push_subscriptions").delete {
-                    filter { eq("fcm_token", token) }
-                }
-                Log.d("FCM", "🗑️ Push subscription deleted on logout for fcm_token: $token")
-            } else if (!safeUid.isNullOrBlank()) {
-                from("push_subscriptions").delete {
-                    filter { eq("user_id", safeUid) }
-                }
-                Log.d("FCM", "🗑️ Push subscription deleted on logout for user_id: $safeUid")
-            }
-            withTimeoutOrNull(1500L) {
-                runCatching {
-                    val delTask = com.google.firebase.messaging.FirebaseMessaging.getInstance().deleteToken()
-                    kotlin.coroutines.suspendCoroutine<Unit> { cont ->
-                        delTask.addOnCompleteListener { cont.resumeWith(Result.success(Unit)) }
+                !token.isNullOrBlank() -> {
+                    from("push_subscriptions").deleteWithError {
+                        filter { eq("fcm_token", token) }
                     }
                 }
+                !safeUid.isNullOrBlank() -> {
+                    from("push_subscriptions").deleteWithError {
+                        filter { eq("user_id", safeUid) }
+                    }
+                }
+                else -> {
+                    Log.w("PUSH_REG", "deletePushTokenOnLogout: neither user_id nor FCM token available")
+                    return@withContext
+                }
             }
-        }.onFailure { e ->
-            Log.w("FCM", "deletePushTokenOnLogout notice: ${e.message}")
+            if (deleted) {
+                Log.i("PUSH_REG", "Push subscription deleted on logout for user_id=$safeUid (tokenPresent=${!token.isNullOrBlank()})")
+            } else {
+                Log.e("PUSH_REG", "deletePushTokenOnLogout FAILED for user_id=$safeUid: $err")
+            }
+        } catch (e: Exception) {
+            Log.e("PUSH_REG", "deletePushTokenOnLogout exception (${e::class.java.name}): ${e.message}", e)
         }
     }
 
     fun initPushNotifications(context: android.content.Context, userId: String) {
         if (userId.isBlank()) return
-        savePushToken(context, userId)
+        savePushToken(context, userId, source = "initPushNotifications")
     }
 
     suspend fun hasPushSubscription(userId: String): Boolean = withContext(Dispatchers.IO) {
@@ -6832,7 +6993,7 @@ object SupabaseClient {
             row: Map<String, Any?>,
             onConflict: String? = null
         ): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
-            if (missingRemoteTables.contains(table)) {
+            if (table != "push_subscriptions" && missingRemoteTables.contains(table)) {
                 val msg = "Table '$table' is currently disabled after schema/access failure"
                 lastInsertError = msg
                 return@withContext false to msg
@@ -7046,7 +7207,7 @@ object SupabaseClient {
                         } else {
                             Log.e("MEGA_POSTGREST", "$table insert failed ($respCode): $respBody")
                         }
-                        if (table != "comments" && table != "comment_likes" && table != "post_likes" && table != "follows" && table != "message_reactions" && table != "stories" && table != "story_mentions" && table != "wave_notification_settings" && table != "profiles_waves" && table != "waves" && (respCode == 404 || respCode == 401 || respBody?.contains("PGRST205") == true || respCode == 403 || respBody?.contains("42501") == true || respBody?.contains("permission denied") == true)) {
+                        if (table != "push_subscriptions" && table != "comments" && table != "comment_likes" && table != "post_likes" && table != "follows" && table != "message_reactions" && table != "stories" && table != "story_mentions" && table != "wave_notification_settings" && table != "profiles_waves" && table != "waves" && (respCode == 404 || respCode == 401 || respBody?.contains("PGRST205") == true || respCode == 403 || respBody?.contains("42501") == true || respBody?.contains("permission denied") == true)) {
                             val formattedErr = formatSupabaseError(respCode, respBody)
                             lastInsertError = formattedErr
                             if (respCode == 404 || respBody?.contains("PGRST205") == true) {
@@ -7259,9 +7420,12 @@ object SupabaseClient {
                     }
                 }
             }.getOrElse { e ->
-                val exMsg = e.message ?: "Supabase insert exception"
+                val exMsg = "${e::class.java.name}: ${e.message ?: "Supabase insert exception"}"
                 lastInsertError = exMsg
                 Log.e("MEGA_POSTGREST", "$table insert exception: $exMsg", e)
+                if (table == "push_subscriptions") {
+                    Log.e("PUSH_REG", "upsert http exception: $exMsg", e)
+                }
                 false to exMsg
             }
         }
@@ -7412,14 +7576,15 @@ object SupabaseClient {
             } ?: false
         }
 
-        suspend fun delete(
+        suspend fun deleteWithError(
             builder: PostgrestQueryBuilder.() -> Unit = {}
-        ): Boolean = withContext(Dispatchers.IO) {
-            if (!isConfigured()) return@withContext false
+        ): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
+            if (!isConfigured()) return@withContext (false to "Supabase is not configured")
+            ensureValidAccessToken(forceRefresh = false)
             val qb = PostgrestQueryBuilder().apply(builder)
             val baseUrl = Supabase.supabaseUrl.trimEnd('/')
             val anonKey = Supabase.supabaseKey
-            val token = SupabaseClient.currentAccessToken ?: anonKey
+            var activeToken = SupabaseClient.currentAccessToken ?: anonKey
             val urlBuilder = StringBuilder("$baseUrl/rest/v1/$table?")
             for (f in qb.filters) {
                 if (f.op == "eq" || f.op == "neq") {
@@ -7429,6 +7594,7 @@ object SupabaseClient {
                     urlBuilder.append(f.column).append("=in.(").append(f.value).append(")&")
                 }
             }
+            val deleteUrl = urlBuilder.toString().trimEnd('&', '?')
             withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
                 runCatching {
                     val client = OkHttpClient.Builder()
@@ -7436,18 +7602,48 @@ object SupabaseClient {
                         .writeTimeout(10000, TimeUnit.MILLISECONDS)
                         .readTimeout(10000, TimeUnit.MILLISECONDS)
                         .build()
-                    val request = Request.Builder()
-                        .url(urlBuilder.toString().trimEnd('&', '?'))
+                    fun buildDeleteReq(authToken: String): Request = Request.Builder()
+                        .url(deleteUrl)
                         .header("apikey", anonKey)
-                        .header("Authorization", "Bearer $token")
+                        .header("Authorization", "Bearer $authToken")
                         .header("Content-Type", "application/json")
                         .header("Prefer", "return=minimal")
                         .delete()
                         .build()
-                    client.newCall(request).execute().use { it.isSuccessful }
-                }.getOrDefault(false)
-            } ?: false
+                    client.newCall(buildDeleteReq(activeToken)).execute().use { resp ->
+                        var code = resp.code
+                        var errBody = resp.body?.string()
+                        var isSuccess = resp.isSuccessful
+                        if (!isSuccess && (code == 401 || code == 403 || errBody?.contains("jwt", ignoreCase = true) == true)) {
+                            val refreshed = ensureValidAccessToken(forceRefresh = true)
+                            if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                                activeToken = refreshed
+                                client.newCall(buildDeleteReq(activeToken)).execute().use { retryResp ->
+                                    code = retryResp.code
+                                    errBody = retryResp.body?.string()
+                                    isSuccess = retryResp.isSuccessful
+                                }
+                            }
+                        }
+                        if (isSuccess) {
+                            true to null
+                        } else {
+                            val formatted = formatSupabaseError(code, errBody)
+                            Log.e("MEGA_POSTGREST", "$table delete failed ($code): $errBody")
+                            false to formatted
+                        }
+                    }
+                }.getOrElse { e ->
+                    val exMsg = e.message ?: "Supabase delete exception"
+                    Log.e("MEGA_POSTGREST", "$table delete exception: $exMsg", e)
+                    false to exMsg
+                }
+            } ?: (false to "Delete request timed out")
         }
+
+        suspend fun delete(
+            builder: PostgrestQueryBuilder.() -> Unit = {}
+        ): Boolean = deleteWithError(builder).first
 
         suspend fun countOrNull(
             builder: PostgrestQueryBuilder.() -> Unit = {}
@@ -8889,6 +9085,9 @@ class PostgrestFilterBuilder(val filters: MutableList<PostgrestFilter>) {
         val encoded = values.joinToString(",") { it.trim() }
         filters.add(PostgrestFilter(column, "in", encoded))
     }
+    fun notTrue(column: String) {
+        filters.add(PostgrestFilter(column, "not_is_true", "true"))
+    }
     fun or(block: PostgrestFilterBuilder.() -> Unit) {
         val subFilters = mutableListOf<PostgrestFilter>()
         PostgrestFilterBuilder(subFilters).apply(block)
@@ -8929,6 +9128,7 @@ internal suspend fun executePostgrestQuery(
                 "ilike" -> urlBuilder.append("&").append(f.column).append("=ilike.").append(URLEncoder.encode(f.value, "UTF-8"))
                 "in" -> urlBuilder.append("&").append(f.column).append("=in.(").append(f.value).append(")")
                 "is" -> urlBuilder.append("&").append(f.column).append("=is.").append(URLEncoder.encode(f.value, "UTF-8"))
+                "not_is_true" -> urlBuilder.append("&").append(f.column).append("=not.is.true")
                 "expr" -> urlBuilder.append("&").append(f.column).append("=").append(URLEncoder.encode(f.value, "UTF-8"))
             }
         }

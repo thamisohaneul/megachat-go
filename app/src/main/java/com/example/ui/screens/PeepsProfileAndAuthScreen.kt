@@ -136,6 +136,7 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
@@ -624,7 +625,9 @@ private fun PeepListItem(
                     isOnline = peep.isOnline,
                     hasStoryRing = hasStoryRing,
                     isStoryViewed = isStoryViewed,
-                    onlineDotSize = 13.dp
+                    onlineDotSize = 13.dp,
+                    ownerId = peep.id,
+                    isConnectedPeep = peep.isAdded
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -880,7 +883,8 @@ fun ProfileScreen(
     onOpenGetVerifiedScreen: () -> Unit = {},
     showSettingsRedDot: Boolean = false,
     activelyBannedUserIds: Set<String> = emptySet(),
-    bannedUntilByUserId: Map<String, String?> = emptyMap()
+    bannedUntilByUserId: Map<String, String?> = emptyMap(),
+    deletedAccountIds: Set<String> = emptySet()
 ) {
     var internalSelectedPeep by remember(viewedPeep?.id) { mutableStateOf<PeepEntity?>(null) }
     val rawActivePeep = internalSelectedPeep ?: viewedPeep
@@ -1236,18 +1240,93 @@ fun ProfileScreen(
         }
     }
 
+    val viewedProfileOwnerId = activePeep?.id ?: profile.id
+    var viewedAvatarPrivacyLoaded by remember(viewedProfileOwnerId, profile.id, isViewingPeep) {
+        mutableStateOf(!isViewingPeep)
+    }
+    var viewedAvatarPrivacySnapshot by remember(viewedProfileOwnerId, profile.id, isViewingPeep) {
+        mutableStateOf(
+            com.example.network.ProfilePicturePrivacySnapshot(
+                privacy = if (isViewingPeep) AudiencePrivacyOption.NO_ONE else profile.profilePicPrivacy,
+                excludedUserIds = if (isViewingPeep) emptySet() else profile.excludedProfilePicPeepIds,
+                isViewerConnectedPeep = !isViewingPeep
+            )
+        )
+    }
+    var profilePicLikesCount by remember(viewedProfileOwnerId) { mutableIntStateOf(0) }
+    var profilePicLikedByMe by remember(viewedProfileOwnerId) { mutableStateOf(false) }
+
+    LaunchedEffect(viewedProfileOwnerId, profile.id, isViewingPeep) {
+        if (isViewingPeep && viewedProfileOwnerId.isNotBlank()) {
+            val snap = com.example.network.ProfilePrivacyAndLikesApi.fetchPrivacySnapshotForViewer(
+                ownerId = viewedProfileOwnerId,
+                viewerId = profile.id
+            )
+            com.example.network.ProfilePicturePrivacyRegistry.currentViewerId =
+                com.example.network.ProfilePicturePrivacyRegistry.cleanId(profile.id)
+            com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(viewedProfileOwnerId, snap.privacy)
+            val cleanOwner = com.example.network.ProfilePicturePrivacyRegistry.cleanId(viewedProfileOwnerId)
+            val cleanViewer = com.example.network.ProfilePicturePrivacyRegistry.cleanId(profile.id)
+            com.example.network.ProfilePicturePrivacyRegistry.updateOwnerConnection(
+                viewedProfileOwnerId,
+                snap.isViewerConnectedPeep
+            )
+            com.example.network.ProfilePicturePrivacyRegistry.updateOwnerExclusionForViewer(
+                viewedProfileOwnerId,
+                snap.excludedUserIds.any { it.equals(cleanViewer, ignoreCase = true) }
+            )
+            viewedAvatarPrivacySnapshot = snap
+            viewedAvatarPrivacyLoaded = true
+        } else {
+            viewedAvatarPrivacyLoaded = true
+        }
+    }
+
+    val canViewerSeeViewedAvatar = if (!isViewingPeep) {
+        true
+    } else if (!viewedAvatarPrivacyLoaded) {
+        false
+    } else {
+        com.example.network.ProfilePrivacyAndLikesApi.canViewerSeeProfilePicture(
+            ownerId = viewedProfileOwnerId,
+            viewerId = profile.id,
+            privacy = viewedAvatarPrivacySnapshot.privacy,
+            excludedUserIds = viewedAvatarPrivacySnapshot.excludedUserIds,
+            isConnectedPeep = viewedAvatarPrivacySnapshot.isViewerConnectedPeep
+        )
+    }
+
+    LaunchedEffect(viewedProfileOwnerId, profile.id, canViewerSeeViewedAvatar) {
+        if (canViewerSeeViewedAvatar && viewedProfileOwnerId.isNotBlank()) {
+            com.example.network.ProfilePrivacyAndLikesApi.fetchProfilePictureLikes(
+                profileId = viewedProfileOwnerId,
+                viewerId = profile.id
+            ).onSuccess { snap ->
+                profilePicLikesCount = snap.count
+                profilePicLikedByMe = snap.likedByMe
+            }
+        } else {
+            profilePicLikesCount = 0
+            profilePicLikedByMe = false
+        }
+    }
+
     val displayedName = if (isViewingPeep) (editedPeepNameOverride ?: activePeep?.name ?: profile.name) else (profile.fullName.ifBlank { profile.name })
     val displayedHandle = activePeep?.handle ?: profile.handle
     val displayedCountry = activePeep?.city ?: profile.city.ifBlank { profile.country }
     val displayedBio = activePeep?.roleBio ?: profile.bio
     val rawDisplayedAvatar = activePeep?.avatarResName ?: profile.effectiveUploadedAvatar()
-    val displayedAvatarRes = resolveVisibleProfileAvatar(
-        rawUploadedAvatar = rawDisplayedAvatar,
-        profilePicPrivacy = profile.profilePicPrivacy,
-        excludedPeepIds = profile.excludedProfilePicPeepIds,
-        targetPeepId = activePeep?.id,
-        isFollowingOrFollower = activePeep?.isAdded ?: true
-    )
+    val displayedAvatarRes = if (canViewerSeeViewedAvatar) {
+        resolveVisibleProfileAvatar(
+            rawUploadedAvatar = rawDisplayedAvatar,
+            profilePicPrivacy = AudiencePrivacyOption.PUBLIC,
+            excludedPeepIds = emptySet(),
+            targetPeepId = activePeep?.id,
+            isFollowingOrFollower = true
+        )
+    } else {
+        ""
+    }
 
     // ... (rest of code)
     // Find all occurrences of displayedCountry and replace with displayedCountry in this file
@@ -1394,6 +1473,13 @@ fun ProfileScreen(
         )
     }
     val cleanTargetUserId = targetUserId.removePrefix("peep_").trim()
+    val knownDeletedLocally = isViewingPeep && !isOwnProfile && cleanTargetUserId.isNotBlank() && (
+        cleanTargetUserId in deletedAccountIds ||
+            "peep_$cleanTargetUserId" in deletedAccountIds
+    )
+    var remoteTargetIsDeleted by remember(targetUserId, activePeep?.handle, isOwnProfile, knownDeletedLocally) {
+        mutableStateOf(knownDeletedLocally)
+    }
     val knownBannedLocally = !isOwnProfile && cleanTargetUserId.isNotBlank() && cleanTargetUserId in activelyBannedUserIds
     var remoteTargetIsBanned by remember(targetUserId, isOwnProfile, knownBannedLocally) {
         mutableStateOf(knownBannedLocally)
@@ -1408,6 +1494,7 @@ fun ProfileScreen(
                 remoteTargetCoverUrl = profile.coverUrl
                 remoteTargetIsBanned = false
                 remoteTargetBannedUntil = null
+                remoteTargetIsDeleted = false
                 return@LaunchedEffect
             }
         } else if (isOwnProfile) {
@@ -1415,18 +1502,26 @@ fun ProfileScreen(
             remoteTargetCoverUrl = profile.coverUrl
             remoteTargetIsBanned = false
             remoteTargetBannedUntil = null
+            remoteTargetIsDeleted = false
             return@LaunchedEffect
         }
         if (targetUserId.isBlank()) return@LaunchedEffect
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                val remoteProf = if (SupabaseClient.isValidUuid(targetUserId)) {
-                    SupabaseClient.fetchProfileById(targetUserId)
+                val cleanLookup = targetUserId.removePrefix("peep_").trim()
+                val remoteProf = if (SupabaseClient.isValidUuid(cleanLookup)) {
+                    SupabaseClient.fetchProfileById(cleanLookup, forceRefresh = true)
                 } else {
                     val cleanHandle = activePeep?.handle?.removePrefix("@")?.trim().orEmpty()
-                    if (cleanHandle.isNotBlank()) SupabaseClient.fetchProfileByUsername(cleanHandle) else null
+                    if (cleanHandle.isNotBlank()) SupabaseClient.fetchProfileByUsernameIncludingDeleted(cleanHandle) else null
                 }
                 if (remoteProf != null) {
+                    if (remoteProf.is_deleted == true) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            remoteTargetIsDeleted = true
+                        }
+                        return@withContext
+                    }
                     val priv = (remoteProf.is_private == true) || (remoteProf.is_private_account == true)
                     val cov = remoteProf.cover_url?.trim().orEmpty()
                     val bannedActive = remoteProf.is_owner != true &&
@@ -1455,6 +1550,19 @@ fun ProfileScreen(
             }
         }
     }
+    if (isViewingPeep && !isOwnProfile && (knownDeletedLocally || remoteTargetIsDeleted)) {
+        UnavailableAccountProfileScreen(
+            isDarkMode = profile.isDarkMode,
+            onBack = {
+                if (internalSelectedPeep != null) {
+                    internalSelectedPeep = null
+                } else {
+                    onBackFromPeepProfile?.invoke()
+                }
+            }
+        )
+        return
+    }
     val isTargetAccountPrivate = if (isOwnProfile) profile.isPrivateAccount else remoteTargetIsPrivate
     val shouldHidePrivatePostsGrid = isTargetAccountPrivate && !isFollowingTarget && !isOwnProfile
 
@@ -1472,19 +1580,23 @@ fun ProfileScreen(
         )
     }
 
-    val followersForProfile = remember(allKnownAccounts, targetUserId, followsPairs, followerIds, fetchedFollowerAccounts) {
+    val followersForProfile = remember(allKnownAccounts, targetUserId, followsPairs, followerIds, fetchedFollowerAccounts, deletedAccountIds) {
         val fIds = followsPairs.filter { it.second == targetUserId }.map { it.first }.toSet()
         val combinedIds = if (targetUserId == profile.id) (fIds + followerIds) else fIds
         val matchedPeeps = allKnownAccounts.filter { it.id in combinedIds && it.id != targetUserId }
         val merged = (matchedPeeps + fetchedFollowerAccounts)
             .filter { it.id != targetUserId }
             .distinctBy { it.id }
-        if (merged.isNotEmpty() && combinedIds.isEmpty()) merged
+        val raw = if (merged.isNotEmpty() && combinedIds.isEmpty()) merged
         else if (matchedPeeps.isNotEmpty()) (matchedPeeps + fetchedFollowerAccounts.filter { it.id in combinedIds }).distinctBy { it.id }
         else fetchedFollowerAccounts.filter { it.id != targetUserId }
+        raw.filterNot { p ->
+            val cleanPId = p.id.removePrefix("peep_").trim()
+            cleanPId.isNotBlank() && (cleanPId in deletedAccountIds || "peep_$cleanPId" in deletedAccountIds)
+        }
     }
 
-    val followingForProfile = remember(allKnownAccounts, targetUserId, followsPairs, fetchedFollowingAccounts) {
+    val followingForProfile = remember(allKnownAccounts, targetUserId, followsPairs, fetchedFollowingAccounts, deletedAccountIds) {
         val fIds = followsPairs.filter { it.first == targetUserId }.map { it.second }.toSet()
         val combinedIds = if (targetUserId == profile.id && fIds.isEmpty()) {
             allKnownAccounts.filter { it.isAdded && it.id != targetUserId }.map { it.id }.toSet()
@@ -1493,9 +1605,13 @@ fun ProfileScreen(
         val merged = (matchedPeeps + fetchedFollowingAccounts)
             .filter { it.id != targetUserId }
             .distinctBy { it.id }
-        if (merged.isNotEmpty() && combinedIds.isEmpty()) merged
+        val raw = if (merged.isNotEmpty() && combinedIds.isEmpty()) merged
         else if (matchedPeeps.isNotEmpty()) (matchedPeeps + fetchedFollowingAccounts.filter { it.id in combinedIds }).distinctBy { it.id }
         else fetchedFollowingAccounts.filter { it.id != targetUserId }
+        raw.filterNot { p ->
+            val cleanPId = p.id.removePrefix("peep_").trim()
+            cleanPId.isNotBlank() && (cleanPId in deletedAccountIds || "peep_$cleanPId" in deletedAccountIds)
+        }
     }
 
     LaunchedEffect(targetUserId, followersForProfile) {
@@ -1825,8 +1941,12 @@ fun ProfileScreen(
     }
 
     val openProfilePictureViewer: () -> Unit = open@{
-        val targetAvatar = rawDisplayedAvatar.ifBlank { displayedAvatarRes }
-        val resolvedDrawable = resolveDrawableId(targetAvatar) ?: resolveDrawableId(displayedAvatarRes)
+        if (!canViewerSeeViewedAvatar) {
+            // Hidden by profile picture privacy: never open fullscreen or leak avatar URL
+            return@open
+        }
+        val targetAvatar = displayedAvatarRes
+        val resolvedDrawable = resolveDrawableId(targetAvatar)
         if (!isUploadedAvatarSource(targetAvatar) && resolvedDrawable == null) {
             // Accounts without profile picture: tapping header does not open anything
             return@open
@@ -1846,6 +1966,15 @@ fun ProfileScreen(
         } else {
             ""
         }
+        coroutineScope.launch {
+            com.example.network.ProfilePrivacyAndLikesApi.fetchProfilePictureLikes(
+                profileId = viewedProfileOwnerId,
+                viewerId = profile.id
+            ).onSuccess { snap ->
+                profilePicLikesCount = snap.count
+                profilePicLikedByMe = snap.likedByMe
+            }
+        }
         activeViewedMediaItem = ViewableMediaItem(
             id = "avatar_${ownerKey}",
             title = displayedName,
@@ -1856,7 +1985,7 @@ fun ProfileScreen(
             locationOrSubtitle = displayedCountry,
             drawableResId = resolvedDrawable,
             imageUri = uriToView,
-            initialLikesCount = customLikeCounts["avatar_${ownerKey}"] ?: 0,
+            initialLikesCount = profilePicLikesCount,
             isProfilePicture = true
         )
     }
@@ -2668,9 +2797,10 @@ fun ProfileScreen(
                         }
                     }
 
-                    val hasUploadedPic = isUploadedAvatarSource(rawDisplayedAvatar) ||
+                    val hasUploadedPic = canViewerSeeViewedAvatar && (
                         isUploadedAvatarSource(displayedAvatarRes) ||
-                        resolveDrawableId(displayedAvatarRes) != null
+                            resolveDrawableId(displayedAvatarRes) != null
+                        )
                     val profileActiveStories = remember(stories, isViewingPeep, activePeep, profile) {
                         val nowMs = System.currentTimeMillis()
                         stories.filter { st ->
@@ -2956,7 +3086,9 @@ fun ProfileScreen(
                                     isStoryViewed = profileIsStoryViewed,
                                     storyRingWidth = 3.5.dp,
                                     storyRingPadding = 3.5.dp,
-                                    isOwnProfileMedia = isOwnProfile
+                                    isOwnProfileMedia = isOwnProfile,
+                                    ownerId = viewedProfileOwnerId,
+                                    isConnectedPeep = viewedAvatarPrivacySnapshot.isViewerConnectedPeep
                                 )
                             }
 
@@ -3968,11 +4100,38 @@ fun ProfileScreen(
     }
 
     activeViewedMediaItem?.let { currentMedia ->
-        val isLiked = currentMedia.id in likedMediaIds
-        val currentLikesCount = customLikeCounts[currentMedia.id] ?: currentMedia.initialLikesCount
+        val isPic = currentMedia.isProfilePicture
+        val isLiked = if (isPic) profilePicLikedByMe else (currentMedia.id in likedMediaIds)
+        val currentLikesCount = if (isPic) profilePicLikesCount else (customLikeCounts[currentMedia.id] ?: currentMedia.initialLikesCount)
         val activeMediaList = if (profileRepostsList.any { it.id == currentMedia.id }) profileRepostsList else profilePostsList
-        val mediaList = if (currentMedia.isProfilePicture) listOf(currentMedia) else activeMediaList
-        val initialIdx = if (currentMedia.isProfilePicture) 0 else activeMediaList.indexOf(currentMedia).coerceAtLeast(0)
+        val mediaList = if (isPic) listOf(currentMedia) else activeMediaList
+        val initialIdx = if (isPic) 0 else activeMediaList.indexOf(currentMedia).coerceAtLeast(0)
+        val toggleProfilePicLikeAction: () -> Unit = toggle@{
+            if (!isViewingPeep || !canViewerSeeViewedAvatar) return@toggle
+            val prevLiked = profilePicLikedByMe
+            val prevCount = profilePicLikesCount
+            val nowLiked = !prevLiked
+            profilePicLikedByMe = nowLiked
+            profilePicLikesCount = if (nowLiked) prevCount + 1 else (prevCount - 1).coerceAtLeast(0)
+            coroutineScope.launch {
+                val res = if (nowLiked) {
+                    com.example.network.ProfilePrivacyAndLikesApi.likeProfilePicture(
+                        profileId = viewedProfileOwnerId,
+                        likerId = profile.id
+                    )
+                } else {
+                    com.example.network.ProfilePrivacyAndLikesApi.unlikeProfilePicture(
+                        profileId = viewedProfileOwnerId,
+                        likerId = profile.id
+                    )
+                }
+                res.onFailure { err ->
+                    profilePicLikedByMe = prevLiked
+                    profilePicLikesCount = prevCount
+                    Toast.makeText(context, err.message ?: "Could not update like", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         FullScreenMediaViewerModal(
             item = currentMedia,
             items = mediaList,
@@ -3980,23 +4139,33 @@ fun ProfileScreen(
             isLiked = isLiked,
             likesCount = currentLikesCount,
             onToggleLike = {
-                val nowLiked = !isLiked
-                likedMediaIds = if (nowLiked) likedMediaIds + currentMedia.id else likedMediaIds - currentMedia.id
-                customLikeCounts = customLikeCounts + (
-                    currentMedia.id to (if (nowLiked) currentLikesCount + 1 else (currentLikesCount - 1).coerceAtLeast(0))
-                )
+                if (isPic) {
+                    toggleProfilePicLikeAction()
+                } else {
+                    val nowLiked = !isLiked
+                    likedMediaIds = if (nowLiked) likedMediaIds + currentMedia.id else likedMediaIds - currentMedia.id
+                    customLikeCounts = customLikeCounts + (
+                        currentMedia.id to (if (nowLiked) currentLikesCount + 1 else (currentLikesCount - 1).coerceAtLeast(0))
+                    )
+                }
             },
-            isItemLiked = { item -> item.id in likedMediaIds },
-            getItemLikesCount = { item -> customLikeCounts[item.id] ?: item.initialLikesCount },
+            isItemLiked = { item -> if (item.isProfilePicture) profilePicLikedByMe else (item.id in likedMediaIds) },
+            getItemLikesCount = { item -> if (item.isProfilePicture) profilePicLikesCount else (customLikeCounts[item.id] ?: item.initialLikesCount) },
             onToggleItemLike = { item ->
-                val itemLikedNow = item.id !in likedMediaIds
-                val itemCount = customLikeCounts[item.id] ?: item.initialLikesCount
-                likedMediaIds = if (itemLikedNow) likedMediaIds + item.id else likedMediaIds - item.id
-                customLikeCounts = customLikeCounts + (
-                    item.id to (if (itemLikedNow) itemCount + 1 else (itemCount - 1).coerceAtLeast(0))
-                )
+                if (item.isProfilePicture) {
+                    toggleProfilePicLikeAction()
+                } else {
+                    val itemLikedNow = item.id !in likedMediaIds
+                    val itemCount = customLikeCounts[item.id] ?: item.initialLikesCount
+                    likedMediaIds = if (itemLikedNow) likedMediaIds + item.id else likedMediaIds - item.id
+                    customLikeCounts = customLikeCounts + (
+                        item.id to (if (itemLikedNow) itemCount + 1 else (itemCount - 1).coerceAtLeast(0))
+                    )
+                }
             },
-            onDismiss = { activeViewedMediaItem = null }
+            onDismiss = { activeViewedMediaItem = null },
+            isOwnProfilePicture = !isViewingPeep,
+            canShowProfilePicLikes = canViewerSeeViewedAvatar
         )
     }
 
@@ -4110,7 +4279,7 @@ fun ProfileScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                MegaAvatar(avatarResName = target.avatarResName, name = target.name, size = 44.dp, isOnline = target.isOnline)
+                                MegaAvatar(avatarResName = target.avatarResName, name = target.name, size = 44.dp, isOnline = target.isOnline, ownerId = target.id, isConnectedPeep = target.isAdded)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(text = target.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
@@ -6801,7 +6970,6 @@ fun MegaChatGoLoginScreen(
                             Log.d("MEGA_LOGIN", "✅ SIGNED IN: ${profile.email}")
                             isLoading = false
                             onLoginSuccess(cleanEmail)
-                            SupabaseClient.savePushToken(context, profile.id)
                         },
                         { errorMsg ->
                             Log.w("MEGA_LOGIN", "Sign in failed: $errorMsg")
@@ -6877,7 +7045,16 @@ fun MegaChatGoLoginScreen(
 
                         isLoading = false
                         onLoginSuccess(cleanEmail)
-                        SupabaseClient.savePushToken(context, profile.id)
+                        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val ok = SupabaseClient.registerPushTokenForCurrentUser(
+                                context = context.applicationContext,
+                                overrideUserId = profile.id,
+                                source = "auth_screen_fallback_login"
+                            )
+                            if (!ok) {
+                                Log.e("PUSH_REG", "auth_screen_fallback_login failed: ${SupabaseClient.lastPushRegistrationError}")
+                            }
+                        }
                     } catch (e: Exception) {
                         val failMsg = SupabaseClient.sanitizeAuthErrorForUi(
                             e,
@@ -8161,5 +8338,70 @@ fun MegaCoinsWalletSection(
         }
     }
 }
+
+@Composable
+fun UnavailableAccountProfileScreen(
+    isDarkMode: Boolean,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val bgColor = if (isDarkMode) Color(0xFF0E081A) else MaterialTheme.colorScheme.background
+    val textColor = if (isDarkMode) Color.White else MaterialTheme.colorScheme.onBackground
+    Surface(
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .testTag("unavailable_account_screen")
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                    .testTag("unavailable_account_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = DeepPurplePrimary
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(DeepPurplePrimary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PersonOff,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Text(
+                    text = "This account is unavailable",
+                    color = textColor,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("unavailable_account_text")
+                )
+            }
+        }
+    }
+}
+
 
 

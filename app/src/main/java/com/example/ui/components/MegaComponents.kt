@@ -189,7 +189,7 @@ fun isUploadedAvatarSource(avatarSource: String): Boolean {
  */
 fun resolveVisibleProfileAvatar(
     rawUploadedAvatar: String,
-    profilePicPrivacy: AudiencePrivacyOption,
+    profilePicPrivacy: AudiencePrivacyOption = AudiencePrivacyOption.PUBLIC,
     excludedPeepIds: Set<String> = emptySet(),
     targetPeepId: String? = null,
     isFollowingOrFollower: Boolean = true
@@ -197,6 +197,23 @@ fun resolveVisibleProfileAvatar(
     val trimmed = rawUploadedAvatar.trim()
     if (!isUploadedAvatarSource(trimmed)) {
         return ""
+    }
+    val effectiveOwnerId = targetPeepId?.takeIf { it.isNotBlank() }
+        ?.let { com.example.network.ProfilePicturePrivacyRegistry.cleanId(it) }
+        ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(trimmed)
+    if (!effectiveOwnerId.isNullOrBlank()) {
+        val cleanViewer = com.example.network.ProfilePicturePrivacyRegistry.cleanId(
+            com.example.network.ProfilePicturePrivacyRegistry.currentViewerId
+        )
+        if (cleanViewer.isNotBlank() && effectiveOwnerId.equals(cleanViewer, ignoreCase = true)) {
+            return trimmed
+        }
+        return if (
+            com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(
+                ownerId = effectiveOwnerId,
+                fallbackIsConnected = isFollowingOrFollower
+            )
+        ) trimmed else ""
     }
     return when (profilePicPrivacy) {
         AudiencePrivacyOption.PUBLIC -> trimmed
@@ -231,6 +248,9 @@ fun MegaAvatar(
     updatedAt: String? = null,
     isOwnProfileMedia: Boolean = false,
     useLogoFallback: Boolean = false,
+    ownerId: String? = null,
+    isConnectedPeep: Boolean = false,
+    enforcePrivacy: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val ringPadding = if (hasStoryRing) storyRingPadding else 0.dp
@@ -250,6 +270,9 @@ fun MegaAvatar(
             )
         )
     }
+
+    // Subscribe to reactive privacy/exclusion/account-switch updates
+    val privacyCacheEpoch = com.example.network.ProfilePicturePrivacyRegistry.cacheEpoch
 
     Box(
         modifier = modifier.size(size),
@@ -273,21 +296,59 @@ fun MegaAvatar(
                 .clip(CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            val sanitizedAvatarName = avatarResName.trim().takeIf {
+            val rawSanitizedAvatarName = avatarResName.trim().takeIf {
                 it.isNotBlank() &&
                     !it.equals("null", ignoreCase = true) &&
                     !it.equals("none", ignoreCase = true) &&
                     !it.equals("undefined", ignoreCase = true) &&
                     !(useLogoFallback && it.equals("MC", ignoreCase = true))
             }.orEmpty()
-            val drawableId = resolveDrawableId(sanitizedAvatarName)
-            val isUriAvatar = sanitizedAvatarName.startsWith("content://") ||
-                sanitizedAvatarName.startsWith("file://") ||
-                sanitizedAvatarName.startsWith("http://") ||
-                sanitizedAvatarName.startsWith("https://")
+            val isRawUriAvatar = rawSanitizedAvatarName.startsWith("content://") ||
+                rawSanitizedAvatarName.startsWith("file://") ||
+                rawSanitizedAvatarName.startsWith("http://") ||
+                rawSanitizedAvatarName.startsWith("https://")
+            val effectiveOwnerId = if (!isGroup && !isAiBot) {
+                ownerId?.takeIf { it.isNotBlank() }
+                    ?.let { com.example.network.ProfilePicturePrivacyRegistry.cleanId(it) }
+                    ?.also { cid ->
+                        if (isRawUriAvatar) {
+                            com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(rawSanitizedAvatarName, cid)
+                        }
+                    }
+                    ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(rawSanitizedAvatarName)
+            } else null
+            val viewerIdForCache = com.example.network.ProfilePicturePrivacyRegistry.currentViewerId
+            val privacyKeyForCache = com.example.network.ProfilePicturePrivacyRegistry.privacyKeyForOwner(effectiveOwnerId)
+            val isAllowedByPrivacy = when {
+                isGroup || isAiBot || !enforcePrivacy || isOwnProfileMedia -> true
+                !effectiveOwnerId.isNullOrBlank() -> com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(
+                    ownerId = effectiveOwnerId,
+                    fallbackIsConnected = isConnectedPeep
+                )
+                else -> true
+            }
+            val sanitizedAvatarName = if (isAllowedByPrivacy) rawSanitizedAvatarName else ""
+            val drawableId = if (isAllowedByPrivacy) resolveDrawableId(sanitizedAvatarName) else null
+            val isUriAvatar = isAllowedByPrivacy && (
+                sanitizedAvatarName.startsWith("content://") ||
+                    sanitizedAvatarName.startsWith("file://") ||
+                    sanitizedAvatarName.startsWith("http://") ||
+                    sanitizedAvatarName.startsWith("https://")
+                )
             val avatarContext = LocalContext.current
             val sizePx = with(androidx.compose.ui.platform.LocalDensity.current) { size.roundToPx().coerceAtLeast(1) }
-            val avatarImageRequest = remember(sanitizedAvatarName, sizePx, isUriAvatar, avatarContext, updatedAt, isOwnProfileMedia) {
+            val avatarImageRequest = remember(
+                sanitizedAvatarName,
+                sizePx,
+                isUriAvatar,
+                avatarContext,
+                updatedAt,
+                isOwnProfileMedia,
+                privacyCacheEpoch,
+                viewerIdForCache,
+                effectiveOwnerId,
+                privacyKeyForCache
+            ) {
                 if (isUriAvatar) {
                     com.example.cache.SmartMediaCacheManager.buildImageRequest(
                         context = avatarContext,
@@ -295,7 +356,10 @@ fun MegaAvatar(
                         updatedAt = updatedAt,
                         mediaCategory = if (isOwnProfileMedia) com.example.cache.CachedMediaCategory.OWN_AVATAR else com.example.cache.CachedMediaCategory.AVATAR,
                         isOwnProfileMedia = isOwnProfileMedia,
-                        sizePx = sizePx
+                        sizePx = sizePx,
+                        avatarOwnerId = effectiveOwnerId,
+                        viewerId = viewerIdForCache,
+                        privacyValue = privacyKeyForCache
                     )
                 } else null
             }

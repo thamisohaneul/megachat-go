@@ -346,7 +346,7 @@ fun HelpAndFeedbackSettingsScreen(
                         color = primaryTextColor
                     )
                     Text(
-                        text = "Version 1.0.0+1",
+                        text = "Version 1.0.0+2",
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,

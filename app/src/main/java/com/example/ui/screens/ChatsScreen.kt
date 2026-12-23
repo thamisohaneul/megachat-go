@@ -250,6 +250,7 @@ fun ChatsScreen(
     onOpenWarnings: () -> Unit = {},
     activelyBannedUserIds: Set<String> = emptySet(),
     bannedUntilByUserId: Map<String, String?> = emptyMap(),
+    deletedAccountIds: Set<String> = emptySet(),
     onDisposeCleanup: () -> Unit = {}
 ) {
     DisposableEffect(Unit) {
@@ -371,6 +372,7 @@ fun ChatsScreen(
             onOpenWarnings = onOpenWarnings,
             activelyBannedUserIds = activelyBannedUserIds,
             bannedUntilByUserId = bannedUntilByUserId,
+            deletedAccountIds = deletedAccountIds,
             onOpenCreateStory = {
                 if (onOpenCreateStoryScreen != null) {
                     onOpenCreateStoryScreen()
@@ -438,6 +440,7 @@ private fun ChatsScreenContent(
     onOpenWarnings: () -> Unit = {},
     activelyBannedUserIds: Set<String> = emptySet(),
     bannedUntilByUserId: Map<String, String?> = emptyMap(),
+    deletedAccountIds: Set<String> = emptySet(),
     onOpenCreateStory: () -> Unit
 ) {
     val context = LocalContext.current
@@ -778,6 +781,7 @@ private fun ChatsScreenContent(
         WhatsAppCreateGroupFullScreen(
             chats = chats,
             isDarkMode = isDarkMode,
+            deletedAccountIds = deletedAccountIds,
             onDismiss = {
                 showCreateGroupFullScreen = false
                 showCreateGroupDialog = false
@@ -2308,7 +2312,8 @@ private fun ChatsRequestsBottomSheet(
                                     avatarResName = req.avatarResName,
                                     name = req.name,
                                     size = 44.dp,
-                                    isOnline = req.isOnline
+                                    isOnline = req.isOnline,
+                                    ownerId = com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(req.id)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
@@ -3092,7 +3097,11 @@ private fun CompactChatRowItem(
                     isGroup = chat.isGroup,
                     groupInitials = chat.groupMemberInitials,
                     isAiBot = isAiContact,
-                    onlineDotSize = 11.dp
+                    onlineDotSize = 11.dp,
+                    ownerId = if (!chat.isGroup && !isAiContact && !isSelfChat) {
+                        com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(chat.id)
+                    } else null,
+                    isOwnProfileMedia = isSelfChat
                 )
             }
             if (selectionCountLabel != null) {
@@ -3754,6 +3763,7 @@ private fun FabMenuOptionPill(
 fun WhatsAppCreateGroupFullScreen(
     chats: List<ChatThreadEntity>,
     isDarkMode: Boolean,
+    deletedAccountIds: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onGroupCreated: (groupName: String, memberNames: String, groupAbout: String, photoUri: String?) -> Unit
 ) {
@@ -3791,9 +3801,19 @@ fun WhatsAppCreateGroupFullScreen(
     val subtitleColor = if (isDarkMode) Color(0xFFA79BC2) else Color(0xFF6B7280)
     val dividerColor = if (isDarkMode) Color(0xFF281A43) else Color(0xFFE5E7EB)
 
-    val candidateContacts = remember(chats) {
-        val nonGroups = chats.filter { !it.isGroup && !it.isAiBot }
-        if (nonGroups.isNotEmpty()) nonGroups else chats
+    val candidateContacts = remember(chats, deletedAccountIds) {
+        val active = chats.filterNot { chat ->
+            !chat.isGroup && !chat.isAiBot && deletedAccountIds.any { del ->
+                val clean = del.removePrefix("peep_").trim()
+                clean.isNotBlank() && (
+                    chat.id == clean ||
+                        chat.id == "chat_$clean" ||
+                        chat.id.contains(clean, ignoreCase = true)
+                    )
+            }
+        }
+        val nonGroups = active.filter { !it.isGroup && !it.isAiBot }
+        if (nonGroups.isNotEmpty()) nonGroups else active
     }
 
     val filteredContacts = remember(candidateContacts, participantSearchQuery) {
@@ -4755,7 +4775,8 @@ private fun CallHistoryRowItem(
             name = item.peerName,
             size = 48.dp,
             isOnline = false,
-            hasStoryRing = false
+            hasStoryRing = false,
+            ownerId = item.peerId
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

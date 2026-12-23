@@ -104,7 +104,8 @@ enum class OwnerInsightsPage {
     WAVE_MONITOR,
     COMMENTS,
     REPORTS,
-    WARNINGS_APPEALS
+    WARNINGS_APPEALS,
+    OFFICIAL_FORWARDS
 }
 
 enum class UserFilterMode(val label: String) {
@@ -182,6 +183,72 @@ internal fun computeUnifiedOnlineProfiles(profiles: List<SupabaseProfileRow>): L
     return profiles
         .distinctBy { it.id }
         .filter { it.isInsightsOnlineUser() }
+}
+
+/**
+ * Single source of truth for non-official profiles in MegaChat Insights (distinct by id).
+ */
+internal fun computeInsightsNonOfficialProfiles(profiles: List<SupabaseProfileRow>): List<SupabaseProfileRow> {
+    return profiles
+        .distinctBy { it.id }
+        .filterNot { it.is_official == true || OfficialChannelApi.isOfficialUsername(it.username) }
+}
+
+/**
+ * Single source of truth for every tappable Insights user KPI card and OwnerUsersListView.
+ * Guarantees card count == list size across All, New, Online, Premium, Banned, Deleted, Country, Location, Birthdays.
+ */
+internal fun computeInsightsUsersList(
+    profiles: List<SupabaseProfileRow>,
+    filterMode: UserFilterMode,
+    filterArg: String? = null,
+    periodDays: Int = 7
+): List<SupabaseProfileRow> {
+    val cutoff = Instant.now().minus(periodDays.toLong(), ChronoUnit.DAYS)
+    val nonOfficial = computeInsightsNonOfficialProfiles(profiles)
+    return when (filterMode) {
+        UserFilterMode.ALL -> nonOfficial.filter { it.is_deleted != true }
+        UserFilterMode.NEW -> nonOfficial.filter { p ->
+            p.is_deleted != true && run {
+                val ca = runCatching { Instant.parse(p.created_at) }.getOrNull()
+                    ?: runCatching { OffsetDateTime.parse(p.created_at).toInstant() }.getOrNull()
+                ca != null && !ca.isBefore(cutoff)
+            }
+        }
+        UserFilterMode.ONLINE -> computeUnifiedOnlineProfiles(nonOfficial)
+        UserFilterMode.PREMIUM -> nonOfficial.filter { it.is_deleted != true && it.isEffectivelyVerified() }
+        UserFilterMode.BANNED -> nonOfficial.filter { it.is_deleted != true && it.isActivelyBanned() }
+        UserFilterMode.DELETED -> nonOfficial.filter { it.is_deleted == true }
+        UserFilterMode.COUNTRY -> nonOfficial.filter { p ->
+            p.is_deleted != true &&
+                (filterArg.isNullOrBlank() || p.country.orEmpty().trim().equals(filterArg.trim(), ignoreCase = true))
+        }
+        UserFilterMode.LOCATION -> nonOfficial.filter { p ->
+            p.is_deleted != true &&
+                (filterArg.isNullOrBlank() || p.location.orEmpty().trim().equals(filterArg.trim(), ignoreCase = true))
+        }
+        UserFilterMode.BIRTHDAYS -> nonOfficial
+            .filter { it.is_deleted != true && DobAgeHelper.nextBirthdayInfo(it.dob) != null }
+            .sortedBy { DobAgeHelper.nextBirthdayInfo(it.dob)?.second ?: Long.MAX_VALUE }
+    }
+}
+
+internal fun computeInsightsCountries(profiles: List<SupabaseProfileRow>): List<Pair<String, Int>> {
+    return computeInsightsNonOfficialProfiles(profiles)
+        .filter { it.is_deleted != true }
+        .groupBy { it.country.orEmpty().trim().ifBlank { "Unknown" } }
+        .filterKeys { !it.equals("Unknown", ignoreCase = true) }
+        .map { (country, rows) -> country to rows.size }
+        .sortedByDescending { it.second }
+}
+
+internal fun computeInsightsTopLocations(profiles: List<SupabaseProfileRow>): List<Pair<String, Int>> {
+    return computeInsightsNonOfficialProfiles(profiles)
+        .filter { it.is_deleted != true && !it.location.isNullOrBlank() }
+        .groupBy { it.location.orEmpty().trim() }
+        .map { (loc, rows) -> loc to rows.size }
+        .sortedByDescending { it.second }
+        .take(10)
 }
 
 @Composable
@@ -539,32 +606,12 @@ internal fun OwnerUsersListView(
     }
 
     val filtered = remember(allProfiles, filterMode, filterArg, search, periodDays) {
-        val cutoff = Instant.now().minus(periodDays.toLong(), ChronoUnit.DAYS)
-        val nonOfficial = allProfiles.distinctBy { it.id }
-            .filterNot { it.is_official == true || OfficialChannelApi.isOfficialUsername(it.username) }
-        val base = when (filterMode) {
-            UserFilterMode.ALL -> nonOfficial.filter { it.is_deleted != true }
-            UserFilterMode.NEW -> nonOfficial.filter { p ->
-                p.is_deleted != true && run {
-                    val ca = runCatching { Instant.parse(p.created_at) }.getOrNull()
-                        ?: runCatching { OffsetDateTime.parse(p.created_at).toInstant() }.getOrNull()
-                    ca != null && !ca.isBefore(cutoff)
-                }
-            }
-            UserFilterMode.ONLINE -> computeUnifiedOnlineProfiles(nonOfficial)
-            UserFilterMode.PREMIUM -> nonOfficial.filter { it.is_deleted != true && it.isEffectivelyVerified() }
-            UserFilterMode.BANNED -> nonOfficial.filter { it.is_deleted != true && it.isActivelyBanned() }
-            UserFilterMode.DELETED -> nonOfficial.filter { it.is_deleted == true }
-            UserFilterMode.COUNTRY -> allProfiles.filter {
-                filterArg.isNullOrBlank() || it.country.orEmpty().equals(filterArg, ignoreCase = true)
-            }
-            UserFilterMode.LOCATION -> allProfiles.filter {
-                filterArg.isNullOrBlank() || it.location.orEmpty().equals(filterArg, ignoreCase = true)
-            }
-            UserFilterMode.BIRTHDAYS -> allProfiles
-                .filter { DobAgeHelper.nextBirthdayInfo(it.dob) != null }
-                .sortedBy { DobAgeHelper.nextBirthdayInfo(it.dob)?.second ?: Long.MAX_VALUE }
-        }
+        val base = computeInsightsUsersList(
+            profiles = allProfiles,
+            filterMode = filterMode,
+            filterArg = filterArg,
+            periodDays = periodDays
+        )
         val q = search.trim().lowercase()
         if (q.isBlank()) base else base.filter {
             it.bestName().lowercase().contains(q) ||
@@ -875,6 +922,10 @@ internal fun OwnerPaymentsListView(
 internal fun OwnerContentListView(
     ownerUserId: String,
     profileCache: Map<String, SupabaseProfileRow>,
+    initialTab: String = "posts",
+    sharedPosts: List<OwnerPostRow> = emptyList(),
+    sharedStories: List<OwnerStoryRow> = emptyList(),
+    sharedLives: List<OwnerLiveStreamRow> = emptyList(),
     onLoadProfiles: suspend (List<String>) -> Unit,
     onOpenProfile: (String) -> Unit,
     onWarnUser: (WarningTargetInfo) -> Unit,
@@ -882,33 +933,43 @@ internal fun OwnerContentListView(
 ) {
     BackHandler { onBack() }
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf("posts") }
-    var posts by remember { mutableStateOf<List<OwnerPostRow>>(emptyList()) }
-    var stories by remember { mutableStateOf<List<OwnerStoryRow>>(emptyList()) }
-    var lives by remember { mutableStateOf<List<OwnerLiveStreamRow>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
+    var posts by remember(sharedPosts) { mutableStateOf(sharedPosts.distinctBy { it.id }) }
+    var stories by remember(sharedStories) { mutableStateOf(sharedStories.distinctBy { it.id }) }
+    var lives by remember(sharedLives) { mutableStateOf(sharedLives.distinctBy { it.id }) }
+    var loading by remember { mutableStateOf(false) }
 
-    fun load() {
+    fun load(force: Boolean = false) {
         scope.launch {
-            loading = true
+            loading = force || when (tab) {
+                "posts" -> posts.isEmpty()
+                "stories" -> stories.isEmpty()
+                else -> lives.isEmpty()
+            }
             when (tab) {
                 "posts" -> {
-                    posts = OwnerInsightsApi.fetchOwnerPosts(100, 0)
+                    if (force || posts.isEmpty()) {
+                        posts = OwnerInsightsApi.fetchOwnerPosts(100, 0).distinctBy { it.id }
+                    }
                     onLoadProfiles(posts.mapNotNull { it.user_id ?: it.author_id })
                 }
                 "stories" -> {
-                    stories = OwnerInsightsApi.fetchOwnerStories(100, 0)
+                    if (force || stories.isEmpty()) {
+                        stories = OwnerInsightsApi.fetchOwnerStories(100, 0).distinctBy { it.id }
+                    }
                     onLoadProfiles(stories.mapNotNull { it.user_id })
                 }
                 "live" -> {
-                    lives = OwnerInsightsApi.fetchOwnerLiveStreams(100, 0)
+                    if (force || lives.isEmpty()) {
+                        lives = OwnerInsightsApi.fetchOwnerLiveStreams(100, 0).distinctBy { it.id }
+                    }
                     onLoadProfiles(lives.mapNotNull { it.host_id ?: it.user_id })
                 }
             }
             loading = false
         }
     }
-    LaunchedEffect(tab) { load() }
+    LaunchedEffect(tab) { load(force = false) }
 
     Column(
         modifier = Modifier
@@ -918,9 +979,13 @@ internal fun OwnerContentListView(
     ) {
         InsightsSubScreenTopBar(
             title = "Content Monitor",
-            subtitle = "Posts, Stories & Live streams",
+            subtitle = when (tab) {
+                "posts" -> "${posts.size} posts"
+                "stories" -> "${stories.size} stories"
+                else -> "${lives.size} live streams"
+            },
             onBack = onBack,
-            onRefresh = { load() }
+            onRefresh = { load(force = true) }
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),

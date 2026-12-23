@@ -115,7 +115,8 @@ fun MinimizedCallBanner(
                     name = callState.chatName,
                     size = 34.dp,
                     isOnline = true,
-                    hasStoryRing = false
+                    hasStoryRing = false,
+                    ownerId = callState.peerId
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -314,7 +315,8 @@ fun FloatingCallPiPVideo(
                             name = callState.chatName,
                             size = 54.dp,
                             isOnline = true,
-                            hasStoryRing = false
+                            hasStoryRing = false,
+                            ownerId = callState.peerId
                         )
                     }
                 }

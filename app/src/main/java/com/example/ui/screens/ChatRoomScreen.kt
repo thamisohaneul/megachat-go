@@ -46,6 +46,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -66,6 +67,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -104,6 +107,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
@@ -356,26 +360,59 @@ fun ChatRoomScreen(
     val chatInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
     var remotePeerBanned by remember(chat.id, roomPeerUuid) { mutableStateOf(false) }
     var remotePeerBannedUntil by remember(chat.id, roomPeerUuid) { mutableStateOf<String?>(null) }
-    LaunchedEffect(chat.id, roomPeerUuid) {
-        if (roomPeerUuid.isBlank() || chat.isGroup || isSelfChat || chat.isAiBot) {
+    var remotePeerDeleted by remember(chat.id, roomPeerUuid) { mutableStateOf(false) }
+    LaunchedEffect(chat.id, roomPeerUuid, chatHandleNorm) {
+        if (chat.isGroup || isSelfChat || chat.isAiBot || (roomPeerUuid.isBlank() && chatHandleNorm.isBlank())) {
             remotePeerBanned = false
             remotePeerBannedUntil = null
+            remotePeerDeleted = false
             return@LaunchedEffect
         }
         val prof = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { SupabaseClient.fetchProfileById(roomPeerUuid) }.getOrNull()
+            runCatching {
+                if (roomPeerUuid.isNotBlank()) {
+                    SupabaseClient.fetchProfileById(roomPeerUuid, forceRefresh = true)
+                } else {
+                    SupabaseClient.fetchProfileByUsernameIncludingDeleted(chatHandleNorm)
+                }
+            }.getOrNull()
         }
         if (prof != null) {
+            if (prof.is_deleted == true) {
+                remotePeerDeleted = true
+                remotePeerBanned = false
+                remotePeerBannedUntil = null
+                viewModel?.markAccountDeleted(prof.id)
+                return@LaunchedEffect
+            }
             val activeBan = prof.is_owner != true &&
                 com.example.security.ModerationConstants.isUserActivelyBanned(
                     isBanned = prof.is_banned,
                     bannedUntil = prof.banned_until
                 )
+            remotePeerDeleted = false
             remotePeerBanned = activeBan
             remotePeerBannedUntil = prof.banned_until
-            viewModel?.markPeerBannedState(roomPeerUuid, activeBan, prof.banned_until)
+            viewModel?.markPeerBannedState(roomPeerUuid.ifBlank { prof.id }, activeBan, prof.banned_until)
         }
     }
+    val isPeerDeletedFromSet = remember(chat.isGroup, isSelfChat, chat.isAiBot, roomPeerUuid, chatPeepId, chatDeletedAccountIds, myNormId) {
+        if (chat.isGroup || isSelfChat || chat.isAiBot) {
+            false
+        } else {
+            val cleanPeer = roomPeerUuid.removePrefix("peep_").trim()
+            val cleanChatPeep = chatPeepId.removePrefix("peep_").trim()
+            chatDeletedAccountIds.any { del ->
+                val cleanDel = del.removePrefix("peep_").trim()
+                cleanDel.isNotBlank() &&
+                    !cleanDel.equals(myNormId, ignoreCase = true) &&
+                    (cleanDel.equals(cleanPeer, ignoreCase = true) ||
+                        cleanDel.equals(cleanChatPeep, ignoreCase = true) ||
+                        chat.id.contains(cleanDel, ignoreCase = true))
+            }
+        }
+    }
+    val isPeerDeleted = !chat.isGroup && !isSelfChat && !chat.isAiBot && (remotePeerDeleted || isPeerDeletedFromSet)
     var banExpiryTick by remember(chat.id, roomPeerUuid) { mutableStateOf(0) }
     val effectiveBannedUntil = remotePeerBannedUntil ?: bannedUntilMap[roomPeerUuid]
     LaunchedEffect(remotePeerBanned, effectiveBannedUntil, roomPeerUuid) {
@@ -391,10 +428,10 @@ fun ChatRoomScreen(
         }
     }
     val isPeerSuspended = remember(
-        chat.isGroup, isSelfChat, chat.isAiBot, roomPeerIsOwner,
+        chat.isGroup, isSelfChat, chat.isAiBot, roomPeerIsOwner, isPeerDeleted,
         remotePeerBanned, roomPeerUuid, activelyBannedIds, effectiveBannedUntil, banExpiryTick
     ) {
-        if (chat.isGroup || isSelfChat || chat.isAiBot || roomPeerIsOwner) {
+        if (chat.isGroup || isSelfChat || chat.isAiBot || roomPeerIsOwner || isPeerDeleted) {
             false
         } else {
             val flagged = remotePeerBanned || (roomPeerUuid.isNotBlank() && roomPeerUuid in activelyBannedIds)
@@ -1118,10 +1155,10 @@ fun ChatRoomScreen(
                                 val isAiBotHeader = !chat.isGroup && (chat.isAiBot || chat.id == "chat_mega_ai")
                                 Box(
                                     modifier = Modifier.clickable(
-                                        interactionSource = if (headerHasStoryRing) avatarInteractionSource else headerInteractionSource,
+                                        interactionSource = if (headerHasStoryRing && !isPeerDeleted) avatarInteractionSource else headerInteractionSource,
                                         indication = null,
                                         onClick = {
-                                            if (headerHasStoryRing) {
+                                            if (headerHasStoryRing && !isPeerDeleted) {
                                                 val targetStory = matchingChatStories.firstOrNull { !it.isViewed }
                                                     ?: matchingChatStories.firstOrNull()
                                                 if (targetStory != null && viewModel != null) {
@@ -1145,10 +1182,13 @@ fun ChatRoomScreen(
                                             avatarResName = chat.avatarResName,
                                             name = chat.name,
                                             size = 40.dp,
-                                            isOnline = if (isSelfChat || isAiBotHeader || isPeerSuspended || isBlockedByOtherOnly) false else chat.isOnline,
-                                            hasStoryRing = headerHasStoryRing,
+                                            isOnline = if (isSelfChat || isAiBotHeader || isPeerDeleted || isPeerSuspended || isBlockedByOtherOnly) false else chat.isOnline,
+                                            hasStoryRing = if (isPeerDeleted) false else headerHasStoryRing,
                                             isStoryViewed = headerIsStoryViewed,
-                                            isAiBot = isAiBotHeader
+                                            isAiBot = isAiBotHeader,
+                                            isGroup = chat.isGroup,
+                                            ownerId = if (!chat.isGroup && !isAiBotHeader && !isSelfChat) roomPeerUuid else null,
+                                            isOwnProfileMedia = isSelfChat
                                         )
                                     }
                                 }
@@ -1193,6 +1233,7 @@ fun ChatRoomScreen(
                                     )
                                     val statusText = when {
                                         isSelfChat -> "Message yourself"
+                                        isPeerDeleted -> ""
                                         isPeerSuspended && !peerSuspendedHeaderStatus.isNullOrBlank() -> peerSuspendedHeaderStatus
                                         isAiBotHeader && activeTypingText != null -> "MegaAI is thinking..."
                                         activeTypingText != null -> activeTypingText
@@ -1265,7 +1306,8 @@ fun ChatRoomScreen(
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .clip(RoundedCornerShape(20.dp))
-                                            .clickable { showCallMenu = true }
+                                            .alpha(if (isPeerDeleted) 0.38f else 1f)
+                                            .clickable(enabled = !isPeerDeleted) { showCallMenu = true }
                                             .padding(start = 6.dp, end = 2.dp, top = 12.dp, bottom = 12.dp)
                                             .testTag("chat_room_call_menu_button")
                                     ) {
@@ -1283,7 +1325,7 @@ fun ChatRoomScreen(
                                     }
 
                                     DropdownMenu(
-                                        expanded = showCallMenu,
+                                        expanded = showCallMenu && !isPeerDeleted,
                                         onDismissRequest = { showCallMenu = false },
                                         modifier = Modifier.testTag("chat_room_call_dropdown")
                                     ) {
@@ -1298,6 +1340,10 @@ fun ChatRoomScreen(
                                             },
                                             onClick = {
                                                 showCallMenu = false
+                                                if (isPeerDeleted) {
+                                                    android.widget.Toast.makeText(context, "This account is unavailable.", android.widget.Toast.LENGTH_SHORT).show()
+                                                    return@DropdownMenuItem
+                                                }
                                                 if (isBlockedByMe) {
                                                     android.widget.Toast.makeText(context, "You blocked this user. Unblock to call.", android.widget.Toast.LENGTH_SHORT).show()
                                                     return@DropdownMenuItem
@@ -1329,6 +1375,10 @@ fun ChatRoomScreen(
                                             },
                                             onClick = {
                                                 showCallMenu = false
+                                                if (isPeerDeleted) {
+                                                    android.widget.Toast.makeText(context, "This account is unavailable.", android.widget.Toast.LENGTH_SHORT).show()
+                                                    return@DropdownMenuItem
+                                                }
                                                 if (isBlockedByMe) {
                                                     android.widget.Toast.makeText(context, "You blocked this user. Unblock to call.", android.widget.Toast.LENGTH_SHORT).show()
                                                     return@DropdownMenuItem
@@ -1770,6 +1820,58 @@ fun ChatRoomScreen(
                                 }
                             }
 
+                            val isThemeChange = msg.messageType.equals("theme_change", ignoreCase = true) ||
+                                msg.text.contains("changed the chat theme for everyone", ignoreCase = true)
+                            if (isThemeChange) {
+                                BoxWithConstraints(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    val pillMaxWidth = maxWidth * 0.85f
+                                    Surface(
+                                        color = if (isDarkMode) Color(0xFF1F1638).copy(alpha = 0.9f)
+                                        else Color(0xFFF7F4FD),
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, DeepPurplePrimary.copy(alpha = 0.3f)),
+                                        shadowElevation = 1.dp,
+                                        modifier = Modifier
+                                            .widthIn(max = pillMaxWidth)
+                                            .wrapContentHeight()
+                                            .clickable { showChatThemeScreen = true }
+                                            .testTag("chat_theme_change_pill_${msg.id}")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = msg.text,
+                                                fontSize = 12.sp,
+                                                lineHeight = 16.sp,
+                                                color = if (isDarkMode) Color(0xFFD6C7FF) else Color(0xFF33205B),
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Text(
+                                                text = "Change",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = DeepPurplePrimary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier
+                                                    .wrapContentWidth()
+                                                    .clickable { showChatThemeScreen = true }
+                                                    .testTag("chat_theme_change_pill_button_${msg.id}")
+                                            )
+                                        }
+                                    }
+                                }
+                                return@itemsIndexed
+                            }
+
                             val showTail = prevMsg == null ||
                                 showDatePill ||
                                 prevMsg.isFromMe != msg.isFromMe ||
@@ -1966,7 +2068,13 @@ fun ChatRoomScreen(
                                                 }
                                             },
                                             onCallBackClick = { isVideoCall ->
-                                                if (isVideoCall) onStartVideoCall() else onStartVoiceCall()
+                                                if (isPeerDeleted) {
+                                                    Toast.makeText(context, "This account is unavailable.", Toast.LENGTH_SHORT).show()
+                                                } else if (isVideoCall) {
+                                                    onStartVideoCall()
+                                                } else {
+                                                    onStartVoiceCall()
+                                                }
                                             },
                                             isSelfChat = isSelfChat,
                                             isOwnerOverride = isMsgOwner,
@@ -2193,7 +2301,39 @@ fun ChatRoomScreen(
                                     .fillMaxWidth()
                                     .background(Color.Transparent)
                             ) {
-                                if (isBlockedByMe) {
+                                if (isPeerDeleted) {
+                            Surface(
+                                color = if (isDarkMode) Color(0xFF28144D) else MaterialTheme.colorScheme.surface,
+                                tonalElevation = 4.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat_room_deleted_input_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PersonOff,
+                                        contentDescription = "Unavailable",
+                                        tint = DeepPurplePrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "This account is unavailable.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        } else if (isBlockedByMe) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 4.dp,
@@ -3106,7 +3246,7 @@ fun ChatRoomScreen(
                             }
                         }
 
-                        AnimatedVisibility(visible = showEmojiPicker && !isPeerSuspended && !isBlocked) {
+                        AnimatedVisibility(visible = showEmojiPicker && !isPeerDeleted && !isPeerSuspended && !isBlocked) {
                                 WhatsAppEmojiPickerPanel(
                                     isDarkMode = isDarkMode,
                                     onEmojiSelected = { emoji ->
@@ -3127,7 +3267,7 @@ fun ChatRoomScreen(
                                 )
                             }
 
-                            AnimatedVisibility(visible = showGalleryPanel && !isPeerSuspended && !isBlocked) {
+                            AnimatedVisibility(visible = showGalleryPanel && !isPeerDeleted && !isPeerSuspended && !isBlocked) {
                                 WhatsAppGalleryAttachmentPanel(
                                     isDarkMode = isDarkMode,
                                     isDataSaverEnabled = isDataSaverEnabled,
@@ -3822,6 +3962,7 @@ fun ChatRoomScreen(
             messageToForward = msgToForward,
             allChats = allChats,
             isDarkMode = isDarkMode,
+            deletedAccountIds = chatDeletedAccountIds,
             onClose = { forwardTargetMessage = null },
             onForwardToChats = { targets ->
                 targets.forEach { target ->
@@ -3917,12 +4058,35 @@ fun ChatRoomScreen(
                 viewModel?.savePerChatTheme(chat.id, chosenTheme)
                 viewModel?.savePerChatChatBubble(chat.id, chosenChatBubble)
                 onSelectPeepChatTheme(chosenTheme)
+            },
+            canApplySharedTheme = !chat.isGroup && !isSelfChat && !chat.isAiBot && chat.id != "chat_mega_ai" && chat.id != "official" && roomPeerUuid.isNotBlank(),
+            onApplySharedThemeForEveryone = { chosenThemeId, onResult ->
+                val otherId = roomPeerUuid.ifBlank { chat.id.removePrefix("chat_") }
+                val myName = currentUserProfile.fullName.ifBlank { currentUserProfile.handle.ifBlank { "User" } }
+                viewModel?.applySharedChatTheme(
+                    otherUserId = otherId,
+                    themeId = chosenThemeId,
+                    content = "$myName changed the chat theme for everyone.",
+                    chatId = chat.id,
+                    onResult = { success, err ->
+                        if (success) {
+                            onSelectPeepChatTheme(chosenThemeId)
+                        }
+                        onResult(success, err)
+                    }
+                )
             }
         )
     }
 
     // Full-Screen Peep / Group Detail Screen
     if (showPeepProfileScreen) {
+        if (isPeerDeleted) {
+            UnavailableAccountProfileScreen(
+                isDarkMode = isDarkMode,
+                onBack = { showPeepProfileScreen = false }
+            )
+        } else {
         FullScreenPeepProfileDetailScreen(
             chat = chat,
             isDarkMode = isDarkMode,
@@ -3985,6 +4149,7 @@ fun ChatRoomScreen(
                 onBack()
             }
         )
+        }
     }
 
     // Full-Screen Report Peep Screen

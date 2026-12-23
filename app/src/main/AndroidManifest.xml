@@ -79,6 +79,7 @@
                 <category android:name="android.intent.category.BROWSABLE" />
 
                 <data android:scheme="megachat" />
+                <data android:scheme="megachatgo" />
             </intent-filter>
 
             <!-- MegaChat Go Deep Links -->

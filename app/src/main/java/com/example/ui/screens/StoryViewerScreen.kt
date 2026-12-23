@@ -1686,6 +1686,7 @@ fun StoryViewerScreen(
                         .trim()
                         .ifBlank { "User" },
                     size = 40.dp,
+                    ownerId = story.userId,
                     testTagPrefix = "story_header_avatar",
                     modifier = Modifier.testTag("story_header_avatar")
                 )
@@ -2404,6 +2405,7 @@ fun ViewersSheet(
                                 avatarUrl = viewer.profile_pic_url,
                                 name = viewer.name,
                                 size = 40.dp,
+                                ownerId = viewer.id,
                                 testTagPrefix = "story_viewer_avatar_${viewer.id}"
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -2449,15 +2451,28 @@ fun StoryInitialsOrPhotoAvatar(
     avatarUrl: String,
     name: String,
     size: Dp = 40.dp,
+    ownerId: String? = null,
     testTagPrefix: String = "story_avatar",
     modifier: Modifier = Modifier
 ) {
+    val privacyEpoch = com.example.network.ProfilePicturePrivacyRegistry.cacheEpoch
     val cleanSource = avatarUrl.trim()
-    val hasValidSource = isUploadedAvatarSource(cleanSource)
-    val drawableId = remember(cleanSource) {
+    val effectiveOwnerId = ownerId?.takeIf { it.isNotBlank() }
+        ?.let { com.example.network.ProfilePicturePrivacyRegistry.cleanId(it) }
+        ?.also { cid ->
+            if (cleanSource.startsWith("http://", ignoreCase = true) || cleanSource.startsWith("https://", ignoreCase = true)) {
+                com.example.network.ProfilePicturePrivacyRegistry.registerAvatarUrlOwner(cleanSource, cid)
+            }
+        }
+        ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(cleanSource)
+    val allowed = if (!effectiveOwnerId.isNullOrBlank()) {
+        com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(effectiveOwnerId)
+    } else true
+    val hasValidSource = allowed && isUploadedAvatarSource(cleanSource)
+    val drawableId = remember(cleanSource, hasValidSource) {
         if (hasValidSource) resolveDrawableId(cleanSource.removePrefix("drawable://")) else null
     }
-    var imageFailed by remember(cleanSource) { mutableStateOf(false) }
+    var imageFailed by remember(cleanSource, privacyEpoch) { mutableStateOf(false) }
 
     if (!hasValidSource || imageFailed) {
         val initials = remember(name) { computeInitialsFromFullName(name) }
@@ -2489,8 +2504,21 @@ fun StoryInitialsOrPhotoAvatar(
                 .testTag("${testTagPrefix}_image")
         )
     } else {
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val viewerId = com.example.network.ProfilePicturePrivacyRegistry.currentViewerId
+        val privacyKey = com.example.network.ProfilePicturePrivacyRegistry.privacyKeyForOwner(effectiveOwnerId)
+        val req = remember(cleanSource, privacyEpoch, viewerId, effectiveOwnerId, privacyKey, ctx) {
+            com.example.cache.SmartMediaCacheManager.buildImageRequest(
+                context = ctx,
+                rawUrl = cleanSource,
+                mediaCategory = com.example.cache.CachedMediaCategory.AVATAR,
+                avatarOwnerId = effectiveOwnerId,
+                viewerId = viewerId,
+                privacyValue = privacyKey
+            )
+        }
         AsyncImage(
-            model = cleanSource,
+            model = req,
             contentDescription = name,
             contentScale = ContentScale.Crop,
             onError = { imageFailed = true },

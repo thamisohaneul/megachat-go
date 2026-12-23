@@ -261,6 +261,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val syncPendingMutex = Mutex()
     private val accountSwitchMutex = Mutex()
+    private val _isAuthSessionRestored = MutableStateFlow(false)
+    private val pendingPushRetryAfterAuth = java.util.concurrent.atomic.AtomicBoolean(false)
     private var globalRealtimeSyncJob: Job? = null
     @Volatile private var lastGlobalRealtimeSyncStartMs: Long = 0L
     private val _activeChatPageLimit = MutableStateFlow(50)
@@ -775,11 +777,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val uid = acc.id.trim().removePrefix("peep_")
                 val prof = runCatching {
                     when {
-                        SupabaseClient.isValidUuid(uid) -> SupabaseClient.fetchProfileById(uid)
-                        acc.handle.isNotBlank() -> SupabaseClient.fetchProfileByUsername(acc.handle)
+                        SupabaseClient.isValidUuid(uid) -> SupabaseClient.fetchProfileById(uid, forceRefresh = true)
+                        acc.handle.isNotBlank() -> SupabaseClient.fetchProfileByUsernameIncludingDeleted(acc.handle)
                         else -> null
                     }
                 }.getOrNull() ?: return@forEach
+                if (prof.is_deleted == true) {
+                    val delTarget = prof.id.takeIf { it.isNotBlank() } ?: uid
+                    if (delTarget.isNotBlank()) markAccountDeleted(delTarget)
+                    if (uid.isNotBlank() && uid != delTarget) markAccountDeleted(uid)
+                    return@forEach
+                }
                 val key = (prof.id.takeIf { it.isNotBlank() } ?: uid).trim().lowercase()
                 val handleKey = acc.handle.trim().removePrefix("@").lowercase()
                 val isActiveBan = prof.is_owner != true &&
@@ -829,6 +837,71 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             chatId.removePrefix("chat_").takeIf { SupabaseClient.isValidUuid(it) }
         )
         return candidates.any { it in bannedIds && !it.equals(myId, ignoreCase = true) }
+    }
+
+    fun markAccountDeleted(userId: String) {
+        val cleanId = userId.removePrefix("peep_").trim()
+        if (cleanId.isBlank()) return
+        val expanded = setOf(cleanId, "peep_$cleanId")
+        _deletedAccountIds.update { it + expanded }
+        _searchResults.update { list ->
+            list.filterNot { it.id.removePrefix("peep_").trim().equals(cleanId, ignoreCase = true) }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.purgeUserLocalRecords(cleanId, emptyList(), preserveChats = true)
+            }
+        }
+    }
+
+    private fun isChatPeerDeletedSync(chatId: String, explicitPeerId: String = ""): Boolean {
+        if (chatId == "chat_self" || chatId == "chat_saved_messages" || chatId == "chat_mega_ai" || chatId.startsWith("group_")) {
+            return false
+        }
+        val myId = _userProfile.value.id.trim()
+        val deletedIds = _deletedAccountIds.value
+        if (deletedIds.isEmpty()) return false
+        val candidates = listOfNotNull(
+            explicitPeerId.removePrefix("peep_").trim().takeIf { it.isNotBlank() },
+            resolvePeerUuidFromChatId(chatId, myId),
+            chatId.removePrefix("chat_").trim().takeIf { SupabaseClient.isValidUuid(it) }
+        )
+        return candidates.any { cand ->
+            !cand.equals(myId, ignoreCase = true) &&
+                (cand in deletedIds || "peep_$cand" in deletedIds)
+        }
+    }
+
+    private suspend fun isPeerDeletedRemoteOrLocal(peerId: String): Boolean {
+        val cleanId = peerId.removePrefix("peep_").trim()
+        if (cleanId.isBlank()) return false
+        if (cleanId in _deletedAccountIds.value || "peep_$cleanId" in _deletedAccountIds.value) {
+            return true
+        }
+        if (SupabaseClient.isValidUuid(cleanId) && isInternetAvailable()) {
+            val remote = runCatching { SupabaseClient.fetchProfileById(cleanId, forceRefresh = true) }.getOrNull()
+            if (remote?.is_deleted == true) {
+                markAccountDeleted(cleanId)
+                return true
+            }
+        }
+        return false
+    }
+
+    private suspend fun handleSelfAccountDeletedKick() {
+        val ctx = getApplication<Application>()
+        runCatching { SupabaseClient.clearActiveSession(ctx) }
+        runCatching { SupabaseClient.auth.signOut() }
+        withContext(Dispatchers.Main) {
+            _userProfile.update { current ->
+                val updated = current.copy(isAuthenticated = false)
+                persistUserProfile(updated)
+                updated
+            }
+            _showAuthScreen.value = true
+            _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_AUTH
+            showToast("This account is unavailable.")
+        }
     }
 
     fun refreshModerationState() {
@@ -2498,7 +2571,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
-            runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+            try {
+                SupabaseClient.ensureValidAccessToken(forceRefresh = false)
+            } catch (t: Throwable) {
+                Log.w("PUSH_REG", "startup access token refresh warning (${t::class.java.name}): ${t.message}")
+            }
             repository.ensureSeeded()
             // Recovery: If authenticated but id is blank, try to find it from saved accounts or Supabase
             if (_userProfile.value.isAuthenticated && _userProfile.value.id.isBlank()) {
@@ -2630,10 +2707,45 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     syncChatFoldersFromSupabase(resolvedUuid, resolvedUuid)
+                    _isAuthSessionRestored.value = true
+                    val pushOk = SupabaseClient.registerPushTokenForCurrentUser(
+                        context = application,
+                        overrideUserId = resolvedUuid,
+                        source = "startup_session_restore"
+                    )
+                    if (!pushOk) {
+                        pendingPushRetryAfterAuth.set(true)
+                        Log.w("PUSH_REG", "startup_session_restore failed (${SupabaseClient.lastPushRegistrationError}); queued single retry")
+                    } else {
+                        pendingPushRetryAfterAuth.set(false)
+                    }
                 }
-            } else if (initialOwner != "logged_out" && SupabaseClient.isValidUuid(initialOwner)) {
-                launch(Dispatchers.IO) {
-                    syncChatFoldersFromSupabase(initialOwner, initialOwner)
+            } else {
+                _isAuthSessionRestored.value = true
+                val fallbackUid = initialOwner.takeIf { it != "logged_out" && SupabaseClient.isValidUuid(it) }
+                    ?: SupabaseClient.auth.currentSessionOrNull()?.user?.id
+                    ?: SupabaseClient.auth.currentUserOrNull()?.id
+                if (!fallbackUid.isNullOrBlank()) {
+                    launch(Dispatchers.IO) {
+                        if (SupabaseClient.isValidUuid(fallbackUid)) {
+                            syncChatFoldersFromSupabase(fallbackUid, fallbackUid)
+                        }
+                        if (_userProfile.value.isAuthenticated || SupabaseClient.auth.currentUserOrNull() != null) {
+                            val pushOk = SupabaseClient.registerPushTokenForCurrentUser(
+                                context = application,
+                                overrideUserId = fallbackUid,
+                                source = "startup_session_fallback"
+                            )
+                            if (!pushOk) {
+                                pendingPushRetryAfterAuth.set(true)
+                                Log.w("PUSH_REG", "startup_session_fallback failed (${SupabaseClient.lastPushRegistrationError}); queued single retry")
+                            } else {
+                                pendingPushRetryAfterAuth.set(false)
+                            }
+                        }
+                    }
+                } else {
+                    Log.i("PUSH_REG", "startup session restore finished without authenticated user (awaiting login)")
                 }
             }
 
@@ -2673,6 +2785,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             repository.warmUpSupabaseInBackground()
             launch(Dispatchers.IO) {
                 runCatching {
+                    if (!resolvedUuid.isNullOrBlank() && _userProfile.value.isAuthenticated) {
+                        val ownProf = SupabaseClient.fetchProfileById(resolvedUuid, forceRefresh = true)
+                        if (ownProf?.is_deleted == true) {
+                            markAccountDeleted(resolvedUuid)
+                            handleSelfAccountDeletedKick()
+                            return@launch
+                        }
+                    }
                     val ownerProf = SupabaseClient.fetchOwnerProfile()
                     if (ownerProf != null && ownerProf.id.isNotBlank()) {
                         val myAuthId = SupabaseClient.auth.currentUserOrNull()?.id ?: _userProfile.value.id
@@ -2795,7 +2915,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        peeps = combine(_userProfile, repository.peeps, _activelyBannedUserIds, _followsPairs) { profile, list, bannedIds, pairs ->
+        peeps = combine(_userProfile, repository.peeps, _activelyBannedUserIds, _followsPairs, _deletedAccountIds) { profile, list, bannedIds, pairs, deletedIds ->
             val myId = profile.id.trim()
             val cleanMyId = myId.removePrefix("peep_").trim()
             val followedTargetIds = if (cleanMyId.isNotBlank()) {
@@ -2806,9 +2926,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     .toSet()
             } else emptySet()
             list.filter { peep ->
-                !com.example.network.OfficialChannelApi.isOfficialUsername(peep.handle) &&
-                    (_officialProfile.value.id.isBlank() || peep.id.removePrefix("peep_").trim() != _officialProfile.value.id) &&
-                    (peep.isOwner || peep.id.removePrefix("peep_").trim() !in bannedIds)
+                val cleanPeepId = peep.id.removePrefix("peep_").trim()
+                val isDeleted = cleanPeepId.isNotBlank() && (cleanPeepId in deletedIds || "peep_$cleanPeepId" in deletedIds)
+                !isDeleted &&
+                    !com.example.network.OfficialChannelApi.isOfficialUsername(peep.handle) &&
+                    (_officialProfile.value.id.isBlank() || cleanPeepId != _officialProfile.value.id) &&
+                    (peep.isOwner || cleanPeepId !in bannedIds)
             }.distinctBy { peep ->
                 val normHandle = peep.handle.trim().lowercase().removePrefix("@")
                 if (normHandle.isNotBlank()) normHandle else peep.name.trim().lowercase()
@@ -5355,6 +5478,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             val currentUid = ensureAndGetUserId()
             if (currentUid.isNotBlank()) {
                 val profile = SupabaseClient.fetchProfileById(currentUid, forceRefresh = true)
+                if (profile?.is_deleted == true) {
+                    markAccountDeleted(currentUid)
+                    handleSelfAccountDeletedKick()
+                    _refreshingTabs.update { it - MegaBottomTab.PROFILE }
+                    return@launch
+                }
                 if (profile != null) {
                     val allowCoverSync = (System.currentTimeMillis() - lastCoverUpdateAtMs) > 10_000L
                     val effectiveHandle = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(
@@ -7586,7 +7715,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             if (_userProfile.value.isAuthenticated && activeOwnerKey() != "logged_out") {
                 val activeUid = _userProfile.value.id.ifBlank { currentKnownUserIdFast() }
                 if (activeUid.isNotBlank()) {
-                    SupabaseClient.savePushToken(appCtx, activeUid)
+                    val pushOk = SupabaseClient.registerPushTokenForCurrentUser(appCtx, activeUid, source = "foreground_resume")
+                    if (!pushOk) {
+                        pendingPushRetryAfterAuth.set(true)
+                    } else {
+                        pendingPushRetryAfterAuth.set(false)
+                    }
+                } else {
+                    pendingPushRetryAfterAuth.set(true)
+                    Log.w("PUSH_REG", "foreground_resume: active user id not ready yet; queued retry after auth ready")
                 }
                 refreshMegaAiQuota()
                 ensureRealtimeChannels()
@@ -7601,6 +7738,38 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (_selectedTab.value == MegaBottomTab.UPDATES) {
                     refreshUpdatesFeedPosts()
                 }
+            }
+        }
+    }
+
+    fun registerCurrentDevicePushToken(
+        overrideUserId: String? = null,
+        source: String = "viewmodel"
+    ) {
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!_isAuthSessionRestored.value) {
+                Log.i("PUSH_REG", "registerCurrentDevicePushToken(source=$source) waiting for startup session restore")
+                kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                    _isAuthSessionRestored.first { it }
+                }
+            }
+            val uid = overrideUserId?.trim()?.takeIf { it.isNotBlank() }
+                ?: SupabaseClient.auth.currentSessionOrNull()?.user?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: SupabaseClient.auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: resolveValidSupabaseUserIdOrNull()
+                ?: _userProfile.value.id.takeIf { it.isNotBlank() }
+            if (uid.isNullOrBlank()) {
+                pendingPushRetryAfterAuth.set(true)
+                Log.w("PUSH_REG", "registerCurrentDevicePushToken(source=$source): auth user id not ready yet; queued retry once auth state ready")
+                return@launch
+            }
+            val ok = SupabaseClient.registerPushTokenForCurrentUser(appCtx, uid, source = source)
+            if (ok) {
+                pendingPushRetryAfterAuth.set(false)
+            } else {
+                pendingPushRetryAfterAuth.set(true)
+                Log.w("PUSH_REG", "registerCurrentDevicePushToken(source=$source) failed (${SupabaseClient.lastPushRegistrationError}); queued single retry")
             }
         }
     }
@@ -9645,6 +9814,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun resetAllInMemoryAccountState() {
         _currentOwnerId.value = "logged_out"
+        com.example.network.ProfilePicturePrivacyRegistry.clear()
         _launchGiftSettings.value = null
         _launchGiftSettingsLoaded.value = false
         _showLaunchGiftScreen.value = false
@@ -9956,7 +10126,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 runCatching {
-                    SupabaseClient.deletePushTokenOnLogout(myId)
+                    SupabaseClient.deletePushTokenOnLogout(userId = myId, context = appCtx)
+                }.onFailure { err ->
+                    Log.e("FCM", "Logout push token deletion error for user_id=$myId: ${err.message}", err)
+                }
+                runCatching {
                     SupabaseClient.auth.signOut()
                     SupabaseClient.clearActiveSession(appCtx)
                 }
@@ -10039,31 +10213,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             ).distinct()
 
-        // A. Active Chatroom & Chat List
-        val activeId = _activeChatId.value
-        val wasActiveChatOpen = activeId != null && (
-            activeId == cleanId ||
-                activeId in aliases ||
-                activeId == matchedPeep?.linkedChatId
-            )
-        if (wasActiveChatOpen) {
-            _activeChatId.value = null
-            _replyingToMessage.value = null
-            _typingByChat.update { it - aliases.toSet() }
-        }
-        _remoteChatsSnapshot.update { list ->
-            list.filterNot { chat ->
-                chat.id in aliases ||
-                    chat.id == cleanId ||
-                    (matchedHandleNorm.isNotBlank() && !chat.isGroup && chat.handle.removePrefix("@").trim().lowercase() == matchedHandleNorm)
-            }
-        }
-        _remoteLatestMessagesByChat.update { map ->
-            map.filterKeys { key -> key !in aliases && key != cleanId }
-        }
-        _chatDrafts.update { map ->
-            map.filterKeys { key -> key !in aliases && key != cleanId }
-        }
+        // A. Keep existing 1-to-1 chat threads & history visible for the surviving participant;
+        // ChatRoomScreen disables the composer/call actions and shows "This account is unavailable."
 
         // B. Peeps & Search
         _searchResults.update { list ->
@@ -10145,14 +10296,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             list.filterNot { it.host_id == cleanId }
         }
 
-        // Room purge
+        // Room purge (preserve 1-to-1 chat threads & message history)
         runCatching {
-            repository.purgeUserLocalRecords(cleanId, aliases)
+            repository.purgeUserLocalRecords(cleanId, aliases, preserveChats = true)
         }
 
-        // Notify active screens & show Toast if viewing chatroom or story directly
+        // Notify active screens & show Toast if viewing story directly
         _accountDeletedEvents.tryEmit(cleanId)
-        if (wasActiveChatOpen || wasActiveStoryOpen) {
+        if (wasActiveStoryOpen) {
             showToast("This account is no longer available")
         }
     }
@@ -10204,7 +10355,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 // 2. If switching via saved account card, remove previous user's token binding and clear any leftover active session first
                 if (!preserveActiveAuthSession) {
                     if (previousTheme.id.isNotBlank() && !previousTheme.id.equals(account.id, ignoreCase = true)) {
-                        runCatching { SupabaseClient.deletePushTokenForAccountSwitch(previousTheme.id) }
+                        runCatching {
+                            SupabaseClient.deletePushTokenForAccountSwitch(previousTheme.id, context = appCtx)
+                        }.onFailure { err ->
+                            Log.e("FCM", "Account switch push token delete error: ${err.message}", err)
+                        }
                     }
                     runCatching { SupabaseClient.clearActiveSession(appCtx) }
                 }
@@ -10249,8 +10404,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 // 5. Fetch FRESH profile row ONLY for User B from Supabase
                 val remoteProfile = runCatching {
                     (if (SupabaseClient.isValidUuid(nextOwner)) SupabaseClient.fetchProfileById(nextOwner, forceRefresh = true) else null)
-                        ?: if (normalizedAtHandle.isNotBlank()) SupabaseClient.fetchProfileByUsername(normalizedAtHandle) else null
+                        ?: if (normalizedAtHandle.isNotBlank()) SupabaseClient.fetchProfileByUsernameIncludingDeleted(normalizedAtHandle) else null
                 }.getOrNull()
+
+                if (remoteProfile?.is_deleted == true ||
+                    nextOwner in _deletedAccountIds.value ||
+                    account.id.removePrefix("peep_").trim() in _deletedAccountIds.value
+                ) {
+                    markAccountDeleted(nextOwner)
+                    handleSelfAccountDeletedKick()
+                    return@withLock
+                }
 
                 if (remoteProfile != null && remoteProfile.is_deleted != true) {
                     if (com.example.network.OfficialChannelApi.isOfficialAccount(remoteProfile.is_official, remoteProfile.username)) {
@@ -10400,7 +10564,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val dao = MegaDatabase.getInstance(appCtx).megaDao()
                 repository.ensureSeeded()
                 repository.claimUnownedRowsForOwner(nextOwner)
-                SupabaseClient.savePushToken(appCtx, nextOwner)
+                _isAuthSessionRestored.value = true
+                val pushOk = SupabaseClient.registerPushTokenForCurrentUser(appCtx, nextOwner, source = "switch_account")
+                if (pushOk) {
+                    pendingPushRetryAfterAuth.set(false)
+                } else if (pendingPushRetryAfterAuth.compareAndSet(true, false)) {
+                    Log.i("PUSH_REG", "retrying push registration once after switch_account auth ready for user_id=$nextOwner")
+                    SupabaseClient.registerPushTokenForCurrentUser(appCtx, nextOwner, source = "switch_account_retry")
+                } else {
+                    pendingPushRetryAfterAuth.set(true)
+                }
 
                 supervisorScope {
                     launch {
@@ -11005,7 +11178,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                 repository.ensureSeeded()
                 repository.claimUnownedRowsForOwner(userId)
-                SupabaseClient.savePushToken(context, userId)
+                _isAuthSessionRestored.value = true
+                viewModelScope.launch(Dispatchers.IO) {
+                    val pushOk = SupabaseClient.registerPushTokenForCurrentUser(context.applicationContext, userId, source = "wire_signup")
+                    if (pushOk) {
+                        pendingPushRetryAfterAuth.set(false)
+                    } else {
+                        pendingPushRetryAfterAuth.set(true)
+                        Log.w("PUSH_REG", "wire_signup push registration failed (${SupabaseClient.lastPushRegistrationError}); queued single retry")
+                    }
+                }
                 ensureRealtimeChannels()
                 listenStoriesRealtime()
                 subscribeNotifications(userId)
@@ -11179,6 +11361,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 Log.d("MEGA_LOGIN", "Profile loaded: ${profile.username} ${profile.avatar_url}")
                 println("Profile loaded: ${profile.username} ${profile.avatar_url}")
 
+                if (profile.is_deleted == true) {
+                    markAccountDeleted(uid)
+                    runCatching { SupabaseClient.clearActiveSession(context) }
+                    runCatching { SupabaseClient.auth.signOut() }
+                    _userProfile.update { it.copy(isAuthenticated = false) }
+                    _showAuthScreen.value = true
+                    onError("This account is unavailable.")
+                    return@launch
+                }
+
                 if (com.example.network.OfficialChannelApi.isOfficialAccount(profile.is_official, profile.username)) {
                     runCatching { SupabaseClient.clearActiveSession(context) }
                     runCatching { SupabaseClient.auth.signOut() }
@@ -11227,7 +11419,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 EncryptedPrefs(context).save("current_uid", uid)
                 EncryptedPrefs(context).save("current_username", profile.username ?: "")
                 EncryptedPrefs(context).save("current_email", profile.email)
-                SupabaseClient.savePushToken(context, uid)
+                _isAuthSessionRestored.value = true
+                viewModelScope.launch(Dispatchers.IO) {
+                    val pushOk = SupabaseClient.registerPushTokenForCurrentUser(
+                        context = context.applicationContext,
+                        overrideUserId = uid,
+                        source = "wire_login"
+                    )
+                    if (pushOk) {
+                        pendingPushRetryAfterAuth.set(false)
+                    } else {
+                        pendingPushRetryAfterAuth.set(true)
+                        Log.w("PUSH_REG", "wire_login push registration failed (${SupabaseClient.lastPushRegistrationError}); will retry once after auth/account switch")
+                    }
+                }
 
                 // Switch account immediately to signed-in user
                 val resolvedName = profile.full_name?.takeIf { it.isNotBlank() }
@@ -11303,6 +11508,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             .removePrefix("https://")
             .removePrefix("http://")
             .removePrefix("megachat://")
+            .removePrefix("megachatgo://")
             .removePrefix("megachat-go://")
             .substringAfter("user/")
             .substringBefore("/")
@@ -12185,6 +12391,28 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun applySharedChatTheme(
+        otherUserId: String,
+        themeId: String,
+        content: String,
+        chatId: String,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        savePerChatTheme(chatId, themeId)
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = com.example.network.SharedChatThemeApi.applySharedChatTheme(otherUserId, themeId, content)
+            withContext(Dispatchers.Main) {
+                if (res.isSuccess) {
+                    onResult(true, null)
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Failed to apply shared theme"
+                    _errorMessage.value = err
+                    onResult(false, err)
+                }
+            }
+        }
+    }
+
     fun savePerChatChatBubble(chatId: String, bubbleId: String) {
         val prof = _userProfile.value
         val isPrem = com.example.ui.theme.MegaPremiumHelper.isPremium(prof)
@@ -12253,10 +12481,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             if (views.isEmpty() && prev.isNotEmpty()) prev
                             else views.mapValues { (k, v) -> maxOf(v, prev[k] ?: 0) } + prev.filterKeys { it !in views }
                         }
-                        _officialForwardCounts.update { prev ->
-                            if (forwards.isEmpty() && prev.isNotEmpty()) prev
-                            else forwards.mapValues { (k, v) -> maxOf(v, prev[k] ?: 0) } + prev.filterKeys { it !in forwards }
-                        }
+                        _officialForwardCounts.value = forwards
                     }
                 val uid = resolveValidSupabaseUserIdOrNull()
                     ?: _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) }.orEmpty()
@@ -12424,13 +12649,34 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recordOfficialAction(announcementId: String, action: String, targetUserId: String?) {
         val uid = _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) } ?: return
-        if (action.equals("forward", ignoreCase = true) && announcementId.isNotBlank()) {
+        val normalizedAction = action.trim().lowercase(java.util.Locale.US)
+        val isForward = normalizedAction == "forward" && announcementId.isNotBlank()
+        val prevCount = if (isForward) (_officialForwardCounts.value[announcementId] ?: 0) else 0
+        if (isForward) {
             _officialForwardCounts.update { map ->
-                map + (announcementId to ((map[announcementId] ?: 0) + 1))
+                map + (announcementId to (prevCount + 1))
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            com.example.network.OfficialChannelApi.recordAction(announcementId, uid, action, targetUserId)
+            val res = com.example.network.OfficialChannelApi.recordAction(announcementId, uid, normalizedAction, targetUserId)
+            res.onSuccess {
+                if (isForward) {
+                    com.example.network.OfficialChannelApi.fetchAllEngagementCounts()
+                        .onSuccess { (views, forwards) ->
+                            _officialViewCounts.value = views
+                            _officialForwardCounts.value = forwards
+                        }
+                }
+            }.onFailure { err ->
+                if (isForward) {
+                    _officialForwardCounts.update { map ->
+                        map + (announcementId to prevCount)
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(err.message ?: "Could not save forward count")
+                    }
+                }
+            }
         }
     }
 
@@ -12913,13 +13159,25 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         option: AudiencePrivacyOption,
         excludedPeepIds: Set<String> = _userProfile.value.excludedProfilePicPeepIds
     ) {
+        val normalizedOption = if (option == AudiencePrivacyOption.CONVERSATIONAL_PEEPS) {
+            AudiencePrivacyOption.PEEPS
+        } else option
         _userProfile.update {
             val updated = it.copy(
-                profilePicPrivacy = option,
+                profilePicPrivacy = normalizedOption,
                 excludedProfilePicPeepIds = excludedPeepIds
             )
             persistUserProfile(updated)
             updated
+        }
+        val uid = _userProfile.value.id
+        if (uid.isNotBlank()) {
+            com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(uid, normalizedOption)
+            com.example.cache.SmartMediaCacheManager.clearAvatarCache(getApplication(), uid)
+            com.example.ui.components.MegaNotificationHelper.clearAvatarBitmapCache()
+            viewModelScope.launch {
+                com.example.network.ProfilePrivacyAndLikesApi.saveProfilePicturePrivacy(uid, normalizedOption)
+            }
         }
     }
 
@@ -13319,10 +13577,21 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val checkPeerId = matchedPeep?.id?.takeIf { SupabaseClient.isValidUuid(it) }
                     ?: resolvePeerUuidFromChatId(chatId, currentSenderId)
                 if (!checkPeerId.isNullOrBlank() && !checkPeerId.equals(currentSenderId, ignoreCase = true)) {
+                    if (isChatPeerDeletedSync(chatId, checkPeerId)) {
+                        showToast("This account is unavailable.")
+                        onSendResult?.invoke(false, "This account is unavailable.")
+                        return@launch
+                    }
                     val cachedBan = checkPeerId in _activelyBannedUserIds.value
-                    val liveProf = if (!cachedBan && isInternetAvailable()) {
-                        runCatching { SupabaseClient.fetchProfileById(checkPeerId) }.getOrNull()
+                    val liveProf = if (isInternetAvailable()) {
+                        runCatching { SupabaseClient.fetchProfileById(checkPeerId, forceRefresh = true) }.getOrNull()
                     } else null
+                    if (liveProf?.is_deleted == true) {
+                        markAccountDeleted(checkPeerId)
+                        showToast("This account is unavailable.")
+                        onSendResult?.invoke(false, "This account is unavailable.")
+                        return@launch
+                    }
                     val remoteBan = liveProf != null && liveProf.is_owner != true &&
                         com.example.security.ModerationConstants.isUserActivelyBanned(liveProf.is_banned, liveProf.banned_until)
                     if (liveProf != null) {
@@ -13574,7 +13843,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                     // Check whether receiver is currently Online (2 grey ticks) vs Offline/Recently left (1 grey tick);
                     // Forwarded Wave posts / forwarded messages always mark delivered (2 ticks) upon server delivery
-                    val receiverProfile = if (isSelfDestination) null else receiverId?.let { SupabaseClient.fetchProfileById(it) }
+                    val receiverProfile = if (isSelfDestination) null else receiverId?.let { SupabaseClient.fetchProfileById(it, forceRefresh = true) }
+                    if (receiverProfile?.is_deleted == true) {
+                        receiverId?.let { markAccountDeleted(it) }
+                        repository.deleteMessage(outgoing.id)
+                        showToast("This account is unavailable.")
+                        onSendResult?.invoke(false, "This account is unavailable.")
+                        return@launch
+                    }
                     val isReceiverOnline = isSelfDestination || receiverProfile?.is_online == true
                     val syncedStatus = when {
                         isSelfDestination -> MessageStatus.READ.name
@@ -14417,12 +14693,36 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         null
     }
 
-    suspend fun resolveVerifiedPeepByHandle(rawHandle: String): PeepEntity? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    suspend fun resolveVerifiedPeepByHandle(
+        rawHandle: String,
+        includeDeleted: Boolean = false
+    ): PeepEntity? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val clean = rawHandle.trim().trimStart('@').substringBefore("/").substringBefore("?").trim()
         if (clean.isBlank()) return@withContext null
 
-        val profile = SupabaseClient.fetchProfileByUsername(clean)
+        val profile = if (includeDeleted) {
+            SupabaseClient.fetchProfileByUsernameIncludingDeleted(clean)
+        } else {
+            SupabaseClient.fetchProfileByUsername(clean)
+        }
         if (profile != null && profile.id.isNotBlank()) {
+            if (profile.is_deleted == true) {
+                markAccountDeleted(profile.id)
+                if (!includeDeleted) return@withContext null
+                return@withContext PeepEntity(
+                    id = profile.id,
+                    name = "User",
+                    handle = "@$clean",
+                    city = "",
+                    roleBio = "",
+                    avatarResName = "MC",
+                    isOnline = false,
+                    hasStory = false,
+                    mutualCount = 0,
+                    isAdded = false,
+                    linkedChatId = ""
+                )
+            }
             val resolvedHandle = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(
                 profile.username?.takeIf { it.isNotBlank() } ?: clean
             )
@@ -17202,7 +17502,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 var link = deepLink.trim()
                 var wavePostHighlightFromUrl = ""
-                if (link.startsWith("megachat://", ignoreCase = true)) {
+                if (link.startsWith("megachat://", ignoreCase = true) ||
+                    link.startsWith("megachatgo://", ignoreCase = true)
+                ) {
                     val afterScheme = link.substringAfter("://")
                     link = "/" + afterScheme.trimStart('/')
                 } else if (link.startsWith("http://", ignoreCase = true) || link.startsWith("https://", ignoreCase = true)) {
@@ -17430,8 +17732,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val profile = SupabaseClient.fetchProfileByUsername(cleanUsername)
+        val profile = SupabaseClient.fetchProfileByUsernameIncludingDeleted(cleanUsername)
         if (profile != null && profile.id.isNotBlank()) {
+            if (profile.is_deleted == true) {
+                markAccountDeleted(profile.id)
+                if (navigateWhenDone) {
+                    _currentScreen.value = Screen.Profile
+                    _navigationRoute.value = com.example.MegaNavRoutes.peepProfileRoute(profile.id)
+                }
+                return
+            }
             val resolvedHandle = com.example.ui.components.ProfileQrCodeHelper.normalizeSingleAtHandle(
                 profile.username?.takeIf { it.isNotBlank() } ?: cleanUsername
             )
@@ -19559,6 +19869,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         val msgId = java.util.UUID.randomUUID().toString()
         val targetChatId = chatId ?: _activeChatId.value ?: "chat_$receiverId"
+        if (isChatPeerDeletedSync(targetChatId, receiverId)) {
+            showToast("This account is unavailable.")
+            return
+        }
         if (isChatPeerBannedSync(targetChatId, receiverId)) {
             val checkPeer = receiverId.removePrefix("peep_").trim().takeIf { it.isNotBlank() }
                 ?: resolvePeerUuidFromChatId(targetChatId, _userProfile.value.id)
@@ -19855,7 +20169,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     finalReceiverId = myId
                 }
 
-                val receiverProfile = if (!isSelfMediaChat && isInternetAvailable() && SupabaseClient.isValidUuid(finalReceiverId)) SupabaseClient.fetchProfileById(finalReceiverId) else null
+                val receiverProfile = if (!isSelfMediaChat && isInternetAvailable() && SupabaseClient.isValidUuid(finalReceiverId)) SupabaseClient.fetchProfileById(finalReceiverId, forceRefresh = true) else null
+                if (!isSelfMediaChat && receiverProfile?.is_deleted == true) {
+                    markAccountDeleted(finalReceiverId)
+                    repository.deleteMessage(msgId)
+                    _chatUploadProgress.value = _chatUploadProgress.value - msgId
+                    showToast("This account is unavailable.")
+                    return@launch
+                }
                 val isReceiverOnline = isSelfMediaChat || receiverProfile?.is_online == true
                 val syncedStatus = if (isSelfMediaChat) MessageStatus.READ.name else if (isReceiverOnline) MessageStatus.DELIVERED.name else MessageStatus.SENT.name
 
@@ -20023,6 +20344,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         waveformCsv: String = ""
     ) {
         if (filePath.isBlank()) return
+        if (isChatPeerDeletedSync(chatId)) {
+            showToast("This account is unavailable.")
+            return
+        }
         if (isChatPeerBannedSync(chatId)) {
             val checkPeer = resolvePeerUuidFromChatId(chatId, _userProfile.value.id)
             showToast(com.example.security.ModerationConstants.formatAccountSuspendedMessage(_bannedUntilByUserId.value[checkPeer]))
@@ -20244,8 +20569,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     sdf.format(Date(normalizedOutgoing.createdAt))
                 }
                 val receiverProfile = if (!isSelfVoiceChat && isInternetAvailable() && SupabaseClient.isValidUuid(finalReceiverId)) {
-                    SupabaseClient.fetchProfileById(finalReceiverId)
+                    SupabaseClient.fetchProfileById(finalReceiverId, forceRefresh = true)
                 } else null
+                if (!isSelfVoiceChat && receiverProfile?.is_deleted == true) {
+                    markAccountDeleted(finalReceiverId)
+                    repository.deleteMessage(msgId)
+                    _chatUploadProgress.value = _chatUploadProgress.value - msgId
+                    showToast("This account is unavailable.")
+                    return@launch
+                }
                 val isReceiverOnline = isSelfVoiceChat || isReceiverProfileOnline(receiverProfile?.is_online, receiverProfile?.last_seen_text)
                 val syncedStatus = if (isSelfVoiceChat) MessageStatus.READ.name else if (isReceiverOnline) MessageStatus.DELIVERED.name else MessageStatus.SENT.name
                 val formattedDur = com.example.audio.formatVoiceDuration(resolvedDurSec)
@@ -20334,6 +20666,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         durationSeconds: Int
     ) {
         if (filePath.isBlank()) return
+        if (isChatPeerDeletedSync(chatId)) {
+            showToast("This account is unavailable.")
+            return
+        }
         if (isChatPeerBannedSync(chatId)) {
             val checkPeer = resolvePeerUuidFromChatId(chatId, _userProfile.value.id)
             showToast(com.example.security.ModerationConstants.formatAccountSuspendedMessage(_bannedUntilByUserId.value[checkPeer]))
@@ -20560,8 +20896,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     sdf.format(Date(normalizedOutgoing.createdAt))
                 }
                 val receiverProfile = if (!isSelfVideoNoteChat && isInternetAvailable() && SupabaseClient.isValidUuid(finalReceiverId)) {
-                    SupabaseClient.fetchProfileById(finalReceiverId)
+                    SupabaseClient.fetchProfileById(finalReceiverId, forceRefresh = true)
                 } else null
+                if (!isSelfVideoNoteChat && receiverProfile?.is_deleted == true) {
+                    markAccountDeleted(finalReceiverId)
+                    repository.deleteMessage(msgId)
+                    _chatUploadProgress.value = _chatUploadProgress.value - msgId
+                    showToast("This account is unavailable.")
+                    return@launch
+                }
                 val isReceiverOnline = isSelfVideoNoteChat || isReceiverProfileOnline(receiverProfile?.is_online, receiverProfile?.last_seen_text)
                 val syncedStatus = if (isSelfVideoNoteChat) MessageStatus.READ.name else if (isReceiverOnline) MessageStatus.DELIVERED.name else MessageStatus.SENT.name
 
@@ -22221,6 +22564,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 Log.w("CALL_DEBUG", "Cannot invoke send-call-push: unresolved receiver_id for chat=${chat.id}")
                 showToast("Could not resolve recipient for this call")
                 return@launch
+            }
+
+            if (!chat.isGroup && !chat.isAiBot && !safeReceiverId.equals(safeCallerId, ignoreCase = true)) {
+                if (isChatPeerDeletedSync(chat.id, safeReceiverId) || withContext(Dispatchers.IO) { isPeerDeletedRemoteOrLocal(safeReceiverId) }) {
+                    showToast("This account is unavailable.")
+                    return@launch
+                }
             }
 
             // Check blocking status BEFORE creating calls row, push, or ringing UI
@@ -25526,6 +25876,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val results = SupabaseClient.from("profiles").select {
                     filter {
+                        notTrue("is_deleted")
                         or {
                             ilike("username", "%$query%")
                             ilike("full_name", "%$query%")

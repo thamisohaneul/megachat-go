@@ -161,17 +161,19 @@ class MegaRepository(private val dao: MegaDao) {
     suspend fun deleteRepostsForPost(postId: String) =
         dao.deleteRepostsForPost(UpdatePostEntity.normalizeOriginalPostId(postId))
     suspend fun deleteAllReposts() = dao.deleteAllReposts()
-    suspend fun purgeUserLocalRecords(userId: String, chatIds: List<String>) {
+    suspend fun purgeUserLocalRecords(userId: String, chatIds: List<String>, preserveChats: Boolean = false) {
         dao.deletePeepById(userId)
         dao.deletePostsForAuthor(userId)
         dao.deleteRepostsByUser(userId)
         dao.deleteStoriesForAuthor(userId)
         dao.deleteChannelsForAdmin(userId)
-        if (chatIds.isNotEmpty()) {
-            dao.deleteChatsByIds(chatIds)
-            dao.deleteMessagesForChatIdsOrSender(chatIds, userId)
-        } else {
-            dao.deleteMessagesBySender(userId)
+        if (!preserveChats) {
+            if (chatIds.isNotEmpty()) {
+                dao.deleteChatsByIds(chatIds)
+                dao.deleteMessagesForChatIdsOrSender(chatIds, userId)
+            } else {
+                dao.deleteMessagesBySender(userId)
+            }
         }
     }
     suspend fun getAllPostIds(): List<String> = dao.getAllPostIds()

@@ -652,8 +652,8 @@ object OwnerInsightsApi {
             return@withContext Result.failure(IllegalArgumentException("Please enter an appeal message"))
         }
         val payload = buildJsonObject {
-            put("wave_id", cleanWaveId)
-            put("message", cleanMsg)
+            put("p_wave_id", cleanWaveId)
+            put("p_message", cleanMsg)
         }.toString()
         postRaw("rpc/submit_wave_appeal", payload, prefer = "return=representation").mapCatching { (code, body) ->
             if (code !in 200..299) {

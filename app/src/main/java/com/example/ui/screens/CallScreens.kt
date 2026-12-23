@@ -122,7 +122,8 @@ fun IncomingCallScreen(
                     name = incomingCall.callerName,
                     size = 120.dp,
                     isOnline = true,
-                    hasStoryRing = false
+                    hasStoryRing = false,
+                    ownerId = incomingCall.callerId
                 )
                 Spacer(modifier = Modifier.height(22.dp))
                 Text(
@@ -339,7 +340,8 @@ fun VoiceCallScreen(
                     name = callState.chatName,
                     size = 120.dp,
                     isOnline = true,
-                    hasStoryRing = false
+                    hasStoryRing = false,
+                    ownerId = callState.peerId
                 )
                 Spacer(modifier = Modifier.height(22.dp))
                 Text(
@@ -530,7 +532,8 @@ fun VideoCallScreen(
                             name = callState.chatName,
                             size = 112.dp,
                             isOnline = true,
-                            hasStoryRing = false
+                            hasStoryRing = false,
+                            ownerId = callState.peerId
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(

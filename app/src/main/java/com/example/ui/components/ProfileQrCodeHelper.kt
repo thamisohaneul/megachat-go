@@ -286,11 +286,16 @@ object ProfileQrCodeHelper {
                     .trim()
                     .trimStart('@')
             }
-            lower.startsWith("megachat://profile/") -> {
-                userId = qr.substring("megachat://profile/".length)
+            lower.startsWith("megachat://profile/") || lower.startsWith("megachatgo://profile/") -> {
+                val rawTarget = qr.substringAfter("profile/")
                     .substringBefore("?")
                     .substringBefore("/")
                     .trim()
+                if (rawTarget.startsWith("@")) {
+                    username = rawTarget.trimStart('@')
+                } else {
+                    userId = rawTarget
+                }
             }
             lower.startsWith("https://megachatgo.app/u/") -> {
                 userId = qr.substring("https://megachatgo.app/u/".length)
