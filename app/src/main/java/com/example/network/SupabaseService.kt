@@ -5221,8 +5221,20 @@ object SupabaseClient {
         }
     }
 
-    fun isRealFcmToken(token: String): Boolean {
-        return token.trim().isNotBlank()
+    fun isRealFcmToken(token: String?): Boolean {
+        val t = token?.trim().orEmpty()
+        if (t.isBlank()) return false
+        if (t.length < 100) return false
+        if (!t.contains(':')) return false
+        if (!t.contains("APA91b")) return false
+        val lower = t.lowercase(Locale.US)
+        if (lower.contains(" ") || lower.contains("\"") || lower.contains("'") || 
+            lower.contains("{") || lower.contains("}") || lower.contains("[") || lower.contains("]") ||
+            lower.contains("null") || lower.contains("undefined") || lower.contains("test") || 
+            lower.contains("placeholder") || lower.contains("short_non_colon_token")) {
+            return false
+        }
+        return true
     }
 
     internal fun ensureFirebaseAppInitialized(context: android.content.Context?) {
@@ -5369,20 +5381,32 @@ object SupabaseClient {
             } else {
                 fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 3)
             }
-            val token = tokenResult.getOrElse { ex ->
-                lastPushRegistrationError = "FCM getToken failed (${ex::class.java.name}): ${ex.message}"
-                Log.e("PUSH_REG", "token error for user_id=$userId (${ex::class.java.name}): ${ex.message}", ex)
-                return@withLock false
-            }.trim()
+            val initialToken = tokenResult.getOrNull()?.trim()
+            var token = initialToken
+            if (!isRealFcmToken(token)) {
+                val invalidLen = token?.length ?: 0
+                Log.e("PUSH_REG", "invalid length=$invalidLen for user_id=$userId; retrying token fetch once after 2 seconds")
+                delay(2000L)
+                val retryResult = if (explicitToken != null) {
+                    val trimmed = explicitToken.trim()
+                    if (trimmed.isBlank()) Result.failure(IllegalArgumentException("Explicit FCM token is blank")) else Result.success(trimmed)
+                } else {
+                    fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 2)
+                }
+                token = retryResult.getOrNull()?.trim()
+            }
 
-            if (token.isBlank()) {
-                lastPushRegistrationError = "FCM token is blank"
-                Log.e("PUSH_REG", "token error for user_id=$userId: $lastPushRegistrationError")
+            if (!isRealFcmToken(token)) {
+                val finalLen = token?.length ?: 0
+                lastPushRegistrationError = "Invalid or fake FCM token (length=$finalLen)"
+                Log.e("PUSH_REG", "invalid length=$finalLen; token fetch failure inserts nothing for user_id=$userId")
                 return@withLock false
             }
-            Log.i("PUSH_REG", "token success length=${token.length}")
 
-            val payload = buildPushSubscriptionPayload(userId = userId, token = token)
+            val validToken: String = token!!
+            Log.i("PUSH_REG", "token success length=${validToken.length}")
+
+            val payload = buildPushSubscriptionPayload(userId = userId, token = validToken)
             Log.i(
                 "PUSH_REG",
                 "upsert start table=push_subscriptions onConflict=fcm_token user_id=$userId device_type=android"

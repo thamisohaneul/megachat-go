@@ -27,13 +27,14 @@ import java.util.UUID
 class IncomingCallAndPushTokenTest {
 
     @Test
-    fun isRealFcmTokenRejectsBlankAndAcceptsAnyNonBlankToken() {
+    fun isRealFcmTokenRejectsShortOrFakeTokensAndAcceptsValidRealTokens() {
         assertFalse(SupabaseClient.isRealFcmToken(""))
         assertFalse(SupabaseClient.isRealFcmToken("   "))
+        assertFalse(SupabaseClient.isRealFcmToken("short:token"))
+        assertFalse(SupabaseClient.isRealFcmToken("short_non_colon_token"))
+        assertFalse(SupabaseClient.isRealFcmToken("a".repeat(120))) // missing colon and APA91b
 
-        assertTrue(SupabaseClient.isRealFcmToken("short:token"))
-        assertTrue(SupabaseClient.isRealFcmToken("a".repeat(80)))
-        val validToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
+        val validToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789" + "x".repeat(60)
         assertTrue(SupabaseClient.isRealFcmToken(validToken))
     }
 
@@ -261,11 +262,11 @@ class IncomingCallAndPushTokenTest {
                 .contains("blank", ignoreCase = true)
         )
 
-        // When user_id and non-blank token are present, missing in-memory JWT must NOT abort before PostgREST attempt.
+        // When user_id and valid token are present, missing in-memory JWT must NOT abort before PostgREST attempt.
         SupabaseClient.registerPushTokenForCurrentUser(
             context = context,
             overrideUserId = "22222222-2222-4222-8222-222222222222",
-            explicitToken = "short_non_colon_token",
+            explicitToken = "dK9xYz1234567890:APA91bF9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
             source = "unit_test_missing_jwt_allowed"
         )
         val postgrestErr = SupabaseClient.lastPushRegistrationError.orEmpty()
