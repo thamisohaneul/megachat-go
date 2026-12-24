@@ -51,6 +51,20 @@ class MyFirebaseService : FirebaseMessagingService() {
         val type = fcmData["type"]?.trim().orEmpty()
         val mode = fcmData["mode"]?.trim().orEmpty()
         val lowerType = type.lowercase()
+        val payloadKeys = fcmData.keys.sorted().joinToString(",")
+        val avatarKeyCandidates = listOf(
+            "sender_avatar", "senderAvatar", "sender_avatar_url", "senderAvatarUrl",
+            "avatar_url", "avatarUrl", "caller_avatar", "callerAvatar",
+            "wave_avatar", "waveAvatar", "host_avatar", "hostAvatar"
+        )
+        val matchedAvatarKey = avatarKeyCandidates.firstOrNull { !cleanAvatarValue(fcmData[it]).isNullOrBlank() } ?: "none"
+        val matchedAvatarHost = matchedAvatarKey.takeIf { it != "none" }
+            ?.let { MegaNotificationHelper.safeAvatarHost(fcmData[it]) }
+            ?: "none"
+        Log.i(
+            "PUSH_AVATAR",
+            "fcm_received service=MyFirebaseService type=$lowerType keys=[$payloadKeys] avatar_key=$matchedAvatarKey avatar_host=$matchedAvatarHost"
+        )
 
         // Handle data-only incoming call pushes FIRST before any message/wave/other parsing
         if (lowerType == "call" && mode.equals("incoming", ignoreCase = true)) {
@@ -272,6 +286,10 @@ class MyFirebaseService : FirebaseMessagingService() {
             isChatPush -> {
                 cleanAvatarValue(fcmData["sender_avatar"])
                     ?: cleanAvatarValue(fcmData["senderAvatar"])
+                    ?: cleanAvatarValue(fcmData["sender_avatar_url"])
+                    ?: cleanAvatarValue(fcmData["senderAvatarUrl"])
+                    ?: cleanAvatarValue(fcmData["avatar_url"])
+                    ?: cleanAvatarValue(fcmData["avatarUrl"])
                     ?: ""
             }
             else -> {
@@ -282,7 +300,21 @@ class MyFirebaseService : FirebaseMessagingService() {
                     ?: ""
             }
         }
-        val senderAvatar = rawSenderAvatar
+        val senderAvatar = if (isChatPush && rawSenderAvatar.isBlank() && com.example.network.SupabaseClient.isValidUuid(peerUserId)) {
+            val fetchedProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                    runCatching { com.example.network.SupabaseClient.fetchProfileById(peerUserId) }.getOrNull()
+                }
+            }
+            val fallbackAvatar = cleanAvatarValue(fetchedProfile?.avatar_url).orEmpty()
+            Log.i(
+                "PUSH_AVATAR",
+                "chat_profile_fallback peer=${peerUserId.take(8)} host=${MegaNotificationHelper.safeAvatarHost(fallbackAvatar)}"
+            )
+            fallbackAvatar
+        } else {
+            rawSenderAvatar
+        }
         val messageId = remoteMessage.data["message_id"] ?: remoteMessage.data["messageId"] ?: ""
         val rawLinkUrl = remoteMessage.data["link_url"]
             ?: remoteMessage.data["linkUrl"]
@@ -389,7 +421,8 @@ class MyFirebaseService : FirebaseMessagingService() {
                 context = applicationContext,
                 senderName = waveName,
                 senderAvatar = waveAvatar,
-                sizePx = 144
+                sizePx = 144,
+                allowUnloadedPrivacy = true
             )
 
             // Notification BODY tap -> Open Wave screen (and highlight post if wave_mention or post_id exists)

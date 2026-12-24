@@ -637,23 +637,7 @@ fun PrivacySettingsScreen(
                 }
             }
 
-            // 2. Chat lock (Tapping opens Create Chat PIN -> then search or select suggested first 5 peeps)
-            PrivacySectionNavCard(
-                title = "Chat lock",
-                subtitle = if (localLockedChatPins.isEmpty()) {
-                    "Tap to create a Chat PIN and select peeps to lock"
-                } else {
-                    "${localLockedChatPins.size} chat(s) locked with PIN • Tap to manage"
-                },
-                icon = Icons.Filled.Lock,
-                cardColor = cardColor,
-                primaryTextColor = primaryTextColor,
-                secondaryTextColor = secondaryTextColor,
-                onClick = { currentSubScreen = PrivacySubScreen.CHAT_LOCK },
-                testTag = "privacy_section_chat_lock"
-            )
-
-            // 3. Profile picture (Tapping opens Profile picture audience options)
+            // 2. Profile picture (Tapping opens Profile picture audience options)
             PrivacySectionNavCard(
                 title = "Profile picture",
                 subtitle = if (

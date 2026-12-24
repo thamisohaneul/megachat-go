@@ -84,6 +84,8 @@ data class OfficialAnnouncement(
     val mediaType: String = "text", // text, photo (legacy: image), video (legacy: video_note), voice_note
     val thumbnailUrl: String = "",
     val cloudinaryPublicId: String = "",
+    val mediaProvider: String = CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY,
+    val providerFileId: String = "",
     val durationSeconds: Double? = null,
     val width: Int? = null,
     val height: Int? = null,
@@ -208,6 +210,8 @@ data class OfficialUploadedMedia(
     val mediaType: String, // "photo", "video", "voice_note"
     val thumbnailUrl: String? = null,
     val cloudinaryPublicId: String? = null,
+    val mediaProvider: String = CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY,
+    val providerFileId: String? = null,
     val durationSeconds: Double? = null,
     val width: Int? = null,
     val height: Int? = null,
@@ -380,6 +384,9 @@ object OfficialChannelApi {
             mediaType = rawType,
             thumbnailUrl = obj["thumbnail_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             cloudinaryPublicId = obj["cloudinary_public_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            mediaProvider = obj["media_provider"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY,
+            providerFileId = obj["provider_file_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             durationSeconds = directDuration ?: metaDuration.takeIf { it > 0 }?.toDouble(),
             width = obj["width"]?.jsonPrimitive?.intOrNull,
             height = obj["height"]?.jsonPrimitive?.intOrNull,
@@ -624,31 +631,40 @@ object OfficialChannelApi {
                 "image", "photo" -> CloudinaryHelper.uploadImage(
                     context = context,
                     uri = uri,
-                    folder = CloudinaryHelper.PRESET_IMAGES,
+                    folder = if (CloudinaryHelper.useImageKit()) "chats" else CloudinaryHelper.PRESET_IMAGES,
                     onProgress = onProgress
                 )
                 "video_note" -> CloudinaryHelper.uploadVideoNote(
                     context = context,
                     fileOrUri = uri.toString(),
                     durationSeconds = durationSecHint,
+                    folder = if (CloudinaryHelper.useImageKit()) "chats" else CloudinaryHelper.PRESET_VIDEOS,
                     onProgress = onProgress
                 )
                 "video" -> CloudinaryHelper.uploadVideoChunked(
                     context = context,
                     uri = uri,
-                    folder = CloudinaryHelper.PRESET_VIDEOS,
+                    folder = if (CloudinaryHelper.useImageKit()) "chats" else CloudinaryHelper.PRESET_VIDEOS,
                     onProgress = onProgress
                 )
                 "voice_note", "audio" -> CloudinaryHelper.uploadVoiceNote(
                     context = context,
                     fileOrUri = uri.toString(),
                     durationSeconds = durationSecHint,
+                    uploadPreset = if (CloudinaryHelper.useImageKit()) "chats/voice" else CloudinaryHelper.PRESET_VOICE_MESSAGES,
                     onProgress = onProgress
                 )
                 else -> error("Unsupported announcement media type: $mediaType")
-            } ?: error("Cloudinary upload failed. Check your connection and try again.")
+            } ?: error(
+                if (CloudinaryHelper.useImageKit()) {
+                    CloudinaryHelper.lastImageKitError?.takeIf { it.isNotBlank() }
+                        ?: "Media upload failed. Check your connection and try again."
+                } else {
+                    "Cloudinary upload failed. Check your connection and try again."
+                }
+            )
 
-            if (res.url.isBlank()) error("Cloudinary returned an empty URL.")
+            if (res.url.isBlank()) error("Upload provider returned an empty URL.")
 
             val dbMediaType = when (normalizedInput) {
                 "image", "photo" -> "photo"
@@ -667,11 +683,14 @@ object OfficialChannelApi {
                 else -> null
             }
 
+            val isImageKit = res.mediaProvider.equals(CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)
             OfficialUploadedMedia(
                 mediaUrl = res.url,
                 mediaType = dbMediaType,
                 thumbnailUrl = resolvedThumb,
-                cloudinaryPublicId = res.cloudinaryId.takeIf { it.isNotBlank() },
+                cloudinaryPublicId = if (isImageKit) null else res.cloudinaryId.takeIf { it.isNotBlank() },
+                mediaProvider = res.mediaProvider,
+                providerFileId = res.providerFileId?.takeIf { it.isNotBlank() },
                 durationSeconds = resolvedDuration,
                 width = res.width,
                 height = res.height,
@@ -728,7 +747,11 @@ object OfficialChannelApi {
                 put("media_url", primaryMedia.mediaUrl)
                 if (!primaryMedia.thumbnailUrl.isNullOrBlank()) put("thumbnail_url", primaryMedia.thumbnailUrl)
                 else put("thumbnail_url", JsonNull)
-                if (!primaryMedia.cloudinaryPublicId.isNullOrBlank()) put("cloudinary_public_id", primaryMedia.cloudinaryPublicId)
+                val isImageKit = primaryMedia.mediaProvider.equals(CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)
+                put("media_provider", primaryMedia.mediaProvider)
+                if (!primaryMedia.providerFileId.isNullOrBlank()) put("provider_file_id", primaryMedia.providerFileId)
+                else put("provider_file_id", JsonNull)
+                if (!isImageKit && !primaryMedia.cloudinaryPublicId.isNullOrBlank()) put("cloudinary_public_id", primaryMedia.cloudinaryPublicId)
                 else put("cloudinary_public_id", JsonNull)
                 if (primaryMedia.durationSeconds != null) put("duration_seconds", primaryMedia.durationSeconds)
                 else put("duration_seconds", JsonNull)
@@ -746,6 +769,7 @@ object OfficialChannelApi {
                 put("media_url", JsonNull)
                 put("thumbnail_url", JsonNull)
                 put("cloudinary_public_id", JsonNull)
+                put("provider_file_id", JsonNull)
                 put("duration_seconds", JsonNull)
                 put("width", JsonNull)
                 put("height", JsonNull)
@@ -812,7 +836,11 @@ object OfficialChannelApi {
                     put("media_url", primaryMedia.mediaUrl)
                     if (!primaryMedia.thumbnailUrl.isNullOrBlank()) put("thumbnail_url", primaryMedia.thumbnailUrl)
                     else put("thumbnail_url", JsonNull)
-                    if (!primaryMedia.cloudinaryPublicId.isNullOrBlank()) put("cloudinary_public_id", primaryMedia.cloudinaryPublicId)
+                    val isImageKit = primaryMedia.mediaProvider.equals(CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)
+                    put("media_provider", primaryMedia.mediaProvider)
+                    if (!primaryMedia.providerFileId.isNullOrBlank()) put("provider_file_id", primaryMedia.providerFileId)
+                    else put("provider_file_id", JsonNull)
+                    if (!isImageKit && !primaryMedia.cloudinaryPublicId.isNullOrBlank()) put("cloudinary_public_id", primaryMedia.cloudinaryPublicId)
                     else put("cloudinary_public_id", JsonNull)
                     if (primaryMedia.durationSeconds != null) put("duration_seconds", primaryMedia.durationSeconds)
                     else put("duration_seconds", JsonNull)
@@ -879,7 +907,14 @@ object OfficialChannelApi {
                     .build()
             }
             if (code !in 200..299) error("Failed to delete announcement (HTTP $code): $raw")
-            if (announcement.cloudinaryPublicId.isNotBlank()) {
+            if (announcement.mediaProvider.equals(CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) && announcement.providerFileId.isNotBlank()) {
+                val (delCode, delBody) = SupabaseClient.deleteImageKitAssets(listOf(announcement.providerFileId))
+                if (delCode in 200..299) {
+                    Log.d(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement delete HTTP $delCode fileId=${announcement.providerFileId}")
+                } else {
+                    Log.e(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement delete failed HTTP $delCode: ${delBody.take(200)}")
+                }
+            } else if (announcement.cloudinaryPublicId.isNotBlank()) {
                 runCatching { SupabaseClient.deleteCloudinaryAssets(listOf(announcement.cloudinaryPublicId)) }
             } else if (announcement.mediaUrl.contains("/storage/v1/object/public/")) {
                 deleteStorageObjectByPublicUrl(announcement.mediaUrl)

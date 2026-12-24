@@ -719,6 +719,7 @@ fun LoggedInAccountsScreen(
 
     if (showLoginAnotherAccountScreen) {
         val loginContext = LocalContext.current
+        val loginScope = rememberCoroutineScope()
         AuthScreen(
             currentProfile = currentProfile,
             onWireSignupFinalStep = onWireSignupFinalStep,
@@ -742,37 +743,99 @@ fun LoggedInAccountsScreen(
                     ).show()
                     return@AuthScreen
                 }
-                val trimmedInput = emailOrPhone.trim()
-                val emailLocalPart = trimmedInput.substringBefore("@").trim()
-                val matchedAcc = displayedAccounts.find { acc ->
-                    trimmedInput.isNotBlank() && (
-                        acc.email.equals(trimmedInput, ignoreCase = true) ||
-                            acc.handle.removePrefix("@").equals(emailLocalPart, ignoreCase = true) ||
-                            acc.handle.removePrefix("@").equals(trimmedInput.removePrefix("@"), ignoreCase = true) ||
-                            acc.name.equals(trimmedInput, ignoreCase = true)
-                        )
+                val authUser = com.example.network.SupabaseClient.auth.currentUserOrNull()
+                if (authUser == null ||
+                    authUser.id.isBlank() ||
+                    authUser.email.isNullOrBlank() ||
+                    com.example.network.SupabaseClient.isAnonymousAuthSession(authUser)
+                ) {
+                    runCatching { com.example.network.SupabaseClient.clearActiveSession(loginContext) }
+                    android.widget.Toast.makeText(
+                        loginContext,
+                        "No account found. Please create an account first.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@AuthScreen
                 }
-                if (matchedAcc != null) {
-                    showLoginAnotherAccountScreen = false
-                    onSelectAccount(matchedAcc)
-                    onStartChatting?.invoke()
-                } else {
-                    val handleSlug = emailLocalPart.lowercase(Locale.US).replace("[^a-z0-9]+".toRegex(), "_").trim('_')
-                    val newAcc = SavedAccount(
-                        id = "acc_${System.currentTimeMillis()}",
-                        name = emailLocalPart.replaceFirstChar { it.uppercaseChar() },
-                        handle = "@$handleSlug",
-                        email = trimmedInput,
-                        phone = "",
-                        city = currentProfile.city.ifBlank { "Botswana 🇧🇼" },
-                        bio = "",
-                        avatarResName = "MC",
-                        customAvatarUri = "",
-                        lastActiveLabel = "${currentProfile.city.ifBlank { "Botswana 🇧🇼" }} • @$handleSlug"
+                val trimmedInput = emailOrPhone.trim().lowercase()
+                val verifiedUid = authUser.id.trim()
+                val verifiedEmail = authUser.email.trim().lowercase()
+                if (trimmedInput.isNotBlank() && !verifiedEmail.equals(trimmedInput, ignoreCase = true)) {
+                    android.widget.Toast.makeText(
+                        loginContext,
+                        "No account found. Please create an account first.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@AuthScreen
+                }
+                loginScope.launch {
+                    val lookup = com.example.network.SupabaseClient.fetchExistingDatabaseProfileForSignIn(
+                        verifiedUid,
+                        verifiedEmail
                     )
-                    showLoginAnotherAccountScreen = false
-                    onSelectAccount(newAcc)
-                    onStartChatting?.invoke()
+                    when (lookup) {
+                        is com.example.network.SupabaseClient.ProfileLookupResult.Found -> {
+                            val prof = lookup.profile
+                            if (prof.is_deleted == true) {
+                                runCatching { com.example.network.SupabaseClient.clearActiveSession(loginContext) }
+                                android.widget.Toast.makeText(
+                                    loginContext,
+                                    "This account is unavailable.",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                                return@launch
+                            }
+                            val matchedAcc = displayedAccounts.find { acc ->
+                                acc.id.equals(prof.id, ignoreCase = true) ||
+                                    acc.email.equals(verifiedEmail, ignoreCase = true)
+                            } ?: run {
+                                val resolvedName = prof.full_name?.takeIf { it.isNotBlank() }
+                                    ?: listOfNotNull(prof.first_name, prof.last_name)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" ")
+                                        .takeIf { it.isNotBlank() }
+                                    ?: prof.username?.removePrefix("@")
+                                    ?: verifiedEmail.substringBefore("@")
+                                val resolvedHandle = prof.username?.takeIf { it.isNotBlank() }
+                                    ?.let { if (it.startsWith("@")) it else "@$it" }
+                                    ?: "@" + resolvedName.lowercase(Locale.US)
+                                        .replace("[^a-z0-9]+".toRegex(), "_")
+                                        .trim('_')
+                                val avatarUrl = prof.avatar_url.orEmpty()
+                                SavedAccount(
+                                    id = prof.id,
+                                    name = resolvedName,
+                                    handle = resolvedHandle,
+                                    email = prof.email.ifBlank { verifiedEmail },
+                                    phone = "",
+                                    city = prof.country?.takeIf { it.isNotBlank() } ?: "",
+                                    bio = "",
+                                    avatarResName = if (avatarUrl.isNotBlank()) avatarUrl else "MC",
+                                    customAvatarUri = avatarUrl,
+                                    lastActiveLabel = "${prof.country?.takeIf { it.isNotBlank() } ?: ""} • $resolvedHandle"
+                                )
+                            }
+                            showLoginAnotherAccountScreen = false
+                            onSelectAccount(matchedAcc)
+                            onStartChatting?.invoke()
+                        }
+                        is com.example.network.SupabaseClient.ProfileLookupResult.NotFound -> {
+                            runCatching { com.example.network.SupabaseClient.clearActiveSession(loginContext) }
+                            android.widget.Toast.makeText(
+                                loginContext,
+                                "No account found. Please create an account first.",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        is com.example.network.SupabaseClient.ProfileLookupResult.Error -> {
+                            runCatching { com.example.network.SupabaseClient.clearActiveSession(loginContext) }
+                            android.widget.Toast.makeText(
+                                loginContext,
+                                lookup.message,
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
             },
             onCancel = { showLoginAnotherAccountScreen = false }

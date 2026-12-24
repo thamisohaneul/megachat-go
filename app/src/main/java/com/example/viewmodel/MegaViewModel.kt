@@ -2556,6 +2556,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         if (_userProfile.value.isAuthenticated && _userProfile.value.id.isNotBlank()) {
             SupabaseClient.restoreSessionForUser(application, _userProfile.value.id)
         }
+        if (_userProfile.value.isAuthenticated && SupabaseClient.isAnonymousAuthSession()) {
+            Log.w("MEGA_LOGIN", "Cleared anonymous session on startup")
+            SupabaseClient.clearActiveSession(application)
+            _userProfile.update { cur ->
+                val updated = cur.copy(isAuthenticated = false)
+                persistUserProfile(updated)
+                updated
+            }
+            _showAuthScreen.value = true
+        }
         _currentOwnerId.value = computeOwnerKey(_userProfile.value)
         MegaNotificationHelper.ensureChannels(application)
         registerNetworkConnectivityMonitor()
@@ -2776,11 +2786,59 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             launch(Dispatchers.IO) {
                 runCatching {
                     if (!resolvedUuid.isNullOrBlank() && _userProfile.value.isAuthenticated) {
-                        val ownProf = SupabaseClient.fetchProfileById(resolvedUuid, forceRefresh = true)
-                        if (ownProf?.is_deleted == true) {
-                            markAccountDeleted(resolvedUuid)
-                            handleSelfAccountDeletedKick()
+                        if (SupabaseClient.isAnonymousAuthSession()) {
+                            Log.w("MEGA_LOGIN", "Startup rejected anonymous session")
+                            SupabaseClient.clearActiveSession(application)
+                            withContext(Dispatchers.Main) {
+                                _userProfile.update { cur ->
+                                    val updated = cur.copy(isAuthenticated = false)
+                                    persistUserProfile(updated)
+                                    updated
+                                }
+                                _showAuthScreen.value = true
+                                _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_AUTH
+                            }
                             return@launch
+                        }
+                        if (hasActiveInternetConnection()) {
+                            val dbCheck = SupabaseClient.fetchExistingDatabaseProfileForSignIn(
+                                resolvedUuid,
+                                _userProfile.value.email
+                            )
+                            when (dbCheck) {
+                                is SupabaseClient.ProfileLookupResult.Found -> {
+                                    if (dbCheck.profile.is_deleted == true) {
+                                        markAccountDeleted(resolvedUuid)
+                                        handleSelfAccountDeletedKick()
+                                        return@launch
+                                    }
+                                }
+                                is SupabaseClient.ProfileLookupResult.NotFound -> {
+                                    Log.w("MEGA_LOGIN", "Startup session user $resolvedUuid not found in profiles table; signing out")
+                                    SupabaseClient.clearActiveSession(application)
+                                    SupabaseClient.auth.signOut()
+                                    withContext(Dispatchers.Main) {
+                                        _userProfile.update { cur ->
+                                            val updated = cur.copy(isAuthenticated = false)
+                                            persistUserProfile(updated)
+                                            updated
+                                        }
+                                        _showAuthScreen.value = true
+                                        _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_AUTH
+                                    }
+                                    return@launch
+                                }
+                                is SupabaseClient.ProfileLookupResult.Error -> {
+                                    // Keep cached session when offline / transient error
+                                }
+                            }
+                        } else {
+                            val ownProf = SupabaseClient.fetchProfileById(resolvedUuid, forceRefresh = true)
+                            if (ownProf?.is_deleted == true) {
+                                markAccountDeleted(resolvedUuid)
+                                handleSelfAccountDeletedKick()
+                                return@launch
+                            }
                         }
                     }
                     val ownerProf = SupabaseClient.fetchOwnerProfile()
@@ -3907,6 +3965,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         var resolvedMediaString = msg.mediaDrawableName
                         var resolvedMediaType = msg.mediaType
                         var resolvedMediaSubtitle = msg.mediaSubtitle
+                        var queuedMediaProvider: String? = null
+                        val queuedProviderFileIds = mutableListOf<String>()
+                        val queuedCloudIds = mutableListOf<String>()
                         val useDataSaver = _userProfile.value.isDataSaverEnabled
                         if (msg.mediaType == MessageMediaType.VOICE_NOTE.name && resolvedMediaString.isNotBlank()) {
                             if (!resolvedMediaString.startsWith("http://") && !resolvedMediaString.startsWith("https://")) {
@@ -3915,12 +3976,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 val vnRes = CloudinaryHelper.uploadVoiceNote(
                                     context = ctx,
                                     fileOrUri = resolvedMediaString,
-                                    durationSeconds = durSec
+                                    durationSeconds = durSec,
+                                    uploadPreset = if (CloudinaryHelper.useImageKit()) "chats/voice" else CloudinaryHelper.PRESET_VOICE_MESSAGES
                                 )
                                 if (vnRes == null || vnRes.url.isBlank()) {
                                     continue
                                 }
                                 resolvedMediaString = vnRes.url
+                                queuedMediaProvider = vnRes.mediaProvider
+                                vnRes.providerFileId?.takeIf { it.isNotBlank() }?.let { queuedProviderFileIds.add(it) }
+                                if (vnRes.mediaProvider != CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT && vnRes.cloudinaryId.isNotBlank()) {
+                                    queuedCloudIds.add(vnRes.cloudinaryId)
+                                }
                             }
                         } else if (msg.mediaType != MessageMediaType.NONE.name && resolvedMediaString.isNotBlank()) {
                             val items = resolvedMediaString.split(",").map { it.trim() }.filter { it.isNotBlank() }
@@ -3928,6 +3995,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             if (hasLocalUri) {
                                 val ctx = getApplication<Application>()
                                 val uploadedUrls = mutableListOf<String>()
+                                val targetChatFolder = if (CloudinaryHelper.useImageKit()) "chats" else "megachat_chat_media"
                                 var uploadOk = true
                                 for ((idx, rawItem) in items.withIndex()) {
                                     if (rawItem.startsWith("http://") || rawItem.startsWith("https://")) {
@@ -3946,7 +4014,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                         CloudinaryHelper.uploadVideoChunked(
                                             context = ctx,
                                             uri = uri,
-                                            folder = "megachat_chat_media",
+                                            folder = targetChatFolder,
                                             resumeKey = "${msg.id}_$idx",
                                             compressForDataSaver = useDataSaver,
                                             onProgress = {}
@@ -3955,12 +4023,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                         CloudinaryHelper.uploadImage(
                                             context = ctx,
                                             uri = uri,
-                                            folder = "megachat_chat_media",
+                                            folder = targetChatFolder,
                                             compressForDataSaver = useDataSaver
                                         )
                                     }
                                     if (res != null && res.url.isNotBlank()) {
                                         uploadedUrls.add(res.url)
+                                        queuedMediaProvider = res.mediaProvider
+                                        res.providerFileId?.takeIf { it.isNotBlank() }?.let { queuedProviderFileIds.add(it) }
+                                        if (res.mediaProvider != CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT && res.cloudinaryId.isNotBlank()) {
+                                            queuedCloudIds.add(res.cloudinaryId)
+                                        }
                                     } else {
                                         uploadOk = false
                                         break
@@ -4001,6 +4074,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             "created_at" to isoCreated,
                             "bubble_style" to msg.bubbleStyle.ifBlank { "default" }
                         )
+                        if (queuedMediaProvider != null) {
+                            val isIk = queuedMediaProvider == CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
+                            remoteMsg["media_provider"] = queuedMediaProvider
+                            remoteMsg["provider_file_id"] = queuedProviderFileIds.firstOrNull()
+                            remoteMsg["provider_file_ids"] = queuedProviderFileIds.toList()
+                            remoteMsg["cloudinary_id"] = if (isIk) null else queuedCloudIds.firstOrNull()
+                            remoteMsg["cloudinary_ids"] = if (isIk) emptyList<String>() else queuedCloudIds.toList()
+                        }
                         if (!msg.replyToId.isNullOrBlank()) remoteMsg["reply_to_id"] = msg.replyToId
                         if (!msg.replyToSender.isNullOrBlank()) remoteMsg["reply_to_sender"] = msg.replyToSender
                         if (!msg.replyToPreview.isNullOrBlank()) remoteMsg["reply_to_preview"] = msg.replyToPreview
@@ -10541,6 +10622,31 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         encryptedPrefs.save("current_email", freshState.email)
                     }
                 } else {
+                    val missingInDatabase = !preserveActiveAuthSession && (
+                        SupabaseClient.isAnonymousAuthSession() ||
+                            !SupabaseClient.isValidUuid(nextOwner) ||
+                            (hasActiveInternetConnection() &&
+                                SupabaseClient.fetchExistingDatabaseProfileForSignIn(
+                                    nextOwner,
+                                    account.email
+                                ) is SupabaseClient.ProfileLookupResult.NotFound)
+                        )
+                    if (missingInDatabase) {
+                        Log.w("MEGA_LOGIN", "switchToAccount rejected non-database or anonymous account: $nextOwner")
+                        runCatching { SupabaseClient.clearActiveSession(appCtx) }
+                        runCatching { SupabaseClient.auth.signOut() }
+                        withContext(Dispatchers.Main) {
+                            _userProfile.update { state ->
+                                val updated = state.copy(isAuthenticated = false)
+                                persistUserProfile(updated)
+                                updated
+                            }
+                            _showAuthScreen.value = true
+                            _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_AUTH
+                            showToast("No account found. Please create an account first.")
+                        }
+                        return@withLock
+                    }
                     _userProfile.update { state ->
                         val updated = state.copy(id = nextOwner, isAuthenticated = true)
                         persistUserProfile(updated)
@@ -11293,59 +11399,44 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 println("Auth success")
 
                 val user = SupabaseClient.auth.currentUserOrNull()
-                val uid = user?.id ?: throw Exception("Auth success but user ID is missing")
-                val userEmail = user.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: cleanEmail
+                if (user == null ||
+                    user.id.isBlank() ||
+                    user.email.isNullOrBlank() ||
+                    SupabaseClient.isAnonymousAuthSession(user)
+                ) {
+                    runCatching { SupabaseClient.clearActiveSession(context) }
+                    runCatching { SupabaseClient.auth.signOut() }
+                    _userProfile.update { it.copy(isAuthenticated = false) }
+                    _showAuthScreen.value = true
+                    onError("Anonymous sign-in is not allowed. Please sign in with a registered account.")
+                    return@launch
+                }
 
-                Log.d("MEGA_LOGIN", "✅ SIGNED IN: $userEmail")
-                println("✅ SIGNED IN: $userEmail")
+                val uid = user.id.trim()
+                val userEmail = user.email.trim().lowercase()
 
-                var profile: Profile? = runCatching {
-                    SupabaseClient.from("profiles")
-                        .select { filter { eq("id", uid) } }
-                        .decodeList<Profile>()
-                        .firstOrNull()
-                }.getOrNull() ?: runCatching {
-                    SupabaseClient.from("profiles")
-                        .select { filter { eq("email", userEmail) } }
-                        .decodeList<Profile>()
-                        .firstOrNull()
-                }.getOrNull() ?: runCatching {
-                    Supabase.client.from("profiles")
-                        .select { filter { eq("id", uid) } }
-                        .decodeSingleOrNull<Profile>()
-                }.getOrNull() ?: runCatching {
-                    Supabase.client.from("profiles")
-                        .select { filter { eq("email", userEmail) } }
-                        .decodeSingleOrNull<Profile>()
-                }.getOrNull()
+                Log.d("MEGA_LOGIN", "✅ AUTHENTICATED USER: $userEmail ($uid)")
 
-                if (profile == null) {
-                    val fallbackName = userEmail.substringBefore("@").ifBlank { "User" }
-                    val fallbackUsername = "@" + fallbackName.replace(" ", "_").lowercase(Locale.US)
-                    val profileMap = mapOf<String, Any?>(
-                        "id" to uid,
-                        "email" to userEmail,
-                        "full_name" to fallbackName,
-                        "first_name" to fallbackName,
-                        "last_name" to "",
-                        "username" to fallbackUsername,
-                        "country" to "Botswana",
-                        "avatar_url" to "",
-                        "public_key" to ""
-                    )
-                    runCatching { SupabaseClient.from("profiles").upsert(profileMap) }
-                    runCatching { Supabase.client.from("profiles").upsert(profileMap) }
-                    profile = Profile(
-                        id = uid,
-                        email = userEmail,
-                        full_name = fallbackName,
-                        first_name = fallbackName,
-                        last_name = "",
-                        username = fallbackUsername,
-                        dob = "",
-                        avatar_url = "",
-                        public_key = ""
-                    )
+                val profile = when (val lookup = SupabaseClient.fetchExistingDatabaseProfileForSignIn(uid, userEmail)) {
+                    is SupabaseClient.ProfileLookupResult.Found -> lookup.profile
+                    is SupabaseClient.ProfileLookupResult.NotFound -> {
+                        Log.w("MEGA_LOGIN", "Sign in rejected: user $uid has no account in profiles table")
+                        runCatching { SupabaseClient.clearActiveSession(context) }
+                        runCatching { SupabaseClient.auth.signOut() }
+                        _userProfile.update { it.copy(isAuthenticated = false) }
+                        _showAuthScreen.value = true
+                        onError("No account found. Please create an account first.")
+                        return@launch
+                    }
+                    is SupabaseClient.ProfileLookupResult.Error -> {
+                        Log.w("MEGA_LOGIN", "Sign in rejected: profile verification failed (${lookup.message})")
+                        runCatching { SupabaseClient.clearActiveSession(context) }
+                        runCatching { SupabaseClient.auth.signOut() }
+                        _userProfile.update { it.copy(isAuthenticated = false) }
+                        _showAuthScreen.value = true
+                        onError(lookup.message)
+                        return@launch
+                    }
                 }
 
                 Log.d("MEGA_LOGIN", "Profile loaded: ${profile.username} ${profile.avatar_url}")
@@ -11564,147 +11655,98 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             onResult?.invoke(false)
             return
         }
-        val trimmedInput = phoneOrEmail.trim()
-        if (trimmedInput.isBlank()) {
-            showToast("Please enter your email or password")
+        val trimmedInput = phoneOrEmail.trim().lowercase()
+        val cleanPass = password.trim()
+        val isEmail = trimmedInput.contains("@") && trimmedInput.substringAfterLast("@").contains(".")
+        if (!isEmail || cleanPass.isBlank()) {
+            showToast("Please sign in with your registered email and password")
             onResult?.invoke(false)
             return
         }
-        val emailLocalPart = trimmedInput.substringBefore("@").trim()
 
         viewModelScope.launch {
-            // 1. Fetch accounts directly from Supabase and attempt Supabase Auth if password provided
-            val dao = MegaDatabase.getInstance(getApplication()).megaDao()
-            val authResult = if (password.isNotBlank() && trimmedInput.contains("@")) {
-                SupabaseClient.signInWithEmailPassword(trimmedInput, password)
-            } else {
-                null
-            }
-            val remotePeeps = SupabaseClient.fetchAccountsFromSupabase(null)
-            // syncAccountsFromSupabase removed to only show accounts that logged in on this phone
-
-            // Match against Supabase accounts first
-            val matchedPeep = remotePeeps.find { p ->
-                val cleanPeepHandle = p.handle.removePrefix("@").trim()
-                val peepEmail = "${cleanPeepHandle.lowercase(Locale.US)}@gmail.com"
-                peepEmail.equals(trimmedInput, ignoreCase = true) ||
-                    cleanPeepHandle.equals(emailLocalPart, ignoreCase = true) ||
-                    cleanPeepHandle.equals(trimmedInput.removePrefix("@"), ignoreCase = true) ||
-                    p.name.equals(trimmedInput, ignoreCase = true) ||
-                    p.name.replace(" ", ".").equals(emailLocalPart, ignoreCase = true) ||
-                    p.name.replace(" ", "_").equals(emailLocalPart, ignoreCase = true)
-            } ?: peeps.value.find { p ->
-                val cleanPeepHandle = p.handle.removePrefix("@").trim()
-                val peepEmail = "${cleanPeepHandle.lowercase(Locale.US)}@gmail.com"
-                peepEmail.equals(trimmedInput, ignoreCase = true) ||
-                    cleanPeepHandle.equals(emailLocalPart, ignoreCase = true) ||
-                    cleanPeepHandle.equals(trimmedInput.removePrefix("@"), ignoreCase = true) ||
-                    p.name.equals(trimmedInput, ignoreCase = true) ||
-                    p.name.replace(" ", ".").equals(emailLocalPart, ignoreCase = true) ||
-                    p.name.replace(" ", "_").equals(emailLocalPart, ignoreCase = true)
+            val authResult = SupabaseClient.signInWithEmailPassword(trimmedInput, cleanPass)
+            val authUser = authResult?.user
+            val authToken = authResult?.access_token
+            if (authResult == null ||
+                authToken.isNullOrBlank() ||
+                authUser == null ||
+                authUser.id.isBlank() ||
+                authUser.email.isNullOrBlank() ||
+                SupabaseClient.isAnonymousAuthSession(authUser, authToken)
+            ) {
+                runCatching { SupabaseClient.clearActiveSession(getApplication()) }
+                runCatching { SupabaseClient.auth.signOut() }
+                showToast("No account found. Please create an account first.")
+                onResult?.invoke(false)
+                return@launch
             }
 
-            if (matchedPeep != null) {
-                val handleClean = if (matchedPeep.handle.startsWith("@")) matchedPeep.handle else "@${matchedPeep.handle}"
-                val isUri = matchedPeep.avatarResName.startsWith("http://") ||
-                    matchedPeep.avatarResName.startsWith("https://") ||
-                    matchedPeep.avatarResName.startsWith("content://") ||
-                    matchedPeep.avatarResName.startsWith("file://") ||
-                    matchedPeep.avatarResName.startsWith("drawable://")
-                val resolvedEmail = if (trimmedInput.contains("@")) {
-                    trimmedInput
-                } else {
-                    "${handleClean.removePrefix("@").lowercase(Locale.US)}@gmail.com"
+            val uid = authUser.id.trim()
+            val userEmail = authUser.email.trim().lowercase()
+            val lookup = SupabaseClient.fetchExistingDatabaseProfileForSignIn(uid, userEmail)
+            val dbProfile = when (lookup) {
+                is SupabaseClient.ProfileLookupResult.Found -> lookup.profile
+                is SupabaseClient.ProfileLookupResult.NotFound -> {
+                    runCatching { SupabaseClient.clearActiveSession(getApplication()) }
+                    runCatching { SupabaseClient.auth.signOut() }
+                    showToast("No account found. Please create an account first.")
+                    onResult?.invoke(false)
+                    return@launch
                 }
-                val supAccount = SavedAccount(
-                    id = matchedPeep.id,
-                    name = matchedPeep.name,
-                    handle = handleClean,
-                    email = resolvedEmail,
-                    phone = "",
-                    city = matchedPeep.city,
-                    bio = matchedPeep.roleBio,
-                    avatarResName = if (isUri) "" else matchedPeep.avatarResName,
-                    customAvatarUri = if (isUri) matchedPeep.avatarResName else "",
-                    coverUrl = matchedPeep.coverUrl,
-                    lastActiveLabel = "${matchedPeep.city} • $handleClean",
-                    isVerified = matchedPeep.isVerified
-                )
-                EncryptedPrefs(getApplication()).save("current_uid", matchedPeep.id)
-                _isAuthSessionRestored.value = true
-                SupabaseClient.launchPushTokenRegistration(
-                    context = getApplication(),
-                    overrideUserId = matchedPeep.id,
-                    source = "phone_login",
-                    force = true
-                )
-                switchToAccount(supAccount, preserveActiveAuthSession = (authResult?.access_token != null))
-                _showAuthScreen.value = false
-                onResult?.invoke(true)
+                is SupabaseClient.ProfileLookupResult.Error -> {
+                    runCatching { SupabaseClient.clearActiveSession(getApplication()) }
+                    runCatching { SupabaseClient.auth.signOut() }
+                    showToast(lookup.message)
+                    onResult?.invoke(false)
+                    return@launch
+                }
+            }
+
+            if (dbProfile.is_deleted == true) {
+                markAccountDeleted(uid)
+                runCatching { SupabaseClient.clearActiveSession(getApplication()) }
+                runCatching { SupabaseClient.auth.signOut() }
+                showToast("This account is unavailable.")
+                onResult?.invoke(false)
                 return@launch
             }
 
-            // If authenticated directly via Supabase Auth GoTrue token endpoint
-            if (authResult?.access_token != null) {
-                val authEmail = authResult.user?.email ?: trimmedInput
-                val handleSlug = authEmail.substringBefore("@").lowercase(Locale.US).replace("[^a-z0-9]+".toRegex(), "_").trim('_')
-                val displayName = name.ifBlank {
-                    handleSlug.split("_").filter { it.isNotBlank() }.joinToString(" ") { it.replaceFirstChar { c -> c.uppercaseChar() } }
-                }.ifBlank { authEmail.substringBefore("@") }
-                val supAccount = SavedAccount(
-                    id = authResult.user?.id?.ifBlank { "acc_$handleSlug" } ?: "acc_$handleSlug",
-                    name = displayName,
-                    handle = "@$handleSlug",
-                    email = authEmail,
-                    phone = "",
-                    city = _userProfile.value.city.ifBlank { "" },
-                    bio = bio,
-                    avatarResName = avatarResName,
-                    customAvatarUri = "",
-                    lastActiveLabel = "${_userProfile.value.city.ifBlank { "" }} • @$handleSlug"
-                )
-                val targetUid = authResult.user?.id?.ifBlank { "acc_$handleSlug" } ?: "acc_$handleSlug"
-                EncryptedPrefs(getApplication()).save("current_uid", targetUid)
-                _isAuthSessionRestored.value = true
-                SupabaseClient.launchPushTokenRegistration(
-                    context = getApplication(),
-                    overrideUserId = targetUid,
-                    source = "phone_login",
-                    force = true
-                )
-                switchToAccount(supAccount, preserveActiveAuthSession = true)
-                _showAuthScreen.value = false
-                onResult?.invoke(true)
-                return@launch
-            }
-
-            // Check if it matches an already synced/created account in _savedAccounts
-            val matchedSaved = _savedAccounts.value.find { acc ->
-                acc.name.isNotBlank() &&
-                    !acc.name.equals("MegaChat User", ignoreCase = true) && (
-                        acc.email.equals(trimmedInput, ignoreCase = true) ||
-                            acc.handle.removePrefix("@").equals(emailLocalPart, ignoreCase = true) ||
-                            acc.handle.removePrefix("@").equals(trimmedInput.removePrefix("@"), ignoreCase = true) ||
-                            acc.name.equals(trimmedInput, ignoreCase = true)
-                        )
-            }
-            if (matchedSaved != null) {
-                EncryptedPrefs(getApplication()).save("current_uid", matchedSaved.id)
-                _isAuthSessionRestored.value = true
-                SupabaseClient.launchPushTokenRegistration(
-                    context = getApplication(),
-                    overrideUserId = matchedSaved.id,
-                    source = "phone_login",
-                    force = true
-                )
-                switchToAccount(matchedSaved, preserveActiveAuthSession = false)
-                _showAuthScreen.value = false
-                onResult?.invoke(true)
-                return@launch
-            }
-
-            // If no match found, do not create a dummy account!
-            onResult?.invoke(false)
+            val resolvedName = dbProfile.full_name?.takeIf { it.isNotBlank() }
+                ?: listOfNotNull(dbProfile.first_name, dbProfile.last_name)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                    .takeIf { it.isNotBlank() }
+                ?: dbProfile.username?.removePrefix("@")
+                ?: userEmail.substringBefore("@")
+            val resolvedHandle = dbProfile.username?.takeIf { it.isNotBlank() }
+                ?.let { if (it.startsWith("@")) it else "@$it" }
+                ?: "@" + resolvedName.lowercase(Locale.US).replace("[^a-z0-9]+".toRegex(), "_").trim('_')
+            val isAvatarUrl = dbProfile.avatar_url?.isNotBlank() == true
+            val verifiedAccount = SavedAccount(
+                id = dbProfile.id,
+                name = resolvedName,
+                handle = resolvedHandle,
+                email = dbProfile.email.ifBlank { userEmail },
+                phone = "",
+                city = dbProfile.country?.takeIf { it.isNotBlank() } ?: "",
+                bio = "",
+                avatarResName = if (isAvatarUrl) dbProfile.avatar_url.orEmpty().ifBlank { "MC" } else "MC",
+                customAvatarUri = if (isAvatarUrl) dbProfile.avatar_url.orEmpty() else "",
+                lastActiveLabel = "${dbProfile.country?.takeIf { it.isNotBlank() } ?: ""} • $resolvedHandle",
+                isVerified = dbProfile.is_verified == true
+            )
+            EncryptedPrefs(getApplication()).save("current_uid", dbProfile.id)
+            _isAuthSessionRestored.value = true
+            SupabaseClient.launchPushTokenRegistration(
+                context = getApplication(),
+                overrideUserId = dbProfile.id,
+                source = "phone_login",
+                force = true
+            )
+            switchToAccount(verifiedAccount, preserveActiveAuthSession = true)
+            _showAuthScreen.value = false
+            onResult?.invoke(true)
         }
     }
 
@@ -13528,7 +13570,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             val uploaded = com.example.network.CloudinaryHelper.uploadMultiple(
                 context = context,
                 uris = urisToUpload,
-                folder = "megachat_chat_media",
+                folder = if (com.example.network.CloudinaryHelper.useImageKit()) "chats" else "megachat_chat_media",
                 compressForDataSaver = useDataSaver
             )
             if (uploaded.isNotEmpty()) {
@@ -17146,7 +17188,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     com.example.network.CloudinaryHelper.uploadImage(
                         context = context,
                         uri = uri,
-                        folder = com.example.network.CloudinaryHelper.PRESET_IMAGES,
+                        folder = if (com.example.network.CloudinaryHelper.useImageKit()) "waves" else com.example.network.CloudinaryHelper.PRESET_IMAGES,
                         compressForDataSaver = _userProfile.value.isDataSaverEnabled
                     )?.url
                 }.getOrNull() ?: rawUri
@@ -17389,32 +17431,51 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.softDeleteChannel(channel.id)
 
-            // Collect Cloudinary public IDs & post IDs for this wave before deleting relations
+            // Collect ImageKit & Cloudinary IDs and post IDs for this wave before deleting relations
             val cloudIdsToDelete = mutableSetOf<String>()
+            val imageKitIdsToDelete = mutableSetOf<String>()
             val postIdsInWave = mutableSetOf<String>()
             com.example.network.CloudinaryHelper.extractPublicIdFromUrl(channel.imageResName)?.let {
                 cloudIdsToDelete.add(it)
             }
             runCatching {
                 val wavePosts = SupabaseClient.from("waves").select(
-                    "id,cloudinary_public_id,cloudinary_public_ids,media_url,media_urls,photo_url,video_url,voice_note_url,video_note_url,audio_url"
+                    "id,media_provider,provider_file_id,provider_file_ids,cloudinary_public_id,cloudinary_public_ids,media_url,media_urls,photo_url,video_url,voice_note_url,video_note_url,audio_url"
                 ) {
                     filter { eq("wave_id", channel.id) }
                 }.decodeList<JsonObject>()
                 wavePosts.forEach { row ->
                     (row["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { postIdsInWave.add(it) }
-                    (row["cloudinary_public_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                    row["cloudinary_public_ids"]?.let { el ->
-                        when (el) {
-                            is JsonArray -> el.forEach { item ->
-                                (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                    val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
+                        (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                        row["provider_file_ids"]?.let { el ->
+                            when (el) {
+                                is JsonArray -> el.forEach { item ->
+                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                                }
+                                is JsonPrimitive -> el.contentOrNull.orEmpty()
+                                    .removePrefix("[").removeSuffix("]")
+                                    .split(",").map { it.trim().trim('"') }
+                                    .filter { it.isNotBlank() }
+                                    .forEach { imageKitIdsToDelete.add(it) }
+                                else -> Unit
                             }
-                            is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                .removePrefix("[").removeSuffix("]")
-                                .split(",").map { it.trim().trim('"') }
-                                .filter { it.isNotBlank() }
-                                .forEach { cloudIdsToDelete.add(it) }
-                            else -> Unit
+                        }
+                    } else {
+                        (row["cloudinary_public_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                        row["cloudinary_public_ids"]?.let { el ->
+                            when (el) {
+                                is JsonArray -> el.forEach { item ->
+                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                                }
+                                is JsonPrimitive -> el.contentOrNull.orEmpty()
+                                    .removePrefix("[").removeSuffix("]")
+                                    .split(",").map { it.trim().trim('"') }
+                                    .filter { it.isNotBlank() }
+                                    .forEach { cloudIdsToDelete.add(it) }
+                                else -> Unit
+                            }
                         }
                     }
                     listOf("media_url", "photo_url", "video_url", "voice_note_url", "video_note_url", "audio_url").forEach { col ->
@@ -17437,8 +17498,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 repository.getAllPosts().filter { it.channelId == channel.id }.forEach { localPost ->
                     postIdsInWave.add(localPost.id)
-                    localPost.cloudinaryPublicId?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                    localPost.cloudinaryPublicIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { cloudIdsToDelete.add(it) }
+                    if (localPost.mediaProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
+                        localPost.providerFileId?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                        localPost.providerFileIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { imageKitIdsToDelete.add(it) }
+                    } else {
+                        localPost.cloudinaryPublicId?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                        localPost.cloudinaryPublicIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { cloudIdsToDelete.add(it) }
+                    }
                     listOfNotNull(localPost.mediaUrl, localPost.photoUrl, localPost.videoUrl, localPost.voiceNoteUrl, localPost.videoNoteUrl, localPost.audioUrl, localPost.mediaUrlsCsv)
                         .flatMap { it.split(",") }
                         .forEach { url ->
@@ -17447,6 +17513,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (imageKitIdsToDelete.isNotEmpty()) {
+                com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                    context = getApplication(),
+                    mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                    providerFileIds = imageKitIdsToDelete.toList()
+                )
+            }
             if (cloudIdsToDelete.isNotEmpty()) {
                 com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
             }
@@ -19148,7 +19221,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     uploadPostMediaWithFallback(
                         context = getApplication(),
                         uri = uri,
-                        folder = if (isVid) "megachat_videos" else "megachat_images",
+                        folder = if (com.example.network.CloudinaryHelper.useImageKit()) "posts" else if (isVid) "megachat_videos" else "megachat_images",
                         isVideo = isVid,
                         compressForDataSaver = compress,
                         ownerUid = activeOwnerUid,
@@ -19186,10 +19259,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             val mediaUrls = items.mapIndexed { idx, item -> resultsByItemIndex[idx]?.url ?: item }
             val cloudIds = items.mapIndexed { idx, _ -> resultsByItemIndex[idx]?.cloudinaryId ?: "" }
+            val providerFileIds = cloudinaryResults.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } }
             val mediaTypes = items.mapIndexed { idx, item ->
                 resultsByItemIndex[idx]?.mediaType ?: if (isVideoUrlString(item)) "video" else "image"
             }
             val firstRes = cloudinaryResults.firstOrNull()
+            val isImageKitPost = firstRes?.mediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
 
             val resolvedImage = if (mediaUrls.isNotEmpty()) {
                 mediaUrls.joinToString(",")
@@ -19241,7 +19316,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 isLiked = false,
                 createdAt = java.time.Instant.ofEpochMilli(now).toString(),
                 shareLinkId = generateShortId(),
-                duration = firstRes?.duration ?: 0
+                duration = firstRes?.duration ?: 0,
+                mediaProvider = firstRes?.mediaProvider,
+                providerFileId = firstRes?.providerFileId,
+                providerFileIdsCsv = providerFileIds.joinToString(",").ifBlank { null }
             )
 
             // Save to Supabase 'posts' table AFTER upload finishes
@@ -19257,13 +19335,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 "share_link_id" to post.shareLinkId,
                 "created_at" to post.createdAt,
                 "media_urls" to mediaUrls,
-                "cloudinary_ids" to cloudIds,
+                "cloudinary_ids" to (if (isImageKitPost) emptyList<String>() else cloudIds),
                 "media_types" to mediaTypes,
                 "media_type" to postMediaTypeStr,
                 "media_url" to allMediaCsv,
                 "video_url" to allVideoUrlsCsv.ifBlank { null },
                 "thumbnail_url" to resolvedPostThumb,
-                "cloudinary_id" to (firstRes?.cloudinaryId ?: ""),
+                "cloudinary_id" to (if (isImageKitPost) null else firstRes?.cloudinaryId?.ifBlank { null }),
+                "media_provider" to (firstRes?.mediaProvider ?: com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY),
+                "provider_file_id" to firstRes?.providerFileId,
+                "provider_file_ids" to providerFileIds,
                 "duration" to (firstRes?.duration ?: 0),
                 "hashtags" to com.example.ui.components.extractHashtagsFromText(post.contentText)
             )
@@ -19358,6 +19439,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (cloudRes != null && cloudRes.url.isNotBlank()) {
             return@withContext cloudRes
+        }
+        // Do NOT mask an ImageKit auth failure behind silent fallback
+        if (com.example.network.CloudinaryHelper.useImageKit() && com.example.network.CloudinaryHelper.lastErrorWasImageKitAuth) {
+            return@withContext null
         }
 
         // Reliable fallback to Supabase Storage bucket ('posts' then 'stories')
@@ -19458,7 +19543,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             uploadPostMediaWithFallback(
                                 context = context,
                                 uri = uri,
-                                folder = if (isVid) "megachat_videos" else "megachat_images",
+                                folder = if (com.example.network.CloudinaryHelper.useImageKit()) "posts" else if (isVid) "megachat_videos" else "megachat_images",
                                 isVideo = isVid,
                                 compressForDataSaver = compress,
                                 ownerUid = myId,
@@ -19504,6 +19589,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     else -> ""
                 }
 
+                val firstProvider = first?.mediaProvider ?: com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY
+                val isImageKitPost = firstProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
+                val providerFileIds = uploaded.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } }
                 val postData = mutableMapOf<String, Any?>(
                     "id" to msgId,
                     "user_id" to myId,
@@ -19512,14 +19600,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "created_at" to isoCreated,
                     "is_deleted" to false,
                     "media_urls" to mediaUrls,
-                    "cloudinary_ids" to cloudIds,
+                    "cloudinary_ids" to (if (isImageKitPost) emptyList<String>() else cloudIds),
                     "media_types" to types,
                     "media_type" to postMediaTypeStr,
                     "media_url" to allMediaCsv,
                     "image_url" to allMediaCsv,
                     "video_url" to allVideoUrlsCsv.ifBlank { null },
                     "thumbnail_url" to resolvedThumb,
-                    "cloudinary_id" to (first?.cloudinaryId ?: ""),
+                    "cloudinary_id" to (if (isImageKitPost) null else first?.cloudinaryId?.ifBlank { null }),
+                    "media_provider" to firstProvider,
+                    "provider_file_id" to first?.providerFileId,
+                    "provider_file_ids" to providerFileIds,
                     "duration" to (first?.duration ?: 0),
                     "likes_count" to 0,
                     "comments_count" to 0,
@@ -19627,7 +19718,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     val res = uploadPostMediaWithFallback(
                                         context = context,
                                         uri = uri,
-                                        folder = if (isVideo) "megachat_videos" else "megachat_images",
+                                        folder = if (com.example.network.CloudinaryHelper.useImageKit()) "posts" else if (isVideo) "megachat_videos" else "megachat_images",
                                         isVideo = isVideo,
                                         compressForDataSaver = compress,
                                         ownerUid = activeOwnerUid,
@@ -19696,6 +19787,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     else -> ""
                 }
 
+                val firstProvider = first?.mediaProvider ?: com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY
+                val isImageKitPost = firstProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
+                val providerFileIds = uploadedResults.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } }
                 val postData = mutableMapOf<String, Any?>(
                     "id" to msgId,
                     "user_id" to activeAuthUid,
@@ -19704,14 +19798,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "created_at" to isoCreated,
                     "is_deleted" to false,
                     "media_urls" to mediaUrls,
-                    "cloudinary_ids" to cloudIds,
+                    "cloudinary_ids" to (if (isImageKitPost) emptyList<String>() else cloudIds),
                     "media_types" to types,
                     "media_type" to postMediaTypeStr,
                     "media_url" to allMediaCsv,
                     "image_url" to allMediaCsv,
                     "video_url" to allVideoUrlsCsv.ifBlank { null },
                     "thumbnail_url" to resolvedThumb,
-                    "cloudinary_id" to (first?.cloudinaryId ?: ""),
+                    "cloudinary_id" to (if (isImageKitPost) null else first?.cloudinaryId?.ifBlank { null }),
+                    "media_provider" to firstProvider,
+                    "provider_file_id" to first?.providerFileId,
+                    "provider_file_ids" to providerFileIds,
                     "duration" to (first?.duration ?: 0),
                     "likes_count" to 0,
                     "comments_count" to 0,
@@ -19836,7 +19933,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val res = uploadPostMediaWithFallback(
                         context = context,
                         uri = uri,
-                        folder = if (isVideo) "megachat_videos" else "megachat_images",
+                        folder = if (com.example.network.CloudinaryHelper.useImageKit()) "posts" else if (isVideo) "megachat_videos" else "megachat_images",
                         isVideo = isVideo,
                         compressForDataSaver = compress,
                         ownerUid = activeOwnerUid,
@@ -19893,6 +19990,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 else -> ""
             }
 
+            val firstProvider = first?.mediaProvider ?: com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY
+            val isImageKitPost = firstProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
+            val providerFileIds = uploadedResults.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } }
             val postData = mutableMapOf<String, Any?>(
                 "id" to msgId,
                 "user_id" to activeAuthUid,
@@ -19901,14 +20001,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 "created_at" to isoCreated,
                 "is_deleted" to false,
                 "media_urls" to mediaUrls,
-                "cloudinary_ids" to cloudIds,
+                "cloudinary_ids" to (if (isImageKitPost) emptyList<String>() else cloudIds),
                 "media_types" to types,
                 "media_type" to postMediaTypeStr,
                 "media_url" to allMediaCsv,
                 "image_url" to allMediaCsv,
                 "video_url" to allVideoUrlsCsv.ifBlank { null },
                 "thumbnail_url" to resolvedThumb,
-                "cloudinary_id" to (first?.cloudinaryId ?: ""),
+                "cloudinary_id" to (if (isImageKitPost) null else first?.cloudinaryId?.ifBlank { null }),
+                "media_provider" to firstProvider,
+                "provider_file_id" to first?.providerFileId,
+                "provider_file_ids" to providerFileIds,
                 "duration" to (first?.duration ?: 0),
                 "likes_count" to 0,
                 "comments_count" to 0,
@@ -20230,11 +20333,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         continue
                     }
 
+                    val targetChatFolder = if (com.example.network.CloudinaryHelper.useImageKit()) "chats" else "megachat_chat_media"
                     val result = if (isVid) {
                         com.example.network.CloudinaryHelper.uploadVideoChunked(
                             context = context,
                             uri = uri,
-                            folder = "megachat_chat_media",
+                            folder = targetChatFolder,
                             resumeKey = "${msgId}_$idx",
                             compressForDataSaver = useDataSaver,
                             onProgress = { pct ->
@@ -20246,7 +20350,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         val imgRes = com.example.network.CloudinaryHelper.uploadImage(
                             context = context,
                             uri = uri,
-                            folder = "megachat_chat_media",
+                            folder = targetChatFolder,
                             compressForDataSaver = useDataSaver,
                             onProgress = { pct ->
                                 val combinedPct = (((idx * 100) + pct) / totalFiles).coerceIn(0, 100)
@@ -20357,10 +20461,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "created_at" to isoCreated,
                     "media_url" to finalMediaString,
                     "media_urls" to mediaUrls,
-                    "cloudinary_ids" to cloudIds,
+                    "cloudinary_ids" to (if (first?.mediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) emptyList<String>() else cloudIds),
                     "media_types" to types,
                     "media_type" to resolvedTypeStr,
-                    "cloudinary_id" to (first?.cloudinaryId ?: ""),
+                    "cloudinary_id" to (if (first?.mediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else first?.cloudinaryId?.ifBlank { null }),
+                    "media_provider" to (first?.mediaProvider ?: com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY),
+                    "provider_file_id" to first?.providerFileId,
+                    "provider_file_ids" to uploaded.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } },
                     "thumbnail_url" to thumbnailUrl,
                     "duration" to durationVal,
                     "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" }
@@ -20632,11 +20739,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val srcPath = normalizedOutgoing.mediaDrawableName
                 val uploadedUrl: String
                 val cloudId: String
+                var uploadedVoiceProvider: String = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY
+                var uploadedVoiceFileId: String? = null
                 val resolvedDurSec: Int
 
                 if (srcPath.startsWith("http://") || srcPath.startsWith("https://")) {
                     uploadedUrl = srcPath
                     cloudId = ""
+                    if (srcPath.contains("ik.imagekit.io", ignoreCase = true)) {
+                        uploadedVoiceProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
+                    }
                     resolvedDurSec = durationSeconds.coerceAtLeast(1)
                 } else {
                     if (!isInternetAvailable()) {
@@ -20651,6 +20763,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         context = context,
                         fileOrUri = srcPath,
                         durationSeconds = durationSeconds,
+                        uploadPreset = if (com.example.network.CloudinaryHelper.useImageKit()) "chats/voice" else com.example.network.CloudinaryHelper.PRESET_VOICE_MESSAGES,
                         onProgress = { pct ->
                             _chatUploadProgress.value = _chatUploadProgress.value + (msgId to pct)
                         }
@@ -20667,6 +20780,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     uploadedUrl = cloudRes.url
                     cloudId = cloudRes.cloudinaryId
+                    uploadedVoiceProvider = cloudRes.mediaProvider
+                    uploadedVoiceFileId = cloudRes.providerFileId
                     resolvedDurSec = cloudRes.duration.takeIf { it > 0 } ?: durationSeconds.coerceAtLeast(1)
                 }
 
@@ -20736,7 +20851,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "media_types" to listOf("voice_note"),
                     "media_title" to "Voice Note",
                     "media_subtitle" to formattedDur,
-                    "cloudinary_id" to cloudId,
+                    "cloudinary_id" to (if (uploadedVoiceProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else cloudId.ifBlank { null }),
+                    "media_provider" to uploadedVoiceProvider,
+                    "provider_file_id" to uploadedVoiceFileId,
                     "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" }
                 )
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
@@ -20954,13 +21071,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val srcPath = normalizedOutgoing.mediaDrawableName
                 val uploadedUrl: String
                 val cloudId: String
+                var uploadedVideoNoteProvider: String = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY
+                var uploadedVideoNoteFileId: String? = null
                 val thumbUrl: String?
                 val resolvedDurSec: Int
 
                 if (srcPath.startsWith("http://") || srcPath.startsWith("https://")) {
                     uploadedUrl = srcPath
                     cloudId = ""
-                    thumbUrl = srcPath.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+                    if (srcPath.contains("ik.imagekit.io", ignoreCase = true)) {
+                        uploadedVideoNoteProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT
+                    }
+                    thumbUrl = com.example.network.CloudinaryHelper.buildVideoThumbnailUrl(srcPath).ifBlank {
+                        srcPath.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+                    }
                     resolvedDurSec = durationSeconds.coerceIn(1, 60)
                 } else {
                     if (!isInternetAvailable()) {
@@ -20976,6 +21100,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         fileOrUri = srcPath,
                         durationSeconds = durationSeconds,
                         compressForDataSaver = _userProfile.value.isDataSaverEnabled,
+                        folder = if (com.example.network.CloudinaryHelper.useImageKit()) "chats" else com.example.network.CloudinaryHelper.PRESET_VIDEOS,
                         onProgress = { pct ->
                             _chatUploadProgress.value = _chatUploadProgress.value + (msgId to pct)
                         }
@@ -20992,6 +21117,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     uploadedUrl = cloudRes.url
                     cloudId = cloudRes.cloudinaryId
+                    uploadedVideoNoteProvider = cloudRes.mediaProvider
+                    uploadedVideoNoteFileId = cloudRes.providerFileId
                     thumbUrl = cloudRes.thumbnailUrl
                     resolvedDurSec = cloudRes.duration.takeIf { it > 0 }?.coerceAtMost(60) ?: durationSeconds.coerceIn(1, 60)
                 }
@@ -21061,7 +21188,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "media_types" to listOf("video_note"),
                     "media_title" to "Video Note",
                     "media_subtitle" to formattedDur,
-                    "cloudinary_id" to cloudId,
+                    "cloudinary_id" to (if (uploadedVideoNoteProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else cloudId.ifBlank { null }),
+                    "media_provider" to uploadedVideoNoteProvider,
+                    "provider_file_id" to uploadedVideoNoteFileId,
                     "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" }
                 )
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
@@ -21574,29 +21703,54 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _likedPostIds.update { it - postId }
         _commentedPostIds.update { it - postId }
         viewModelScope.launch(Dispatchers.IO) {
-            // Fetch ALL cloudinary_ids for this post before marking deleted
+            // Fetch ImageKit & Cloudinary IDs for this post before marking deleted
             val cloudIdsToDelete = mutableSetOf<String>()
+            val imageKitIdsToDelete = mutableSetOf<String>()
             runCatching {
-                val remoteRows = SupabaseClient.from("posts").select("cloudinary_ids,cloudinary_id") {
+                val remoteRows = SupabaseClient.from("posts").select("media_provider,provider_file_id,provider_file_ids,cloudinary_ids,cloudinary_id") {
                     filter { eq("id", postId) }
                 }.decodeList<JsonObject>()
                 remoteRows.forEach { row ->
-                    row["cloudinary_ids"]?.let { el ->
-                        if (el is JsonArray) {
-                            el.forEach { item ->
-                                (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                    val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
+                        (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                        row["provider_file_ids"]?.let { el ->
+                            if (el is JsonArray) {
+                                el.forEach { item ->
+                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                                }
+                            } else if (el is JsonPrimitive) {
+                                el.contentOrNull?.removePrefix("[")?.removeSuffix("]")
+                                    ?.split(",")?.map { it.trim().trim('"') }
+                                    ?.filter { it.isNotBlank() }
+                                    ?.forEach { imageKitIdsToDelete.add(it) }
                             }
-                        } else if (el is JsonPrimitive) {
-                            el.contentOrNull?.removePrefix("[")?.removeSuffix("]")
-                                ?.split(",")?.map { it.trim().trim('"') }
-                                ?.filter { it.isNotBlank() }
-                                ?.forEach { cloudIdsToDelete.add(it) }
+                        }
+                    } else {
+                        row["cloudinary_ids"]?.let { el ->
+                            if (el is JsonArray) {
+                                el.forEach { item ->
+                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                                }
+                            } else if (el is JsonPrimitive) {
+                                el.contentOrNull?.removePrefix("[")?.removeSuffix("]")
+                                    ?.split(",")?.map { it.trim().trim('"') }
+                                    ?.filter { it.isNotBlank() }
+                                    ?.forEach { cloudIdsToDelete.add(it) }
+                            }
+                        }
+                        (row["cloudinary_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                            cloudIdsToDelete.add(it)
                         }
                     }
-                    (row["cloudinary_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
-                        cloudIdsToDelete.add(it)
-                    }
                 }
+            }
+            if (imageKitIdsToDelete.isNotEmpty()) {
+                com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                    context = getApplication(),
+                    mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                    providerFileIds = imageKitIdsToDelete.toList()
+                )
             }
             if (cloudIdsToDelete.isNotEmpty()) {
                 com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
@@ -24983,11 +25137,19 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun deleteWavePost(postId: String) {
         runCatching {
             val cloudIdsToDelete = mutableSetOf<String>()
+            val imageKitIdsToDelete = mutableSetOf<String>()
             runCatching {
                 val localPost = repository.getAllPosts().find { it.id == postId }
-                localPost?.cloudinaryPublicId?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                localPost?.cloudinaryPublicIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach {
-                    cloudIdsToDelete.add(it)
+                if (localPost?.mediaProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
+                    localPost?.providerFileId?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                    localPost?.providerFileIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach {
+                        imageKitIdsToDelete.add(it)
+                    }
+                } else {
+                    localPost?.cloudinaryPublicId?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                    localPost?.cloudinaryPublicIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach {
+                        cloudIdsToDelete.add(it)
+                    }
                 }
                 if (localPost != null) {
                     listOfNotNull(
@@ -25001,25 +25163,45 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             runCatching {
                 val remoteRows = SupabaseClient.from("waves").select(
-                    "cloudinary_public_id,cloudinary_public_ids,media_url,media_urls,photo_url,video_url,voice_note_url,video_note_url,audio_url"
+                    "media_provider,provider_file_id,provider_file_ids,cloudinary_public_id,cloudinary_public_ids,media_url,media_urls,photo_url,video_url,voice_note_url,video_note_url,audio_url"
                 ) {
                     filter { eq("id", postId) }
                 }.decodeList<JsonObject>()
                 remoteRows.forEach { row ->
-                    (row["cloudinary_public_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
-                        cloudIdsToDelete.add(it)
-                    }
-                    row["cloudinary_public_ids"]?.let { el ->
-                        when (el) {
-                            is JsonArray -> el.forEach { item ->
-                                (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                    val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
+                        (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                            imageKitIdsToDelete.add(it)
+                        }
+                        row["provider_file_ids"]?.let { el ->
+                            when (el) {
+                                is JsonArray -> el.forEach { item ->
+                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
+                                }
+                                is JsonPrimitive -> el.contentOrNull.orEmpty()
+                                    .removePrefix("[").removeSuffix("]")
+                                    .split(",").map { it.trim().trim('"') }
+                                    .filter { it.isNotBlank() }
+                                    .forEach { imageKitIdsToDelete.add(it) }
+                                else -> Unit
                             }
-                            is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                .removePrefix("[").removeSuffix("]")
-                                .split(",").map { it.trim().trim('"') }
-                                .filter { it.isNotBlank() }
-                                .forEach { cloudIdsToDelete.add(it) }
-                            else -> Unit
+                        }
+                    } else {
+                        (row["cloudinary_public_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                            cloudIdsToDelete.add(it)
+                        }
+                        row["cloudinary_public_ids"]?.let { el ->
+                            when (el) {
+                                is JsonArray -> el.forEach { item ->
+                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
+                                }
+                                is JsonPrimitive -> el.contentOrNull.orEmpty()
+                                    .removePrefix("[").removeSuffix("]")
+                                    .split(",").map { it.trim().trim('"') }
+                                    .filter { it.isNotBlank() }
+                                    .forEach { cloudIdsToDelete.add(it) }
+                                else -> Unit
+                            }
                         }
                     }
                     listOf("media_url", "photo_url", "video_url", "voice_note_url", "video_note_url", "audio_url").forEach { col ->
@@ -25039,6 +25221,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            if (imageKitIdsToDelete.isNotEmpty()) {
+                com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                    context = getApplication(),
+                    mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                    providerFileIds = imageKitIdsToDelete.toList()
+                )
+            }
             if (cloudIdsToDelete.isNotEmpty()) {
                 com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
             }
@@ -25302,12 +25491,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             val uploadedUrls = mutableListOf<String>()
             val publicIds = mutableListOf<String>()
+            val providerFileIds = mutableListOf<String>()
+            var waveMediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_CLOUDINARY
             val photoUrls = mutableListOf<String>()
             val videoUrls = mutableListOf<String>()
             var uploadedVoiceUrl = ""
             var uploadedVideoNoteUrl = ""
             var resolvedThumbUrl = ""
             var resolvedDurationSeconds = hintDuration
+            val waveFolder = if (com.example.network.CloudinaryHelper.useImageKit()) "waves" else null
 
             for (rawSource in mediaSources.filter { it.isNotBlank() }) {
                 val isAlreadyRemote = rawSource.startsWith("http://") || rawSource.startsWith("https://")
@@ -25317,12 +25509,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             context = context,
                             fileOrUri = rawSource,
                             durationSeconds = hintDuration,
-                            uploadPreset = com.example.network.CloudinaryHelper.PRESET_VIDEOS
+                            uploadPreset = waveFolder ?: com.example.network.CloudinaryHelper.PRESET_VIDEOS
                         )
                         val finalUrl = res?.url ?: rawSource
                         uploadedUrls.add(finalUrl)
                         uploadedVoiceUrl = finalUrl
-                        res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                        if (res != null) waveMediaProvider = res.mediaProvider
+                        res?.providerFileId?.takeIf { it.isNotBlank() }?.let { providerFileIds.add(it) }
+                        if (res?.mediaProvider != com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) {
+                            res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                        }
                         if ((res?.duration ?: 0) > resolvedDurationSeconds) {
                             resolvedDurationSeconds = res!!.duration
                         }
@@ -25332,12 +25528,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             context = context,
                             fileOrUri = rawSource,
                             durationSeconds = hintDuration,
-                            compressForDataSaver = compress
+                            compressForDataSaver = compress,
+                            folder = waveFolder ?: com.example.network.CloudinaryHelper.PRESET_VIDEOS
                         )
                         val finalUrl = res?.url ?: rawSource
                         uploadedUrls.add(finalUrl)
                         uploadedVideoNoteUrl = finalUrl
-                        res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                        if (res != null) waveMediaProvider = res.mediaProvider
+                        res?.providerFileId?.takeIf { it.isNotBlank() }?.let { providerFileIds.add(it) }
+                        if (res?.mediaProvider != com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) {
+                            res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                        }
                         if (resolvedThumbUrl.isBlank()) {
                             resolvedThumbUrl = res?.thumbnailUrl?.takeIf { it.isNotBlank() }
                                 ?: com.example.network.CloudinaryHelper.buildVideoThumbnailUrl(finalUrl)
@@ -25358,14 +25559,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 com.example.network.CloudinaryHelper.uploadVideo(
                                     context = context,
                                     uri = uri,
-                                    folder = com.example.network.CloudinaryHelper.PRESET_VIDEOS,
+                                    folder = waveFolder ?: com.example.network.CloudinaryHelper.PRESET_VIDEOS,
                                     compressForDataSaver = compress
                                 )
                             } else null
                             val finalUrl = res?.url ?: rawSource
                             uploadedUrls.add(finalUrl)
                             videoUrls.add(finalUrl)
-                            res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                            if (res != null) waveMediaProvider = res.mediaProvider
+                            res?.providerFileId?.takeIf { it.isNotBlank() }?.let { providerFileIds.add(it) }
+                            if (res?.mediaProvider != com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) {
+                                res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                            }
                             if (resolvedThumbUrl.isBlank()) {
                                 resolvedThumbUrl = res?.thumbnailUrl?.takeIf { it.isNotBlank() }
                                     ?: com.example.network.CloudinaryHelper.buildVideoThumbnailUrl(finalUrl)
@@ -25378,14 +25583,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 com.example.network.CloudinaryHelper.uploadImage(
                                     context = context,
                                     uri = uri,
-                                    folder = com.example.network.CloudinaryHelper.PRESET_IMAGES,
+                                    folder = waveFolder ?: com.example.network.CloudinaryHelper.PRESET_IMAGES,
                                     compressForDataSaver = compress
                                 )
                             } else null
                             val finalUrl = res?.url ?: rawSource
                             uploadedUrls.add(finalUrl)
                             photoUrls.add(finalUrl)
-                            res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                            if (res != null) waveMediaProvider = res.mediaProvider
+                            res?.providerFileId?.takeIf { it.isNotBlank() }?.let { providerFileIds.add(it) }
+                            if (res?.mediaProvider != com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) {
+                                res?.cloudinaryId?.takeIf { it.isNotBlank() }?.let { publicIds.add(it) }
+                            }
                         }
                     }
                 }
@@ -25435,8 +25644,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "audio_url" to uploadedVoiceUrl,
                     "video_note_url" to uploadedVideoNoteUrl,
                     "thumbnail_url" to resolvedThumbUrl,
-                    "cloudinary_public_id" to (publicIds.firstOrNull().orEmpty()),
-                    "cloudinary_public_ids" to publicIds.toList(),
+                    "cloudinary_public_id" to (if (waveMediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else publicIds.firstOrNull()),
+                    "cloudinary_public_ids" to (if (waveMediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) emptyList<String>() else publicIds.toList()),
+                    "media_provider" to waveMediaProvider,
+                    "provider_file_id" to providerFileIds.firstOrNull(),
+                    "provider_file_ids" to providerFileIds.toList(),
                     "duration_seconds" to resolvedDurationSeconds,
                     "waveform_data" to voiceWaveform,
                     "voice_note_waveform" to voiceWaveform,
@@ -25479,8 +25691,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     videoNoteUrl = uploadedVideoNoteUrl.ifBlank { null },
                     audioUrl = uploadedVoiceUrl.ifBlank { null },
                     mediaUrlsCsv = uploadedUrls.joinToString(",").ifBlank { null },
-                    cloudinaryPublicId = publicIds.firstOrNull(),
-                    cloudinaryPublicIdsCsv = publicIds.joinToString(",").ifBlank { null },
+                    cloudinaryPublicId = if (waveMediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else publicIds.firstOrNull(),
+                    cloudinaryPublicIdsCsv = if (waveMediaProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else publicIds.joinToString(",").ifBlank { null },
+                    mediaProvider = waveMediaProvider,
+                    providerFileId = providerFileIds.firstOrNull(),
+                    providerFileIdsCsv = providerFileIds.joinToString(",").ifBlank { null },
                     waveformData = voiceWaveform.ifBlank { null }
                 ),
                 syncRemote = false

@@ -179,6 +179,10 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
             isChatPush -> {
                 cleanAvatarValue(fcmData["sender_avatar"])
                     ?: cleanAvatarValue(fcmData["senderAvatar"])
+                    ?: cleanAvatarValue(fcmData["sender_avatar_url"])
+                    ?: cleanAvatarValue(fcmData["senderAvatarUrl"])
+                    ?: cleanAvatarValue(fcmData["avatar_url"])
+                    ?: cleanAvatarValue(fcmData["avatarUrl"])
                     ?: ""
             }
             else -> {
@@ -189,7 +193,27 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
                     ?: ""
             }
         }
-        val senderAvatar = rawSenderAvatar
+        val payloadKeys = fcmData.keys.sorted().joinToString(",")
+        val avatarKeyCandidates = listOf(
+            "sender_avatar", "senderAvatar", "sender_avatar_url", "senderAvatarUrl",
+            "avatar_url", "avatarUrl", "caller_avatar", "callerAvatar",
+            "wave_avatar", "waveAvatar", "host_avatar", "hostAvatar"
+        )
+        val matchedAvatarKey = avatarKeyCandidates.firstOrNull { !cleanAvatarValue(fcmData[it]).isNullOrBlank() } ?: "none"
+        Log.i(
+            "PUSH_AVATAR",
+            "fcm_received service=MegaFCMService type=$lowerType keys=[$payloadKeys] avatar_key=$matchedAvatarKey avatar_host=${MegaNotificationHelper.safeAvatarHost(rawSenderAvatar)}"
+        )
+        val senderAvatar = if (isChatPush && rawSenderAvatar.isBlank() && com.example.network.SupabaseClient.isValidUuid(peerUserId)) {
+            val fetchedProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                    runCatching { com.example.network.SupabaseClient.fetchProfileById(peerUserId) }.getOrNull()
+                }
+            }
+            cleanAvatarValue(fetchedProfile?.avatar_url).orEmpty()
+        } else {
+            rawSenderAvatar
+        }
         val messageId = fcmData["message_id"] ?: fcmData["messageId"] ?: ""
         val rawLinkUrl = fcmData["link_url"]
             ?: fcmData["linkUrl"]

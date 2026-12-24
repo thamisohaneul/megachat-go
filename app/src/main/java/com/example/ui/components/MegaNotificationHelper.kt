@@ -183,7 +183,69 @@ object MegaNotificationHelper {
     const val APP_VERSION_DISPLAY = "Version 1.0.0+2"
 
     private val conversationHistory = ConcurrentHashMap<Int, MutableList<NotificationMessageEntry>>()
-    private val avatarBitmapCache = ConcurrentHashMap<String, Bitmap>()
+    private const val PUSH_AVATAR_TAG = "PUSH_AVATAR"
+    private const val MAX_AVATAR_CACHE_BYTES = 4 * 1024 * 1024
+    private const val MAX_AVATAR_DOWNLOAD_BYTES = 5 * 1024 * 1024
+    private const val MAX_AVATAR_DECODE_DIMENSION_PX = 512
+    private const val MAX_AVATAR_REDIRECTS = 3
+    private val avatarBitmapCache = object : android.util.LruCache<String, Bitmap>(MAX_AVATAR_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return runCatching { value.allocationByteCount }.getOrDefault(value.byteCount).coerceAtLeast(1)
+        }
+    }
+
+    internal fun safeAvatarHost(rawUrl: String?): String {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isBlank()) return "none"
+        return runCatching { android.net.Uri.parse(trimmed).host }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "invalid"
+    }
+
+    private fun encodeUrlIfNeeded(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.contains(' ') && trimmed.all { it.code < 128 }) {
+            return trimmed
+        }
+        return runCatching {
+            val uri = android.net.Uri.parse(trimmed)
+            val scheme = uri.scheme ?: return@runCatching trimmed
+            val authority = uri.encodedAuthority ?: return@runCatching trimmed
+            val decodedPath = uri.path.orEmpty()
+            val encodedPath = decodedPath.split("/").joinToString("/") { segment ->
+                if (segment.isEmpty()) "" else android.net.Uri.encode(segment)
+            }
+            val encodedQuery = uri.encodedQuery?.replace(" ", "%20")
+            val encodedFragment = uri.encodedFragment?.replace(" ", "%20")
+            buildString {
+                append(scheme).append("://").append(authority).append(encodedPath)
+                if (!encodedQuery.isNullOrBlank()) append("?").append(encodedQuery)
+                if (!encodedFragment.isNullOrBlank()) append("#").append(encodedFragment)
+            }
+        }.getOrDefault(trimmed.replace(" ", "%20"))
+    }
+
+    private fun calculateInSampleSize(rawWidth: Int, rawHeight: Int, maxDimPx: Int): Int {
+        var inSampleSize = 1
+        val largest = maxOf(rawWidth, rawHeight)
+        if (largest > maxDimPx) {
+            while ((largest / inSampleSize) > maxDimPx) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
+    private fun getCachedAvatarBitmap(key: String): Bitmap? {
+        return avatarBitmapCache.get(key)?.takeIf { !it.isRecycled }
+    }
+
+    private fun putCachedAvatarBitmap(key: String, bitmap: Bitmap) {
+        if (!bitmap.isRecycled) {
+            avatarBitmapCache.put(key, bitmap)
+        }
+    }
 
     fun formatNotificationLocalTime(timestampMillis: Long = System.currentTimeMillis()): String {
         return SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMillis))
@@ -380,13 +442,13 @@ object MegaNotificationHelper {
     }
 
     fun clearAvatarBitmapCache() {
-        avatarBitmapCache.clear()
+        avatarBitmapCache.evictAll()
         lastResolvedAvatarUrlForTest = null
     }
 
     fun clearAllOnLogout(context: Context) {
         conversationHistory.clear()
-        avatarBitmapCache.clear()
+        avatarBitmapCache.evictAll()
         lastResolvedAvatarUrlForTest = null
         _activeHeadsUpBanner.value = null
         _globalNotifications.value = emptyList()
@@ -558,7 +620,8 @@ object MegaNotificationHelper {
         context: Context,
         @Suppress("UNUSED_PARAMETER") senderName: String,
         senderAvatar: String,
-        peerUserId: String? = null
+        peerUserId: String? = null,
+        allowUnloadedPrivacy: Boolean = false
     ): Bitmap? {
         val clean = senderAvatar.trim()
         val isValidAvatar = clean.isNotBlank() &&
@@ -567,6 +630,7 @@ object MegaNotificationHelper {
             !clean.equals("undefined", ignoreCase = true) &&
             !clean.equals("MC", ignoreCase = true)
         if (!isValidAvatar) {
+            android.util.Log.d(PUSH_AVATAR_TAG, "resolve_skip reason=blank_or_invalid_url")
             lastResolvedAvatarUrlForTest = null
             return null
         }
@@ -574,8 +638,28 @@ object MegaNotificationHelper {
             ?.let { com.example.network.ProfilePicturePrivacyRegistry.cleanId(it) }
             ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(clean)
         if (!resolvedOwnerId.isNullOrBlank()) {
-            val allowed = com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(resolvedOwnerId)
+            val isExcluded = com.example.network.ProfilePicturePrivacyRegistry.excludedOwnerIdsForViewer
+                .any { it.equals(resolvedOwnerId, ignoreCase = true) }
+            val loadedPrivacy = com.example.network.ProfilePicturePrivacyRegistry.privacyByOwnerId[resolvedOwnerId]
+                ?: com.example.network.ProfilePicturePrivacyRegistry.privacyByOwnerId.entries
+                    .firstOrNull { it.key.equals(resolvedOwnerId, ignoreCase = true) }?.value
+            val allowed = when {
+                isExcluded -> false
+                loadedPrivacy != null -> com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(resolvedOwnerId)
+                allowUnloadedPrivacy -> {
+                    android.util.Log.d(
+                        PUSH_AVATAR_TAG,
+                        "privacy_unloaded_allow_push owner=${resolvedOwnerId.take(8)} host=${safeAvatarHost(clean)}"
+                    )
+                    true
+                }
+                else -> com.example.network.ProfilePicturePrivacyRegistry.canViewerSeeOwnerAvatar(resolvedOwnerId)
+            }
             if (!allowed) {
+                android.util.Log.i(
+                    PUSH_AVATAR_TAG,
+                    "resolve_blocked_privacy owner=${resolvedOwnerId.take(8)} excluded=$isExcluded privacyLoaded=${loadedPrivacy != null} host=${safeAvatarHost(clean)}"
+                )
                 lastResolvedAvatarUrlForTest = null
                 return null
             }
@@ -583,7 +667,11 @@ object MegaNotificationHelper {
         val viewerKey = com.example.network.ProfilePicturePrivacyRegistry.currentViewerId.ifBlank { "anon" }
         val privacyKey = com.example.network.ProfilePicturePrivacyRegistry.privacyKeyForOwner(resolvedOwnerId)
         val cacheKey = "$clean|vw=$viewerKey|ow=${resolvedOwnerId.orEmpty()}|pv=$privacyKey"
-        avatarBitmapCache[cacheKey]?.let {
+        getCachedAvatarBitmap(cacheKey)?.let {
+            android.util.Log.d(
+                PUSH_AVATAR_TAG,
+                "cache_hit_resolved host=${safeAvatarHost(clean)} bitmap=${it.width}x${it.height}"
+            )
             lastResolvedAvatarUrlForTest = clean
             return it
         }
@@ -592,7 +680,7 @@ object MegaNotificationHelper {
             if (resId != 0) {
                 val bmp = runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
                 if (bmp != null) {
-                    avatarBitmapCache[cacheKey] = bmp
+                    putCachedAvatarBitmap(cacheKey, bmp)
                     lastResolvedAvatarUrlForTest = clean
                     return bmp
                 }
@@ -600,11 +688,12 @@ object MegaNotificationHelper {
         } else if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
             val fetched = loadNotificationBitmapWithCoil(context, clean)
             if (fetched != null) {
-                avatarBitmapCache[cacheKey] = fetched
+                putCachedAvatarBitmap(cacheKey, fetched)
                 lastResolvedAvatarUrlForTest = clean
                 return fetched
             }
         }
+        android.util.Log.w(PUSH_AVATAR_TAG, "resolve_failed_fallback_app_icon host=${safeAvatarHost(clean)}")
         lastResolvedAvatarUrlForTest = null
         return null
     }
@@ -620,25 +709,31 @@ object MegaNotificationHelper {
         if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        avatarBitmapCache[clean]?.let { return it }
+        val host = safeAvatarHost(clean)
+        getCachedAvatarBitmap(clean)?.let {
+            android.util.Log.d(PUSH_AVATAR_TAG, "cache_hit_url host=$host bitmap=${it.width}x${it.height}")
+            return it
+        }
         val appCtx = context.applicationContext
         val memCached = runCatching {
             coil.Coil.imageLoader(appCtx).memoryCache?.get(coil.memory.MemoryCache.Key(clean))?.bitmap
         }.getOrNull()
-        if (memCached != null) {
-            avatarBitmapCache[clean] = memCached
+        if (memCached != null && !memCached.isRecycled) {
+            putCachedAvatarBitmap(clean, memCached)
+            android.util.Log.d(PUSH_AVATAR_TAG, "coil_mem_hit host=$host bitmap=${memCached.width}x${memCached.height}")
             return memCached
         }
 
+        val encodedUrl = encodeUrlIfNeeded(clean)
         val isRobolectric = Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
         val onMainThread = Looper.myLooper() == Looper.getMainLooper()
         if (!isRobolectric && !onMainThread) {
             val fromCoil = runCatching {
                 kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
-                    kotlinx.coroutines.withTimeoutOrNull(4500L) {
+                    kotlinx.coroutines.withTimeoutOrNull(3500L) {
                         val loader = coil.Coil.imageLoader(appCtx)
                         val request = coil.request.ImageRequest.Builder(appCtx)
-                            .data(clean)
+                            .data(encodedUrl)
                             .allowHardware(false)
                             .build()
                         val result = loader.execute(request)
@@ -654,13 +749,19 @@ object MegaNotificationHelper {
                                 }
                             }
                         } else {
+                            val err = (result as? coil.request.ErrorResult)?.throwable
+                            android.util.Log.w(
+                                PUSH_AVATAR_TAG,
+                                "coil_failed host=$host error=${err?.javaClass?.simpleName ?: "unknown"}:${err?.message.orEmpty()}"
+                            )
                             null
                         }
                     }
                 }
             }.getOrNull()
-            if (fromCoil != null) {
-                avatarBitmapCache[clean] = fromCoil
+            if (fromCoil != null && !fromCoil.isRecycled) {
+                putCachedAvatarBitmap(clean, fromCoil)
+                android.util.Log.i(PUSH_AVATAR_TAG, "coil_ok host=$host bitmap=${fromCoil.width}x${fromCoil.height}")
                 return fromCoil
             }
         }
@@ -674,9 +775,14 @@ object MegaNotificationHelper {
             } finally {
                 executor.shutdownNow()
             }
+        }.onFailure { t ->
+            android.util.Log.w(
+                PUSH_AVATAR_TAG,
+                "direct_executor_failed host=$host error=${t.javaClass.simpleName}:${t.message.orEmpty()}"
+            )
         }.getOrNull()
-        if (direct != null) {
-            avatarBitmapCache[clean] = direct
+        if (direct != null && !direct.isRecycled) {
+            putCachedAvatarBitmap(clean, direct)
             runCatching {
                 coil.Coil.imageLoader(appCtx).memoryCache?.set(
                     coil.memory.MemoryCache.Key(clean),
@@ -694,29 +800,112 @@ object MegaNotificationHelper {
             clean.equals("none", ignoreCase = true)
         ) return null
         if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+            android.util.Log.w(PUSH_AVATAR_TAG, "download_skip_scheme host=${safeAvatarHost(clean)}")
             return null
         }
         if (Looper.myLooper() == Looper.getMainLooper()) return null
-        avatarBitmapCache[clean]?.let { return it }
+        val host = safeAvatarHost(clean)
+        getCachedAvatarBitmap(clean)?.let {
+            android.util.Log.d(PUSH_AVATAR_TAG, "cache_hit_direct host=$host bitmap=${it.width}x${it.height}")
+            return it
+        }
         val fetched = runCatching {
-            val conn = java.net.URL(clean).openConnection() as java.net.HttpURLConnection
-            try {
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.instanceFollowRedirects = true
-                conn.doInput = true
-                conn.connect()
-                if (conn.responseCode in 200..299) {
-                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
-                } else {
-                    null
+            var currentUrl = encodeUrlIfNeeded(clean)
+            var redirects = 0
+            while (redirects <= MAX_AVATAR_REDIRECTS) {
+                val parsed = java.net.URL(currentUrl)
+                val protocol = parsed.protocol.lowercase(Locale.US)
+                if (protocol != "http" && protocol != "https") {
+                    android.util.Log.w(PUSH_AVATAR_TAG, "redirect_blocked_scheme host=${safeAvatarHost(currentUrl)}")
+                    return@runCatching null
                 }
-            } finally {
-                runCatching { conn.disconnect() }
+                val conn = parsed.openConnection() as java.net.HttpURLConnection
+                try {
+                    conn.connectTimeout = 4000
+                    conn.readTimeout = 4000
+                    conn.instanceFollowRedirects = false
+                    conn.doInput = true
+                    conn.setRequestProperty("Accept", "image/*")
+                    conn.connect()
+                    val status = conn.responseCode
+                    val currentHost = safeAvatarHost(currentUrl)
+                    if (status in listOf(301, 302, 303, 307, 308)) {
+                        val location = conn.getHeaderField("Location")?.trim().orEmpty()
+                        if (location.isBlank()) {
+                            android.util.Log.w(PUSH_AVATAR_TAG, "http_redirect_empty status=$status host=$currentHost")
+                            return@runCatching null
+                        }
+                        val nextUrl = java.net.URL(parsed, location).toString()
+                        android.util.Log.d(
+                            PUSH_AVATAR_TAG,
+                            "http_redirect status=$status from=$currentHost to=${safeAvatarHost(nextUrl)}"
+                        )
+                        currentUrl = encodeUrlIfNeeded(nextUrl)
+                        redirects++
+                        continue
+                    }
+                    if (status !in 200..299) {
+                        android.util.Log.w(PUSH_AVATAR_TAG, "http_error status=$status host=$currentHost")
+                        return@runCatching null
+                    }
+                    val bytes = conn.inputStream.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > MAX_AVATAR_DOWNLOAD_BYTES) {
+                                android.util.Log.w(PUSH_AVATAR_TAG, "http_too_large status=$status host=$currentHost bytes=$total")
+                                return@runCatching null
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                    if (bytes.isEmpty()) {
+                        android.util.Log.w(PUSH_AVATAR_TAG, "http_empty_body status=$status host=$currentHost")
+                        return@runCatching null
+                    }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    val sampleSize = if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_AVATAR_DECODE_DIMENSION_PX)
+                    } else {
+                        1
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                    if (bitmap != null) {
+                        android.util.Log.i(
+                            PUSH_AVATAR_TAG,
+                            "http_ok status=$status host=$currentHost bytes=${bytes.size} sample=$sampleSize bitmap=${bitmap.width}x${bitmap.height}"
+                        )
+                    } else {
+                        android.util.Log.w(
+                            PUSH_AVATAR_TAG,
+                            "decode_null status=$status host=$currentHost bytes=${bytes.size}"
+                        )
+                    }
+                    return@runCatching bitmap
+                } finally {
+                    runCatching { conn.disconnect() }
+                }
             }
+            android.util.Log.w(PUSH_AVATAR_TAG, "http_too_many_redirects host=$host")
+            null
+        }.onFailure { t ->
+            android.util.Log.w(
+                PUSH_AVATAR_TAG,
+                "http_exception host=$host error=${t.javaClass.simpleName}:${t.message.orEmpty()}"
+            )
         }.getOrNull()
         if (fetched != null) {
-            avatarBitmapCache[clean] = fetched
+            putCachedAvatarBitmap(clean, fetched)
         }
         return fetched
     }
@@ -726,14 +915,21 @@ object MegaNotificationHelper {
         senderName: String,
         senderAvatar: String = "",
         sizePx: Int = 192,
-        peerUserId: String? = null
+        peerUserId: String? = null,
+        allowUnloadedPrivacy: Boolean = false
     ): Bitmap {
         val safeSize = sizePx.coerceAtLeast(72)
         val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bitmap)
         val radius = safeSize / 2f
 
-        val rawAvatar = resolveRawAvatarBitmap(context, senderName, senderAvatar, peerUserId = peerUserId)
+        val rawAvatar = resolveRawAvatarBitmap(
+            context = context,
+            senderName = senderName,
+            senderAvatar = senderAvatar,
+            peerUserId = peerUserId,
+            allowUnloadedPrivacy = allowUnloadedPrivacy
+        )
         val resolvedBitmap = rawAvatar ?: runCatching {
             BitmapFactory.decodeResource(context.resources, EXACT_APP_ICON_RES)
         }.getOrNull()
@@ -1254,7 +1450,8 @@ object MegaNotificationHelper {
             senderName = senderName,
             senderAvatar = senderAvatar,
             sizePx = 192,
-            peerUserId = peerUserId
+            peerUserId = peerUserId,
+            allowUnloadedPrivacy = true
         )
 
         val normType = type.orEmpty().trim().lowercase(Locale.US)

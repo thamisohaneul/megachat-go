@@ -36,7 +36,7 @@ class MegaTypeConverters {
         UserAppearanceEntity::class,
         PostCommentEntity::class
     ],
-    version = 35,
+    version = 36,
     exportSchema = false
 )
 @TypeConverters(MegaTypeConverters::class)
@@ -239,6 +239,14 @@ abstract class MegaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_35_36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE update_posts ADD COLUMN mediaProvider TEXT")
+                db.execSQL("ALTER TABLE update_posts ADD COLUMN providerFileId TEXT")
+                db.execSQL("ALTER TABLE update_posts ADD COLUMN providerFileIdsCsv TEXT")
+            }
+        }
+
         fun getInstance(context: Context): MegaDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -263,7 +271,8 @@ abstract class MegaDatabase : RoomDatabase() {
                         MIGRATION_30_31,
                         MIGRATION_31_32,
                         MIGRATION_32_33,
-                        MIGRATION_33_34
+                        MIGRATION_33_34,
+                        MIGRATION_35_36
                     )
                     .fallbackToDestructiveMigration()
                     .build()

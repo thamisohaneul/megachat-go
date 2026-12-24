@@ -6836,9 +6836,11 @@ fun AuthScreen(
                     onSelectCountry?.invoke(chosen.name, chosen.isoCode, chosen.flagEmoji, false)
                 },
                 onCreateAccount = { finalName, finalHandle, finalEmail, finalLocation, finalBio, selectedAvatar ->
-                    val formattedHandle = if (finalHandle.startsWith("@")) finalHandle else "@$finalHandle"
-                    onCreateNewAccount?.invoke(finalName, formattedHandle, finalEmail, finalLocation, finalBio, selectedAvatar)
-                    onCompleteAuth(finalEmail, finalName, finalBio, selectedAvatar)
+                    if (onWireSignupFinalStep == null) {
+                        val formattedHandle = if (finalHandle.startsWith("@")) finalHandle else "@$finalHandle"
+                        onCreateNewAccount?.invoke(finalName, formattedHandle, finalEmail, finalLocation, finalBio, selectedAvatar)
+                        onCompleteAuth(finalEmail, finalName, finalBio, selectedAvatar)
+                    }
                 },
                 onCancel = { showSignUpOnboarding = false },
                 onStartChatting = {
@@ -6989,59 +6991,80 @@ fun MegaChatGoLoginScreen(
                         )
 
                         val user = SupabaseClient.auth.currentUserOrNull()
-                        val userEmail = user?.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: cleanEmail
-                        Log.d("MEGA_LOGIN", "✅ SIGNED IN: $userEmail")
-
-                        val uid = user?.id ?: ""
-                        var profile: Profile? = runCatching {
-                            SupabaseClient.from("profiles")
-                                .select { filter { eq("id", uid) } }
-                                .decodeList<Profile>()
-                                .firstOrNull()
-                        }.getOrNull() ?: runCatching {
-                            SupabaseClient.from("profiles")
-                                .select { filter { eq("email", userEmail) } }
-                                .decodeList<Profile>()
-                                .firstOrNull()
-                        }.getOrNull() ?: runCatching {
-                            Supabase.client.from("profiles")
-                                .select { filter { eq("id", uid) } }
-                                .decodeSingleOrNull<Profile>()
-                        }.getOrNull() ?: runCatching {
-                            Supabase.client.from("profiles")
-                                .select { filter { eq("email", userEmail) } }
-                                .decodeSingleOrNull<Profile>()
-                        }.getOrNull()
-
-                        if (profile == null) {
-                            val fallbackName = userEmail.substringBefore("@").ifBlank { "User" }
-                            val fallbackUsername = "@" + fallbackName.replace(" ", "_").lowercase(Locale.US)
-                            val profileMap = mapOf<String, Any?>(
-                                "id" to uid,
-                                "email" to userEmail,
-                                "full_name" to fallbackName,
-                                "first_name" to fallbackName,
-                                "last_name" to "",
-                                "username" to fallbackUsername,
-                                "country" to "Botswana",
-                                "avatar_url" to "",
-                                "public_key" to ""
-                            )
-                            runCatching { SupabaseClient.from("profiles").upsert(profileMap) }
-                            runCatching { Supabase.client.from("profiles").upsert(profileMap) }
-                            profile = Profile(
-                                id = uid,
-                                email = userEmail,
-                                full_name = fallbackName,
-                                first_name = fallbackName,
-                                last_name = "",
-                                username = fallbackUsername,
-                                dob = "",
-                                avatar_url = "",
-                                public_key = ""
-                            )
+                        if (user == null ||
+                            user.id.isBlank() ||
+                            user.email.isNullOrBlank() ||
+                            SupabaseClient.isAnonymousAuthSession(user)
+                        ) {
+                            runCatching { SupabaseClient.clearActiveSession(context) }
+                            runCatching { SupabaseClient.auth.signOut() }
+                            val msg = "Anonymous sign-in is not allowed. Please sign in with a registered account."
+                            resetFeedbackBanner = msg
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                            isLoading = false
+                            return@launch
                         }
 
+                        val uid = user.id.trim()
+                        val userEmail = user.email.trim().lowercase()
+                        val profile = when (val lookup = SupabaseClient.fetchExistingDatabaseProfileForSignIn(uid, userEmail)) {
+                            is SupabaseClient.ProfileLookupResult.Found -> lookup.profile
+                            is SupabaseClient.ProfileLookupResult.NotFound -> {
+                                runCatching { SupabaseClient.clearActiveSession(context) }
+                                runCatching { SupabaseClient.auth.signOut() }
+                                val msg = "No account found. Please create an account first."
+                                resetFeedbackBanner = msg
+                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                isLoading = false
+                                return@launch
+                            }
+                            is SupabaseClient.ProfileLookupResult.Error -> {
+                                runCatching { SupabaseClient.clearActiveSession(context) }
+                                runCatching { SupabaseClient.auth.signOut() }
+                                val msg = lookup.message
+                                resetFeedbackBanner = msg
+                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                                isLoading = false
+                                return@launch
+                            }
+                        }
+
+                        if (profile.is_deleted == true) {
+                            runCatching { SupabaseClient.clearActiveSession(context) }
+                            runCatching { SupabaseClient.auth.signOut() }
+                            val msg = "This account is unavailable."
+                            resetFeedbackBanner = msg
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                            isLoading = false
+                            return@launch
+                        }
+
+                        if (com.example.network.OfficialChannelApi.isOfficialAccount(profile.is_official, profile.username)) {
+                            runCatching { SupabaseClient.clearActiveSession(context) }
+                            runCatching { SupabaseClient.auth.signOut() }
+                            val msg = "This account cannot be used to sign in"
+                            resetFeedbackBanner = msg
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                            isLoading = false
+                            return@launch
+                        }
+
+                        if (profile.is_owner != true && com.example.security.ModerationConstants.isUserActivelyBanned(
+                                isBanned = profile.is_banned,
+                                bannedUntil = profile.banned_until
+                            )
+                        ) {
+                            runCatching { SupabaseClient.clearActiveSession(context) }
+                            runCatching { SupabaseClient.auth.signOut() }
+                            val banDisplay = com.example.security.ModerationConstants.formatBannedUntilDisplay(profile.banned_until)
+                            val msg = "Your account is $banDisplay."
+                            resetFeedbackBanner = msg
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                            isLoading = false
+                            return@launch
+                        }
+
+                        Log.d("MEGA_LOGIN", "✅ SIGNED IN WITH DATABASE PROFILE: $userEmail (${profile.id})")
                         isLoading = false
                         SupabaseClient.savePushToken(
                             context = context.applicationContext,

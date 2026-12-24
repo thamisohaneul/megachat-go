@@ -78,7 +78,10 @@ data class SupabaseRefreshCredentials(
 @Serializable
 data class SupabaseAuthUser(
     val id: String = "",
-    val email: String? = null
+    val email: String? = null,
+    val is_anonymous: Boolean? = null,
+    val role: String? = null,
+    val app_metadata: JsonObject? = null
 )
 
 @Serializable
@@ -188,6 +191,9 @@ data class SupabaseMessageRow(
     val media_urls: List<String>? = emptyList(),
     val media_types: List<String>? = emptyList(),
     val cloudinary_id: String? = null,
+    val media_provider: String? = null,
+    val provider_file_id: String? = null,
+    val provider_file_ids: List<String>? = emptyList(),
     val thumbnail_url: String? = null,
     val duration: Int? = 0,
     val voice_note_url: String? = null,
@@ -765,6 +771,11 @@ object SupabaseClient {
         expiresInSec: Long?
     ) {
         val ctx = context?.applicationContext ?: appContextRef ?: return
+        if (isAnonymousAuthSession(user, accessToken)) {
+            Log.w("MEGA_LOGIN", "Blocked persisting anonymous auth session")
+            clearActiveSession(ctx)
+            return
+        }
         val encPrefs = EncryptedPrefs(ctx)
         val uid = user?.id?.takeIf { it.isNotBlank() } ?: extractJwtSub(accessToken)
         val expiresAtMs = if (expiresInSec != null && expiresInSec > 0L) {
@@ -823,6 +834,11 @@ object SupabaseClient {
                 encPrefs.get("auth_user_email") ?: encPrefs.get("current_email")
             } else null
         val resolvedUid = targetUid ?: activeStoredUid ?: extractJwtSub(savedAccess)
+        if (isAnonymousAuthSession(null, savedAccess)) {
+            Log.w("MEGA_LOGIN", "Cleared stored anonymous session during restore")
+            clearActiveSession(appCtx)
+            return
+        }
 
         currentAccessToken = savedAccess?.takeIf { it.isNotBlank() }
         currentRefreshToken = savedRefresh?.takeIf { it.isNotBlank() }
@@ -901,12 +917,53 @@ object SupabaseClient {
         return decodeJwtPayload(jwt)?.get("sub")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 
+    private fun extractJwtEmail(jwt: String?): String? {
+        return decodeJwtPayload(jwt)?.get("email")?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     private fun extractJwtExpMs(jwt: String?): Long {
         val expSec = decodeJwtPayload(jwt)?.get("exp")?.jsonPrimitive?.longOrNull ?: return 0L
         return expSec * 1000L
     }
 
+    fun isAnonymousAuthSession(
+        user: SupabaseAuthUser? = lastSignedInUser,
+        accessToken: String? = currentAccessToken
+    ): Boolean {
+        if (user?.is_anonymous == true) return true
+        if (user?.role?.trim()?.equals("anon", ignoreCase = true) == true) return true
+        val userAppProvider = user?.app_metadata
+            ?.get("provider")
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.trim()
+        if (userAppProvider?.equals("anonymous", ignoreCase = true) == true) return true
+
+        val payload = decodeJwtPayload(accessToken) ?: return false
+        if (payload["is_anonymous"]?.jsonPrimitive?.booleanOrNull == true) return true
+        val jwtRole = payload["role"]?.jsonPrimitive?.contentOrNull?.trim()
+        if (jwtRole?.equals("anon", ignoreCase = true) == true) return true
+        val jwtAppProvider = payload["app_metadata"]
+            ?.takeIf { it is JsonObject }
+            ?.jsonObject
+            ?.get("provider")
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.trim()
+        if (jwtAppProvider?.equals("anonymous", ignoreCase = true) == true) return true
+        val amrArray = payload["amr"]?.takeIf { it is JsonArray }?.jsonArray
+        if (amrArray != null) {
+            val hasAnonMethod = amrArray.any { item ->
+                item is JsonObject &&
+                    item["method"]?.jsonPrimitive?.contentOrNull?.trim()?.equals("anonymous", ignoreCase = true) == true
+            }
+            if (hasAnonMethod) return true
+        }
+        return false
+    }
+
     fun currentAuthUserId(): String? {
+        if (isAnonymousAuthSession()) return null
         return extractJwtSub(currentAccessToken) ?: lastSignedInUser?.id?.takeIf { it.isNotBlank() }
     }
 
@@ -932,9 +989,14 @@ object SupabaseClient {
                     service.refreshAccessToken(credentials = SupabaseRefreshCredentials(refresh_token = refresh))
                 }.getOrNull()
                 if (refreshed != null && !refreshed.access_token.isNullOrBlank()) {
+                    val authUser = refreshed.user ?: lastSignedInUser
+                    if (isAnonymousAuthSession(authUser, refreshed.access_token)) {
+                        Log.w("MEGA_LOGIN", "Rejected anonymous token refresh")
+                        clearActiveSession(appContextRef)
+                        return@withLock null
+                    }
                     currentAccessToken = refreshed.access_token
                     currentRefreshToken = refreshed.refresh_token ?: refresh
-                    val authUser = refreshed.user ?: lastSignedInUser
                     if (authUser != null) lastSignedInUser = authUser
                     persistSessionToPrefs(
                         context = appContextRef,
@@ -1123,16 +1185,35 @@ object SupabaseClient {
     @Volatile
     private var cachedApi: SupabasePostgrestApi? = null
 
+    @Volatile
+    internal var testBaseUrlOverride: String? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal fun setTestBaseUrlOverrideForTesting(url: String?) {
+        synchronized(this) {
+            testBaseUrlOverride = url?.trim()?.takeIf { it.isNotBlank() }
+            cachedApi = null
+        }
+    }
+
+    internal fun effectiveBaseUrl(): String {
+        val overrideUrl = testBaseUrlOverride?.trim().orEmpty()
+        if (overrideUrl.startsWith("http://") || overrideUrl.startsWith("https://")) {
+            return overrideUrl.trimEnd('/')
+        }
+        val rawUrl = Supabase.supabaseUrl.trim()
+        return if ((rawUrl.startsWith("https://") || rawUrl.startsWith("http://")) && rawUrl.contains(".")) {
+            rawUrl.trimEnd('/')
+        } else {
+            com.megachatgo.data.Supabase.DEFAULT_SUPABASE_URL.trimEnd('/')
+        }
+    }
+
     fun getOrInitApi(): SupabasePostgrestApi {
         cachedApi?.let { return it }
         return synchronized(this) {
             cachedApi?.let { return it }
-            val rawUrl = Supabase.supabaseUrl.trim()
-            val validUrl = if ((rawUrl.startsWith("https://") || rawUrl.startsWith("http://")) && rawUrl.contains(".")) {
-                rawUrl.trimEnd('/') + "/"
-            } else {
-                com.megachatgo.data.Supabase.DEFAULT_SUPABASE_URL.trimEnd('/') + "/"
-            }
+            val validUrl = effectiveBaseUrl() + "/"
             val rawKey = Supabase.supabaseKey.trim()
             val anonKey = if (rawKey.isNotBlank() && rawKey != "MY_SUPABASE_ANON_KEY" && rawKey.length > 20) {
                 rawKey
@@ -4061,6 +4142,9 @@ object SupabaseClient {
                 media_urls = obj.optStringList("media_urls"),
                 media_types = obj.optStringList("media_types"),
                 cloudinary_id = obj.optString("cloudinary_id"),
+                media_provider = obj.optString("media_provider")?.takeIf { it.isNotBlank() },
+                provider_file_id = obj.optString("provider_file_id")?.takeIf { it.isNotBlank() },
+                provider_file_ids = obj.optStringList("provider_file_ids"),
                 thumbnail_url = obj.optString("thumbnail_url"),
                 duration = obj.optInt("duration", 0),
                 voice_note_url = obj.optString("voice_note_url"),
@@ -4751,6 +4835,25 @@ object SupabaseClient {
                         mediaUrlsCsv = combinedMediaUrlsCsv.ifBlank { null },
                         cloudinaryPublicId = parsedCloudIds.firstOrNull(),
                         cloudinaryPublicIdsCsv = parsedCloudIds.joinToString(",").ifBlank { null },
+                        mediaProvider = json["media_provider"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                        providerFileId = json["provider_file_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                        providerFileIdsCsv = buildList {
+                            json["provider_file_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                            json["provider_file_ids"]?.let { el ->
+                                when (el) {
+                                    is kotlinx.serialization.json.JsonArray -> el.forEach { item ->
+                                        (item as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    }
+                                    is kotlinx.serialization.json.JsonPrimitive -> el.contentOrNull.orEmpty()
+                                        .removePrefix("[").removeSuffix("]")
+                                        .split(",")
+                                        .map { it.trim().trim('"') }
+                                        .filter { it.isNotBlank() }
+                                        .forEach { add(it) }
+                                    else -> Unit
+                                }
+                            }
+                        }.distinct().joinToString(",").ifBlank { null },
                         waveformData = waveformRaw.ifBlank { null }
                     )
                 }.filterNot { it.isDeleted }
@@ -6242,6 +6345,15 @@ object SupabaseClient {
                 lower.contains("invalid_grant") ||
                 lower.contains("invalid email or password") ->
                 "Invalid email or password. Please check your credentials and try again."
+            lower.contains("anonymous sign-in") ||
+                lower.contains("anon user") ||
+                lower.contains("anonymous") ->
+                "Anonymous sign-in is not allowed. Please sign in with a registered account."
+            lower.contains("no account found") ||
+                lower.contains("user not found") ||
+                lower.contains("account does not exist") ||
+                lower.contains("not registered") ->
+                "No account found. Please create an account first."
             lower.contains("email not confirmed") ->
                 "Please confirm your email address first."
             lower.contains("user already registered") ||
@@ -6324,18 +6436,37 @@ object SupabaseClient {
             }
             try {
                 val service = api ?: getOrInitApi()
-                // Manual sign in call via Retrofit
+                // Strict sign in call via Retrofit — NEVER auto-sign-up non-existent accounts
                 val res = service.signInWithPassword(
                     credentials = SupabaseSignInCredentials(
                         email = email,
                         password = password
                     )
                 )
-                val user = res.user ?: throw Exception("No user returned from Supabase Auth")
-                val authUser = SupabaseAuthUser(id = user.id, email = user.email)
+                val user = res.user ?: throw Exception("No account found. Please create an account first.")
+                val isAnonSession = isAnonymousAuthSession(user, res.access_token)
+                val resolvedEmail = user.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    ?: extractJwtEmail(res.access_token)?.lowercase()
+                if (isAnonSession || user.id.isBlank() || resolvedEmail.isNullOrBlank()) {
+                    clearActiveSession(appContextRef)
+                    val rejectMsg = if (isAnonSession || resolvedEmail.isNullOrBlank()) {
+                        "Anonymous sign-in is not allowed. Please sign in with a registered account."
+                    } else {
+                        "No account found. Please create an account first."
+                    }
+                    Log.w("MEGA_LOGIN", "Rejected unauthenticated/anonymous sign-in session (uid=${user.id}, isAnon=$isAnonSession)")
+                    throw Exception(rejectMsg)
+                }
+                val authUser = SupabaseAuthUser(
+                    id = user.id,
+                    email = resolvedEmail,
+                    is_anonymous = user.is_anonymous,
+                    role = user.role,
+                    app_metadata = user.app_metadata
+                )
                 lastSignedInUser = authUser
-                
-                // Keep the manual currentAccessToken synced & persisted for Retrofit/Storage interceptors
+
+                // Keep currentAccessToken synced & persisted for Retrofit/Storage interceptors
                 currentAccessToken = res.access_token
                 persistSessionToPrefs(
                     context = appContextRef,
@@ -6344,42 +6475,10 @@ object SupabaseClient {
                     refreshToken = res.refresh_token,
                     expiresInSec = res.expires_in
                 )
-                
+
                 authUser
             } catch (e: Exception) {
-                // Auto-signup fallback if account does not exist or invalid credentials on first login attempt
-                try {
-                    val service = api ?: getOrInitApi()
-                    service.signUpWithEmailPassword(
-                        credentials = SupabaseAuthCredentials(
-                            email = email,
-                            password = password,
-                            data = null,
-                            options = null
-                        )
-                    )
-                    val res = service.signInWithPassword(
-                        credentials = SupabaseSignInCredentials(
-                            email = email,
-                            password = password
-                        )
-                    )
-                    val user = res.user ?: throw Exception("No user returned from Supabase Auth after signup")
-                    val authUser = SupabaseAuthUser(id = user.id, email = user.email)
-                    lastSignedInUser = authUser
-                    currentAccessToken = res.access_token
-                    persistSessionToPrefs(
-                        context = appContextRef,
-                        user = authUser,
-                        accessToken = res.access_token,
-                        refreshToken = res.refresh_token,
-                        expiresInSec = res.expires_in
-                    )
-                    return@withContext authUser
-                } catch (signUpEx: Exception) {
-                    // Ignore sign up failure and throw original error
-                }
-                val realError = extractSupabaseAuthError(e, "Sign in failed")
+                val realError = extractSupabaseAuthError(e, "No account found. Please create an account first.")
                 Log.w("MEGA_LOGIN", "Sign in rejected: $realError")
                 throw Exception(realError)
             }
@@ -6453,6 +6552,63 @@ object SupabaseClient {
         suspend fun signOut() {
             clearActiveSession(appContextRef)
         }
+
+        sealed class UnusedPlaceholderToPreserveLineFlow
+    }
+
+    sealed class ProfileLookupResult {
+        data class Found(val profile: Profile) : ProfileLookupResult()
+        data object NotFound : ProfileLookupResult()
+        data class Error(val message: String) : ProfileLookupResult()
+    }
+
+    /**
+     * Strictly checks whether the authenticated user has an existing row in the `profiles`
+     * database table matching their authenticated `uid`. Never auto-creates a profile, never
+     * falls back to local caches, and distinguishes an explicit empty DB result (`NotFound`)
+     * from a transient HTTP/network error (`Error`).
+     */
+    suspend fun fetchExistingDatabaseProfileForSignIn(
+        uid: String,
+        email: String
+    ): ProfileLookupResult = withContext(Dispatchers.IO) {
+        val cleanUid = uid.trim()
+        val cleanEmail = email.trim().lowercase()
+        if (cleanUid.isBlank() || !isValidUuid(cleanUid) || cleanEmail.isBlank()) {
+            return@withContext ProfileLookupResult.NotFound
+        }
+        val (ok, code, rawBody) = executePostgrestQueryWithStatus(
+            table = "profiles",
+            filters = listOf(PostgrestFilter("id", "eq", cleanUid)),
+            columns = "*",
+            limit = 1
+        )
+        if (!ok) {
+            return@withContext ProfileLookupResult.Error(
+                if (code > 0) "Unable to verify your account right now. Please try again."
+                else NO_INTERNET_MESSAGE
+            )
+        }
+        if (rawBody.isNullOrBlank()) {
+            return@withContext ProfileLookupResult.NotFound
+        }
+        val parsed = runCatching {
+            val trimmed = rawBody.trim()
+            if (trimmed.startsWith("[")) {
+                json.decodeFromString<List<Profile>>(trimmed)
+            } else if (trimmed.startsWith("{")) {
+                listOf(json.decodeFromString<Profile>(trimmed))
+            } else {
+                emptyList()
+            }
+        }.getOrElse { parseErr ->
+            Log.w("MEGA_LOGIN", "Failed to parse profiles sign-in verification row: ${parseErr.message}")
+            return@withContext ProfileLookupResult.Error("Unable to verify your account right now. Please try again.")
+        }
+        val matched = parsed.firstOrNull { row ->
+            row.id.trim().equals(cleanUid, ignoreCase = true)
+        } ?: return@withContext ProfileLookupResult.NotFound
+        ProfileLookupResult.Found(matched)
     }
 
     private val lenientJson = Json {
@@ -6889,6 +7045,54 @@ object SupabaseClient {
             }
             false
         }.getOrDefault(false)
+    }
+
+    suspend fun deleteImageKitAssets(fileIds: List<String>): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val uniqueIds = fileIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return@withContext (400 to "No ImageKit file IDs provided")
+        if (!isConfigured()) return@withContext (503 to "Supabase not configured")
+        runCatching {
+            ensureValidAccessToken(forceRefresh = false)
+            val baseUrl = Supabase.supabaseUrl.trimEnd('/')
+            val anonKey = Supabase.supabaseKey
+            var activeToken = currentAccessToken?.takeIf { it.isNotBlank() }
+                ?: return@runCatching (401 to "Missing authenticated Supabase session")
+            val bodyJson = buildJsonObject {
+                put("file_id", uniqueIds.first())
+                putJsonArray("file_ids") {
+                    uniqueIds.forEach { add(JsonPrimitive(it)) }
+                }
+            }.toString()
+            val client = OkHttpClient.Builder()
+                .connectTimeout(12000, TimeUnit.MILLISECONDS)
+                .writeTimeout(12000, TimeUnit.MILLISECONDS)
+                .readTimeout(12000, TimeUnit.MILLISECONDS)
+                .build()
+            val url = "$baseUrl/functions/v1/imagekit-delete"
+            fun buildReq(token: String) = Request.Builder()
+                .url(url)
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer $token")
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                .build()
+
+            client.newCall(buildReq(activeToken)).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                if (resp.code == 401 || resp.code == 403) {
+                    val refreshed = ensureValidAccessToken(forceRefresh = true)
+                    if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                        activeToken = refreshed
+                        return@use client.newCall(buildReq(activeToken)).execute().use { r2 ->
+                            r2.code to r2.body?.string().orEmpty()
+                        }
+                    }
+                }
+                resp.code to respBody
+            }
+        }.getOrElse { e ->
+            0 to (e.message ?: "ImageKit delete exception")
+        }
     }
 
     suspend fun fetchCallById(callId: String): CallRecordRow? = withContext(Dispatchers.IO) {
@@ -7686,7 +7890,7 @@ object SupabaseClient {
                                     "type", "reply_to_story_id", "story_media_url", "story_media_type", "reply_text",
                                     "media_url", "media_urls", "media_types", "media_type",
                                     "media_title", "media_subtitle", "thumbnail_url", "voice_note_waveform",
-                                    "cloudinary_id", "cloudinary_ids", "bubble_style",
+                                    "cloudinary_id", "cloudinary_ids", "media_provider", "provider_file_id", "provider_file_ids", "bubble_style",
                                     "share_link_id", "created_at"
                                 )
                                 val minMap = dynamicMap.filterKeys {
@@ -7746,7 +7950,7 @@ object SupabaseClient {
                                 "type", "reply_to_story_id", "story_media_url", "story_media_type", "reply_text",
                                 "media_url", "media_urls", "media_types", "media_type",
                                 "media_title", "media_subtitle", "thumbnail_url", "voice_note_waveform",
-                                "cloudinary_id", "cloudinary_ids", "bubble_style",
+                                "cloudinary_id", "cloudinary_ids", "media_provider", "provider_file_id", "provider_file_ids", "bubble_style",
                                 "share_link_id", "created_at"
                             )
                             val minMap = jsonMap.filterKeys {
@@ -9505,17 +9709,17 @@ data class PostgrestFilter(
 )
 
 @PublishedApi
-internal suspend fun executePostgrestQuery(
+internal suspend fun executePostgrestQueryWithStatus(
     table: String,
     filters: List<PostgrestFilter>,
     columns: String = "*",
     limit: Int? = null,
     orderColumn: String? = null,
     orderAscending: Boolean = true
-): String? = withContext(Dispatchers.IO) {
+): Triple<Boolean, Int, String?> = withContext(Dispatchers.IO) {
     try {
         SupabaseClient.ensureValidAccessToken(forceRefresh = false)
-        val baseUrl = Supabase.supabaseUrl.trimEnd('/')
+        val baseUrl = SupabaseClient.effectiveBaseUrl()
         val anonKey = Supabase.supabaseKey
         val urlBuilder = StringBuilder("$baseUrl/rest/v1/$table?select=${URLEncoder.encode(columns, "UTF-8")}")
         for (f in filters) {
@@ -9572,11 +9776,31 @@ internal suspend fun executePostgrestQuery(
         if (!ok) {
             Log.w("MEGA_POSTGREST", "Query $table failed ($code): $body")
         }
-        if (ok) body else null
+        Triple(ok, code, body)
     } catch (e: Exception) {
         Log.w("MEGA_POSTGREST", "Query $table failed: ${e.message}")
-        null
+        Triple(false, -1, null)
     }
+}
+
+@PublishedApi
+internal suspend fun executePostgrestQuery(
+    table: String,
+    filters: List<PostgrestFilter>,
+    columns: String = "*",
+    limit: Int? = null,
+    orderColumn: String? = null,
+    orderAscending: Boolean = true
+): String? {
+    val (ok, _, body) = executePostgrestQueryWithStatus(
+        table = table,
+        filters = filters,
+        columns = columns,
+        limit = limit,
+        orderColumn = orderColumn,
+        orderAscending = orderAscending
+    )
+    return if (ok) body else null
 }
 
 @PublishedApi
@@ -9668,46 +9892,6 @@ class PostgrestResult(
         val existing = decodeSingleOrNull<T>()
         if (existing != null) {
             return existing
-        }
-        if (table == "profiles" && T::class == Profile::class) {
-            val user = SupabaseClient.auth.currentUserOrNull()
-            val uid = query.filters.find { it.column == "id" }?.value ?: user?.id
-            if (uid != null) {
-                val cleanEmail = user?.email?.trim()?.lowercase() ?: ""
-                val emailLocal = cleanEmail.substringBefore("@").ifBlank { "user" }
-                val newProfile = mapOf<String, Any?>(
-                    "id" to uid,
-                    "email" to cleanEmail,
-                    "full_name" to emailLocal,
-                    "first_name" to emailLocal,
-                    "last_name" to "",
-                    "username" to "@$emailLocal",
-                    "country" to "Botswana",
-                    "avatar_url" to "",
-                    "public_key" to ""
-                )
-                SupabaseClient.from("profiles").insert(newProfile)
-                Log.d("MEGA_LOGIN", "Profile auto-created")
-                println("Profile auto-created")
-
-                val reloaded = decodeSingleOrNull<T>()
-                if (reloaded != null) {
-                    return reloaded
-                }
-                val fallbackProfile = Profile(
-                    id = uid,
-                    email = cleanEmail,
-                    full_name = emailLocal,
-                    first_name = emailLocal,
-                    last_name = "",
-                    username = "@$emailLocal",
-                    dob = "",
-                    avatar_url = "",
-                    public_key = ""
-                )
-                @Suppress("UNCHECKED_CAST")
-                return fallbackProfile as T
-            }
         }
         throw Exception("Profile not found in $table")
     }

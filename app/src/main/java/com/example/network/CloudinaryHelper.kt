@@ -12,6 +12,7 @@ import android.os.Looper
 import android.util.Log
 import com.example.cache.LocalStorageAndNetworkManager
 import com.example.cache.TrafficCategory
+import com.megachatgo.data.Supabase
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.MimeTypes
@@ -55,6 +56,413 @@ object CloudinaryHelper {
     const val PRESET_VIDEOS = "megachat_videos"
     const val PRESET_IMAGES = "megachat_images"
     const val PRESET_VOICE_MESSAGES = "megachat_voice_messages"
+
+    // Provider switch — ONLY affects uploads routed through CloudinaryHelper.
+    // Does NOT affect any Supabase Storage uploads.
+    // Flip back to MEDIA_PROVIDER_CLOUDINARY after Cloudinary appeal is resolved.
+    const val MEDIA_PROVIDER_IMAGEKIT = "imagekit"
+    const val MEDIA_PROVIDER_CLOUDINARY = "cloudinary"
+    @Volatile
+    var MEDIA_PROVIDER: String = MEDIA_PROVIDER_IMAGEKIT
+
+    const val IMAGEKIT_URL_ENDPOINT = "https://ik.imagekit.io/0j6mxvpf7o"
+    const val IMAGEKIT_PUBLIC_KEY = "public_lC44y9Q7ZVjLbeUK+6P4k7ygSxw="
+    const val IMAGEKIT_UPLOAD_URL = "https://upload.imagekit.io/api/v1/files/upload"
+    const val IMAGEKIT_DEBUG_TAG = "IMAGEKIT_DEBUG"
+
+    @Volatile
+    var lastImageKitError: String? = null
+        private set
+
+    @Volatile
+    var lastErrorWasImageKitAuth: Boolean = false
+        private set
+
+    @Volatile
+    internal var imageKitUploadUrlOverride: String? = null
+
+    @Volatile
+    internal var imageKitAuthProviderOverride: (suspend (Context) -> ImageKitAuthParams?)? = null
+
+    val uploadStageFlow = ImageKitMediaProcessor.stageState
+
+    fun cancelMediaUpload(key: String? = null) {
+        ImageKitMediaProcessor.cancelUpload(key)
+    }
+
+    fun useImageKit(): Boolean = MEDIA_PROVIDER.equals(MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)
+
+    internal data class ImageKitAuthParams(
+        val token: String,
+        val expire: Long,
+        val signature: String
+    )
+
+    internal enum class MediaDeleteTarget {
+        IMAGEKIT,
+        CLOUDINARY
+    }
+
+    internal fun resolveDeleteTarget(mediaProvider: String?): MediaDeleteTarget {
+        return if (mediaProvider?.trim().equals(MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
+            MediaDeleteTarget.IMAGEKIT
+        } else {
+            MediaDeleteTarget.CLOUDINARY
+        }
+    }
+
+    internal fun resolveImageKitFolder(folder: String, mediaKind: String = "image"): String {
+        val clean = folder.trim().trim('/').lowercase()
+        val isVoice = mediaKind.equals("voice_note", ignoreCase = true) ||
+            mediaKind.equals("audio", ignoreCase = true)
+        return when {
+            clean == "chats/voice" -> "chats/voice"
+            clean == "chats" -> if (isVoice) "chats/voice" else "chats"
+            clean == "waves/voice" -> "waves/voice"
+            clean == "waves" || clean == "wave_media" || clean == "megachat_waves" -> "waves"
+            clean == "stories" -> "stories"
+            clean == "profiles" -> "profiles"
+            clean == "posts" -> "posts"
+            clean == PRESET_VOICE_MESSAGES -> "chats/voice"
+            clean == "megachat_chat_media" -> if (isVoice) "chats/voice" else "chats"
+            clean == PRESET_IMAGES || clean == PRESET_VIDEOS -> if (isVoice) "chats/voice" else "posts"
+            clean.isBlank() -> if (isVoice) "chats/voice" else "chats"
+            else -> clean.replace(Regex("[^a-z0-9/_-]"), "_")
+        }
+    }
+
+    internal fun buildImageKitFileName(
+        userId: String?,
+        originalExtension: String,
+        timestampMs: Long = System.currentTimeMillis(),
+        randomToken: String = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+    ): String {
+        val safeUid = (userId?.trim().orEmpty())
+            .replace(Regex("[^a-zA-Z0-9_-]"), "")
+            .ifBlank { "user" }
+            .take(36)
+        val safeExt = originalExtension.trim().trimStart('.').lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+            .ifBlank { "bin" }
+        val safeRand = randomToken.trim()
+            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .ifBlank { "0000" }
+        return "${safeUid}_${timestampMs}_${safeRand}.$safeExt"
+    }
+
+    internal fun resolveAudioMimeAndExt(fileOrUri: String, detectedMime: String? = null): Pair<String, String> {
+        val cleanPath = fileOrUri.substringBefore("?").lowercase()
+        val mime = detectedMime.orEmpty().lowercase()
+        return when {
+            cleanPath.endsWith(".mp3") || mime.contains("mpeg") -> "audio/mpeg" to "mp3"
+            cleanPath.endsWith(".ogg") || cleanPath.endsWith(".opus") || mime.contains("ogg") || mime.contains("opus") -> "audio/ogg" to "ogg"
+            cleanPath.endsWith(".wav") || mime.contains("wav") -> "audio/wav" to "wav"
+            cleanPath.endsWith(".aac") || mime.contains("aac") -> "audio/aac" to "aac"
+            cleanPath.endsWith(".3gp") || mime.contains("3gpp") -> "audio/3gpp" to "3gp"
+            cleanPath.endsWith(".m4a") || mime.contains("mp4") || mime.contains("m4a") -> "audio/mp4" to "m4a"
+            else -> "audio/mp4" to "m4a"
+        }
+    }
+
+    private fun resolveExtensionFromMimeOrName(mimeType: String, fallback: String): String {
+        val m = mimeType.lowercase()
+        return when {
+            m.contains("png") -> "png"
+            m.contains("webp") -> "webp"
+            m.contains("gif") -> "gif"
+            m.contains("jpeg") || m.contains("jpg") -> "jpg"
+            m.contains("quicktime") || m.contains("mov") -> "mov"
+            m.contains("webm") -> "webm"
+            m.contains("mkv") || m.contains("matroska") -> "mkv"
+            m.contains("mp4") -> "mp4"
+            m.contains("mpeg") -> "mp3"
+            m.contains("ogg") -> "ogg"
+            m.contains("wav") -> "wav"
+            m.contains("aac") -> "aac"
+            else -> fallback
+        }
+    }
+
+    private fun showUserUploadToast(context: Context, message: String) {
+        Handler(Looper.getMainLooper()).post {
+            runCatching {
+                android.widget.Toast.makeText(context.applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun resetImageKitError() {
+        lastImageKitError = null
+        lastErrorWasImageKitAuth = false
+    }
+
+    private suspend fun fetchImageKitAuthParams(context: Context): ImageKitAuthParams? = withContext(Dispatchers.IO) {
+        imageKitAuthProviderOverride?.let { override ->
+            return@withContext override(context)
+        }
+        val baseUrl = Supabase.supabaseUrl.trimEnd('/')
+        val anonKey = Supabase.supabaseKey
+        if (baseUrl.isBlank() || anonKey.isBlank()) {
+            lastErrorWasImageKitAuth = true
+            lastImageKitError = "HTTP 0: Supabase configuration missing"
+            Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-auth aborted: Supabase configuration missing")
+            showUserUploadToast(context, "Could not start upload. Please try again.")
+            return@withContext null
+        }
+
+        SupabaseClient.initSessionContext(context)
+        SupabaseClient.ensureValidAccessToken(forceRefresh = false)
+        var jwt = SupabaseClient.currentAccessToken?.trim().orEmpty()
+        if (jwt.isBlank()) {
+            lastErrorWasImageKitAuth = true
+            lastImageKitError = "HTTP 401: Missing authenticated user session"
+            Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-auth HTTP 401: no active Supabase session")
+            showUserUploadToast(context, "Please sign in again to upload media.")
+            return@withContext null
+        }
+
+        val authUrl = "$baseUrl/functions/v1/imagekit-auth"
+        fun buildReq(token: String) = Request.Builder()
+            .url(authUrl)
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer $token")
+            .header("Content-Type", "application/json")
+            .post("{}".toByteArray().let { okhttp3.RequestBody.create("application/json".toMediaTypeOrNull(), it) })
+            .build()
+
+        try {
+            var responseCode: Int
+            var responseBody: String
+            httpClient.newCall(buildReq(jwt)).execute().use { resp ->
+                responseCode = resp.code
+                responseBody = resp.body?.string().orEmpty()
+            }
+            if (responseCode == 401) {
+                val refreshed = SupabaseClient.ensureValidAccessToken(forceRefresh = true)
+                if (!refreshed.isNullOrBlank() && refreshed != jwt) {
+                    jwt = refreshed
+                    httpClient.newCall(buildReq(jwt)).execute().use { resp2 ->
+                        responseCode = resp2.code
+                        responseBody = resp2.body?.string().orEmpty()
+                    }
+                }
+            }
+            if (responseCode !in 200..299) {
+                val safeMsg = responseBody.take(240).replace(Regex("[\r\n]+"), " ")
+                lastErrorWasImageKitAuth = true
+                lastImageKitError = "HTTP $responseCode: $safeMsg"
+                Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-auth failed HTTP $responseCode: $safeMsg")
+                showUserUploadToast(context, "Upload authorization failed. Please try again.")
+                return@withContext null
+            }
+
+            val json = JSONObject(responseBody)
+            val token = json.optString("token").trim()
+            val expire = json.optLong("expire", 0L)
+            val signature = json.optString("signature").trim()
+            if (token.isBlank() || expire <= 0L || signature.isBlank()) {
+                lastErrorWasImageKitAuth = true
+                lastImageKitError = "HTTP $responseCode: Incomplete auth payload"
+                Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-auth HTTP $responseCode: missing token/expire/signature fields")
+                showUserUploadToast(context, "Upload authorization failed. Please try again.")
+                return@withContext null
+            }
+            Log.d(IMAGEKIT_DEBUG_TAG, "imagekit-auth HTTP $responseCode: ok (expire=$expire)")
+            ImageKitAuthParams(token = token, expire = expire, signature = signature)
+        } catch (e: Exception) {
+            lastErrorWasImageKitAuth = true
+            lastImageKitError = "HTTP 0: ${e.javaClass.simpleName}: ${e.message}"
+            Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-auth exception: ${e.javaClass.simpleName}: ${e.message}")
+            showUserUploadToast(context, "Check your Internet connection and try again.")
+            null
+        }
+    }
+
+    private suspend fun uploadBytesToImageKit(
+        context: Context,
+        bytes: ByteArray,
+        mimeType: String,
+        originalExtension: String,
+        folder: String,
+        mediaKind: String,
+        durationSeconds: Int = 0,
+        cancelKey: String? = null,
+        onProgress: ((Int) -> Unit)? = null
+    ): CloudinaryResult? = withContext(Dispatchers.IO) {
+        val totalSize = bytes.size.toLong().coerceAtLeast(1L)
+        val requestBody = CountingBytesRequestBody(
+            bytes = bytes,
+            contentType = mimeType.toMediaTypeOrNull(),
+            onBytesWritten = { written ->
+                val pct = ((written.toDouble() / totalSize.toDouble()) * 98.0).toInt().coerceIn(1, 98)
+                onProgress?.invoke(pct)
+            }
+        )
+        uploadRequestBodyToImageKit(
+            context = context,
+            requestFile = requestBody,
+            totalSize = totalSize,
+            mimeType = mimeType,
+            originalExtension = originalExtension,
+            folder = folder,
+            mediaKind = mediaKind,
+            durationSeconds = durationSeconds,
+            cancelKey = cancelKey,
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun uploadFileToImageKit(
+        context: Context,
+        file: File,
+        mimeType: String,
+        originalExtension: String,
+        folder: String,
+        mediaKind: String,
+        durationSeconds: Int = 0,
+        fallbackWidth: Int? = null,
+        fallbackHeight: Int? = null,
+        cancelKey: String? = null,
+        onProgress: ((Int) -> Unit)? = null
+    ): CloudinaryResult? = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() <= 0L) return@withContext null
+        val totalSize = file.length().coerceAtLeast(1L)
+        var lastReportedPct = 0
+        val requestFile = CountingFileRequestBody(
+            file = file,
+            contentType = mimeType.toMediaTypeOrNull(),
+            onBytesWritten = { written ->
+                val pct = ((written.toDouble() / totalSize.toDouble()) * 98.0).toInt().coerceIn(1, 98)
+                if (pct > lastReportedPct) {
+                    lastReportedPct = pct
+                    ImageKitMediaProcessor.updateStage(ImageKitMediaProcessor.UploadStage.UPLOADING, pct, cancelKey)
+                    onProgress?.invoke(pct)
+                }
+            }
+        )
+        uploadRequestBodyToImageKit(
+            context = context,
+            requestFile = requestFile,
+            totalSize = totalSize,
+            mimeType = mimeType,
+            originalExtension = originalExtension,
+            folder = folder,
+            mediaKind = mediaKind,
+            durationSeconds = durationSeconds,
+            fallbackWidth = fallbackWidth,
+            fallbackHeight = fallbackHeight,
+            cancelKey = cancelKey,
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun uploadRequestBodyToImageKit(
+        context: Context,
+        requestFile: RequestBody,
+        totalSize: Long,
+        mimeType: String,
+        originalExtension: String,
+        folder: String,
+        mediaKind: String,
+        durationSeconds: Int = 0,
+        fallbackWidth: Int? = null,
+        fallbackHeight: Int? = null,
+        cancelKey: String? = null,
+        onProgress: ((Int) -> Unit)? = null
+    ): CloudinaryResult? = withContext(Dispatchers.IO) {
+        resetImageKitError()
+        ImageKitMediaProcessor.updateStage(ImageKitMediaProcessor.UploadStage.UPLOADING, 0, cancelKey)
+        val auth = fetchImageKitAuthParams(context) ?: return@withContext null
+        val userId = runCatching {
+            SupabaseClient.currentAuthUserId()?.takeIf { it.isNotBlank() }
+                ?: SupabaseClient.auth.currentUserOrNull()?.id?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "user"
+
+        val targetFolder = resolveImageKitFolder(folder, mediaKind)
+        val fileName = buildImageKitFileName(userId = userId, originalExtension = originalExtension)
+        onProgress?.invoke(0)
+
+        try {
+            val requestBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", fileName, requestFile)
+                .addFormDataPart("fileName", fileName)
+                .addFormDataPart("publicKey", IMAGEKIT_PUBLIC_KEY)
+                .addFormDataPart("signature", auth.signature)
+                .addFormDataPart("expire", auth.expire.toString())
+                .addFormDataPart("token", auth.token)
+                .addFormDataPart("folder", targetFolder)
+                .addFormDataPart("useUniqueFileName", "true")
+                .build()
+
+            val targetUrl = imageKitUploadUrlOverride?.takeIf { it.isNotBlank() } ?: IMAGEKIT_UPLOAD_URL
+            val request = Request.Builder()
+                .url(targetUrl)
+                .post(requestBody)
+                .build()
+
+            val call = httpClient.newCall(request)
+            ImageKitMediaProcessor.registerCall(cancelKey, call)
+            val response = try {
+                call.execute()
+            } finally {
+                ImageKitMediaProcessor.unregisterCall(cancelKey)
+            }
+            LocalStorageAndNetworkManager.recordSentBytes(context, totalSize, TrafficCategory.MEDIA)
+            val responseBody = response.body?.string().orEmpty()
+            if (responseBody.isNotEmpty()) {
+                LocalStorageAndNetworkManager.recordReceivedBytes(context, responseBody.toByteArray().size.toLong(), TrafficCategory.MEDIA)
+            }
+            if (!response.isSuccessful) {
+                val safeMsg = responseBody.take(260).replace(Regex("[\r\n]+"), " ")
+                lastImageKitError = "HTTP ${response.code}: $safeMsg"
+                Log.e(IMAGEKIT_DEBUG_TAG, "upload failed HTTP ${response.code} folder=$targetFolder name=$fileName: $safeMsg")
+                showUserUploadToast(context, "Media upload failed. Please try again.")
+                return@withContext null
+            }
+
+            val json = JSONObject(responseBody)
+            val uploadedUrl = json.optString("url").trim()
+            val fileId = json.optString("fileId").trim().ifBlank { null }
+            val thumbUrl = json.optString("thumbnailUrl").trim().ifBlank {
+                if (mediaKind.startsWith("video", ignoreCase = true)) {
+                    buildVideoThumbnailUrl(uploadedUrl).takeIf { it.isNotBlank() }
+                } else null
+            }
+            if (uploadedUrl.isBlank()) {
+                lastImageKitError = "HTTP ${response.code}: Missing url in ImageKit response"
+                Log.e(IMAGEKIT_DEBUG_TAG, "upload HTTP ${response.code}: empty url returned")
+                showUserUploadToast(context, "Media upload failed. Please try again.")
+                return@withContext null
+            }
+
+            onProgress?.invoke(100)
+            ImageKitMediaProcessor.updateStage(ImageKitMediaProcessor.UploadStage.UPLOADING, 100, cancelKey)
+            Log.d(IMAGEKIT_DEBUG_TAG, "upload success HTTP ${response.code} folder=$targetFolder fileId=${fileId.orEmpty()} size=$totalSize")
+            CloudinaryResult(
+                url = uploadedUrl,
+                cloudinaryId = "",
+                mediaType = mediaKind,
+                thumbnailUrl = thumbUrl,
+                duration = durationSeconds.coerceAtLeast(0),
+                deleteToken = null,
+                width = json.optInt("width", 0).takeIf { it > 0 } ?: fallbackWidth,
+                height = json.optInt("height", 0).takeIf { it > 0 } ?: fallbackHeight,
+                fileSize = json.optLong("size", 0L).takeIf { it > 0L } ?: totalSize,
+                mimeType = mimeType,
+                mediaProvider = MEDIA_PROVIDER_IMAGEKIT,
+                providerFileId = fileId
+            )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            lastImageKitError = "HTTP 0: ${e.javaClass.simpleName}: ${e.message}"
+            Log.e(IMAGEKIT_DEBUG_TAG, "upload exception folder=$targetFolder: ${e.javaClass.simpleName}: ${e.message}")
+            showUserUploadToast(context, "Media upload failed. Check your connection.")
+            null
+        }
+    }
+
     private const val VIDEO_CHUNK_SIZE = 6 * 1024 * 1024 // 6MB chunk size
 
     private data class UploadResumeState(
@@ -85,6 +493,27 @@ object CloudinaryHelper {
         }
     }
 
+    private class CountingFileRequestBody(
+        private val file: File,
+        private val contentType: MediaType?,
+        private val onBytesWritten: (Long) -> Unit
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = contentType
+        override fun contentLength(): Long = file.length()
+        override fun writeTo(sink: BufferedSink) {
+            val buffer = ByteArray(32 * 1024)
+            var totalWritten = 0L
+            file.inputStream().use { input ->
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    sink.write(buffer, 0, read)
+                    totalWritten += read
+                    onBytesWritten(totalWritten)
+                }
+            }
+        }
+    }
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(60, TimeUnit.SECONDS)
@@ -103,7 +532,9 @@ object CloudinaryHelper {
         val width: Int? = null,
         val height: Int? = null,
         val fileSize: Long? = null,
-        val mimeType: String? = null
+        val mimeType: String? = null,
+        val mediaProvider: String = MEDIA_PROVIDER_CLOUDINARY,
+        val providerFileId: String? = null
     )
 
     private val deleteTokensByPublicId = ConcurrentHashMap<String, String>()
@@ -114,14 +545,78 @@ object CloudinaryHelper {
         }
     }
 
+    private fun appendImageKitTransform(url: String, transform: String): String {
+        val clean = url.trim()
+        if (clean.isBlank() || !clean.contains("ik.imagekit.io", ignoreCase = true)) return url
+        val baseWithoutFragment = clean.substringBefore("#")
+        val fragment = clean.substringAfter("#", "")
+        val base = baseWithoutFragment.substringBefore("?")
+        val query = baseWithoutFragment.substringAfter("?", "")
+        val keptParams = if (query.isBlank()) {
+            emptyList()
+        } else {
+            query.split("&").filter { it.isNotBlank() && !it.startsWith("tr=", ignoreCase = true) }
+        }
+        val newQuery = (keptParams + "tr=$transform").joinToString("&")
+        return buildString {
+            append(base)
+            append("?")
+            append(newQuery)
+            if (fragment.isNotBlank()) {
+                append("#")
+                append(fragment)
+            }
+        }
+    }
+
+    private fun isAudioOrVideoExtension(url: String): Pair<Boolean, Boolean> {
+        val pathLower = url.trim().substringBefore("?").substringBefore("#").lowercase()
+        val isVideo = pathLower.endsWith(".mp4") || pathLower.endsWith(".mov") ||
+            pathLower.endsWith(".webm") || pathLower.endsWith(".mkv") || pathLower.endsWith(".m4v")
+        val isAudio = pathLower.endsWith(".m4a") || pathLower.endsWith(".mp3") ||
+            pathLower.endsWith(".ogg") || pathLower.endsWith(".opus") ||
+            pathLower.endsWith(".aac") || pathLower.endsWith(".wav")
+        return isVideo to isAudio
+    }
+
+    fun getImageKitThumbnailUrl(url: String): String {
+        val clean = url.trim()
+        if (clean.isBlank()) return url
+        if (clean.contains("ik.imagekit.io", ignoreCase = true)) {
+            val (isVideo, isAudio) = isAudioOrVideoExtension(clean)
+            if (isAudio) return clean
+            val targetUrl = if (isVideo) buildVideoThumbnailUrl(clean).ifBlank { clean } else clean
+            return appendImageKitTransform(targetUrl, "w-720,q-80")
+        }
+        return clean
+    }
+
+    fun getImageKitFullUrl(url: String): String {
+        val clean = url.trim()
+        if (clean.isBlank()) return url
+        if (clean.contains("ik.imagekit.io", ignoreCase = true)) {
+            val (isVideo, isAudio) = isAudioOrVideoExtension(clean)
+            if (isVideo || isAudio) return clean
+            return appendImageKitTransform(clean, "w-1280,q-82")
+        }
+        return clean
+    }
+
     fun getOptimizedImage(url: String): String {
+        if (url.contains("ik.imagekit.io", ignoreCase = true)) {
+            return getImageKitFullUrl(url)
+        }
         if (!url.contains("cloudinary")) return url
         if (url.contains("q_auto")) return url
         return url.replace("/upload/", "/upload/q_auto,f_auto,w_800/")
     }
 
     fun applyDataSaverTransform(url: String, isVideo: Boolean): String {
-        if (url.isBlank() || !url.contains("cloudinary") || !url.contains("/upload/")) return url
+        if (url.isBlank()) return url
+        if (url.contains("ik.imagekit.io", ignoreCase = true)) {
+            return if (isVideo) url else getImageKitThumbnailUrl(url)
+        }
+        if (!url.contains("cloudinary") || !url.contains("/upload/")) return url
         if (url.contains("q_auto:good")) return url
         val transform = if (isVideo) "q_auto:good,w_1280,h_720,c_limit" else "q_auto:good,w_1280"
         return url.replace("/upload/", "/upload/$transform/")
@@ -311,24 +806,57 @@ object CloudinaryHelper {
         onProgress: ((Int) -> Unit)? = null
     ): CloudinaryResult? = withContext(Dispatchers.IO) {
         var compressedFile: File? = null
+        var processedImage: ImageKitMediaProcessor.ProcessedImage? = null
         try {
+            if (useImageKit()) {
+                resetImageKitError()
+                processedImage = ImageKitMediaProcessor.processImage(
+                    context = context,
+                    uri = uri,
+                    cancelKey = null,
+                    onStageProgress = null
+                ) ?: run {
+                    lastImageKitError = ImageKitMediaProcessor.lastRejectReason ?: "Image preprocessing failed"
+                    return@withContext null
+                }
+                if (processedImage.originalSizeBytes > processedImage.finalSizeBytes) {
+                    LocalStorageAndNetworkManager.recordDataSavedBytes(
+                        context,
+                        processedImage.originalSizeBytes - processedImage.finalSizeBytes
+                    )
+                }
+                return@withContext uploadFileToImageKit(
+                    context = context,
+                    file = processedImage.file,
+                    mimeType = processedImage.mimeType,
+                    originalExtension = processedImage.extension,
+                    folder = folder,
+                    mediaKind = "image",
+                    fallbackWidth = processedImage.width.takeIf { it > 0 },
+                    fallbackHeight = processedImage.height.takeIf { it > 0 },
+                    onProgress = onProgress
+                )
+            }
+
             val resolver = context.contentResolver
             val mimeType: String
             val bytes: ByteArray
-            if (compressForDataSaver) {
+            val origLen = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+            }.getOrDefault(0L)
+            val detectedMime = runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+            val shouldCompress = compressForDataSaver
+            if (shouldCompress) {
                 compressedFile = compressImageForDataSaver(context, uri)
             }
             if (compressedFile != null && compressedFile.exists() && compressedFile.length() > 0L) {
                 mimeType = "image/jpeg"
                 bytes = compressedFile.readBytes()
-                val origLen = runCatching {
-                    resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
-                }.getOrDefault(0L)
                 if (origLen > bytes.size.toLong()) {
                     LocalStorageAndNetworkManager.recordDataSavedBytes(context, origLen - bytes.size.toLong())
                 }
             } else {
-                mimeType = resolver.getType(uri) ?: "image/jpeg"
+                mimeType = detectedMime.ifBlank { "image/jpeg" }
                 val inputStream: InputStream = resolver.openInputStream(uri) ?: return@withContext null
                 bytes = inputStream.use { it.readBytes() }
             }
@@ -407,11 +935,17 @@ object CloudinaryHelper {
             } else {
                 null
             }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e("CloudinaryHelper", "Exception during image upload: ${e.message}", e)
             null
         } finally {
             compressedFile?.delete()
+            processedImage?.tempFilesToCleanup?.forEach { runCatching { it.delete() } }
+            if (useImageKit()) {
+                ImageKitMediaProcessor.updateStage(ImageKitMediaProcessor.UploadStage.IDLE, 0, null)
+            }
         }
     }
 
@@ -650,7 +1184,46 @@ object CloudinaryHelper {
 
         var tempFileToCleanup: File? = null
         var compressedFallbackFile: File? = null
+        var processedVideo: ImageKitMediaProcessor.ProcessedVideo? = null
         try {
+            if (useImageKit()) {
+                resetImageKitError()
+                processedVideo = ImageKitMediaProcessor.processVideo(
+                    context = context,
+                    uri = uri,
+                    folder = folder,
+                    cancelKey = resumeKey,
+                    onStageProgress = { _, pct ->
+                        // Map trim/compress gently into 0..45% if caller tracks combined %
+                        onProgress?.invoke((pct * 0.45).toInt().coerceIn(0, 45))
+                    }
+                ) ?: run {
+                    lastImageKitError = ImageKitMediaProcessor.lastRejectReason ?: "Video preprocessing failed"
+                    return@withContext null
+                }
+                if (processedVideo.originalSizeBytes > processedVideo.finalSizeBytes) {
+                    LocalStorageAndNetworkManager.recordDataSavedBytes(
+                        context,
+                        processedVideo.originalSizeBytes - processedVideo.finalSizeBytes
+                    )
+                }
+                return@withContext uploadFileToImageKit(
+                    context = context,
+                    file = processedVideo.file,
+                    mimeType = processedVideo.mimeType,
+                    originalExtension = processedVideo.extension,
+                    folder = folder,
+                    mediaKind = "video",
+                    durationSeconds = processedVideo.durationSeconds,
+                    fallbackWidth = processedVideo.width.takeIf { it > 0 },
+                    fallbackHeight = processedVideo.height.takeIf { it > 0 },
+                    cancelKey = resumeKey,
+                    onProgress = { uploadPct ->
+                        onProgress?.invoke((45 + (uploadPct * 0.55)).toInt().coerceIn(45, 100))
+                    }
+                )
+            }
+
             val resolver = context.contentResolver
             val mimeType = resolver.getType(uri) ?: "video/mp4"
             val existingState = resumeKey?.let { activeVideoUploads[it] }
@@ -743,12 +1316,18 @@ object CloudinaryHelper {
                 state.tempFile.delete()
             }
             result
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e("CloudinaryHelper", "Exception during chunked video upload: ${e.message}", e)
             null
         } finally {
             compressedFallbackFile?.delete()
             tempFileToCleanup?.delete()
+            processedVideo?.tempFilesToCleanup?.forEach { runCatching { it.delete() } }
+            if (useImageKit()) {
+                ImageKitMediaProcessor.updateStage(ImageKitMediaProcessor.UploadStage.IDLE, 0, null)
+            }
         }
     }
 
@@ -775,7 +1354,41 @@ object CloudinaryHelper {
         onProgress: ((Int) -> Unit)? = null
     ): CloudinaryResult? = withContext(Dispatchers.IO) {
         if (fileOrUri.isBlank()) return@withContext null
+        var processedVoice: ImageKitMediaProcessor.ProcessedVoice? = null
         try {
+            if (useImageKit()) {
+                resetImageKitError()
+                val targetFolder = uploadPreset.ifBlank { "chats/voice" }
+                processedVoice = ImageKitMediaProcessor.processVoiceNote(
+                    context = context,
+                    fileOrUri = fileOrUri,
+                    folder = targetFolder,
+                    hintDurationSeconds = durationSeconds
+                ) ?: run {
+                    lastImageKitError = ImageKitMediaProcessor.lastRejectReason ?: "Voice note preprocessing failed"
+                    return@withContext null
+                }
+                val ikRes = uploadFileToImageKit(
+                    context = context,
+                    file = processedVoice.file,
+                    mimeType = processedVoice.mimeType,
+                    originalExtension = processedVoice.extension,
+                    folder = targetFolder,
+                    mediaKind = "voice_note",
+                    durationSeconds = processedVoice.durationSeconds,
+                    onProgress = onProgress
+                )
+                if (ikRes != null) {
+                    runCatching {
+                        val mediaDir = File(context.filesDir, "chat_media").apply { mkdirs() }
+                        val leafName = ikRes.url.substringAfterLast("/").substringBefore("?")
+                            .ifBlank { "voice_note_${System.currentTimeMillis()}.${processedVoice.extension}" }
+                        processedVoice.file.copyTo(File(mediaDir, leafName), overwrite = true)
+                    }
+                }
+                return@withContext ikRes
+            }
+
             val bytes = when {
                 fileOrUri.startsWith("content://") || fileOrUri.startsWith("file://") -> {
                     val uri = Uri.parse(fileOrUri)
@@ -788,13 +1401,20 @@ object CloudinaryHelper {
             }
             if (bytes == null || bytes.isEmpty()) return@withContext null
 
+            val detectedMime = runCatching {
+                if (fileOrUri.startsWith("content://") || fileOrUri.startsWith("file://")) {
+                    context.contentResolver.getType(Uri.parse(fileOrUri))
+                } else null
+            }.getOrNull()
+            val (audioMime, audioExt) = resolveAudioMimeAndExt(fileOrUri, detectedMime)
+
             val totalBytes = bytes.size.toLong().coerceAtLeast(1L)
             var lastReportedPct = 0
             onProgress?.invoke(0)
 
             val countingBody = CountingBytesRequestBody(
                 bytes = bytes,
-                contentType = "audio/mp4".toMediaTypeOrNull()
+                contentType = audioMime.toMediaTypeOrNull()
             ) { written ->
                 val pct = ((written.toDouble() / totalBytes.toDouble()) * 95.0).toInt().coerceIn(0, 95)
                 if (pct > lastReportedPct) {
@@ -804,7 +1424,7 @@ object CloudinaryHelper {
             }
 
             val resolvedPreset = uploadPreset.ifBlank { PRESET_VOICE_MESSAGES }
-            val fileName = "voice_note_${System.currentTimeMillis()}.m4a"
+            val fileName = "voice_note_${System.currentTimeMillis()}.$audioExt"
             val requestBody = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("file", fileName, countingBody)
@@ -866,9 +1486,16 @@ object CloudinaryHelper {
                 fileSize = json.optLong("bytes", 0L).takeIf { it > 0L } ?: totalBytes,
                 mimeType = resolvedMime
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e("CloudinaryHelper", "uploadVoiceNote exception: ${e.message}", e)
             null
+        } finally {
+            processedVoice?.tempFilesToCleanup?.forEach { runCatching { it.delete() } }
+            if (useImageKit()) {
+                ImageKitMediaProcessor.updateStage(ImageKitMediaProcessor.UploadStage.IDLE, 0, null)
+            }
         }
     }
 
@@ -877,6 +1504,7 @@ object CloudinaryHelper {
         fileOrUri: String,
         durationSeconds: Int = 0,
         compressForDataSaver: Boolean = false,
+        folder: String = PRESET_VIDEOS,
         onProgress: ((Int) -> Unit)? = null
     ): CloudinaryResult? = withContext(Dispatchers.IO) {
         if (fileOrUri.isBlank()) return@withContext null
@@ -888,12 +1516,16 @@ object CloudinaryHelper {
             val uploaded = uploadVideoChunked(
                 context = context,
                 uri = uri,
-                folder = PRESET_VIDEOS,
+                folder = folder,
                 compressForDataSaver = compressForDataSaver,
                 onProgress = onProgress
             ) ?: return@withContext null
 
-            val resolvedDuration = durationSeconds.takeIf { it > 0 } ?: uploaded.duration.coerceAtLeast(1)
+            val resolvedDuration = if (useImageKit() && uploaded.duration > 0) {
+                uploaded.duration
+            } else {
+                durationSeconds.takeIf { it > 0 } ?: uploaded.duration.coerceAtLeast(1)
+            }
             runCatching {
                 val srcFile = File(fileOrUri.removePrefix("file://"))
                 if (srcFile.exists() && srcFile.length() > 0L) {
@@ -941,6 +1573,35 @@ object CloudinaryHelper {
                 onProgress?.invoke(avg)
             }
         }
+        if (useImageKit()) {
+            val results = mutableListOf<CloudinaryResult>()
+            for ((index, uri) in uris.withIndex()) {
+                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+                val path = uri.toString().lowercase()
+                val isVideo = mime.startsWith("video") || path.endsWith(".mp4") || path.endsWith(".mov") || path.endsWith(".mkv") || path.endsWith(".webm")
+                val targetFolder = if (isVideo && folder == "megachat_images") "megachat_videos" else folder
+                val itemRes = if (isVideo) {
+                    uploadVideo(
+                        context = context,
+                        uri = uri,
+                        folder = targetFolder,
+                        compressForDataSaver = compressForDataSaver
+                    ) { pct -> emitOverall(index, pct) }
+                } else {
+                    uploadImage(
+                        context = context,
+                        uri = uri,
+                        folder = targetFolder,
+                        compressForDataSaver = compressForDataSaver
+                    ) { pct -> emitOverall(index, pct) }
+                }
+                emitOverall(index, 100)
+                if (itemRes != null) {
+                    results.add(itemRes)
+                }
+            }
+            return@withContext results
+        }
         coroutineScope {
             uris.mapIndexed { index, uri ->
                 async(Dispatchers.IO) {
@@ -985,11 +1646,49 @@ object CloudinaryHelper {
 
     fun buildVideoThumbnailUrl(videoUrl: String): String {
         val clean = videoUrl.trim()
-        if (!clean.contains("res.cloudinary.com", ignoreCase = true)) return ""
         val withoutQuery = clean.substringBefore("?")
-        return if (withoutQuery.contains("/video/upload/")) {
-            withoutQuery.replace(Regex("\\.(mp4|mov|webm|mkv|m4v)$", RegexOption.IGNORE_CASE), ".jpg")
-        } else ""
+        if (clean.contains("res.cloudinary.com", ignoreCase = true)) {
+            return if (withoutQuery.contains("/video/upload/")) {
+                withoutQuery.replace(Regex("\\.(mp4|mov|webm|mkv|m4v)$", RegexOption.IGNORE_CASE), ".jpg")
+            } else ""
+        }
+        if (clean.contains("ik.imagekit.io", ignoreCase = true)) {
+            val lower = withoutQuery.lowercase()
+            val isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".m4v")
+            return if (isVideo) "$withoutQuery/ik-thumbnail.jpg" else ""
+        }
+        return ""
+    }
+
+    suspend fun deleteMediaByProvider(
+        context: Context,
+        mediaProvider: String?,
+        providerFileIds: List<String> = emptyList(),
+        cloudinaryPublicIds: List<String> = emptyList()
+    ): Int = withContext(Dispatchers.IO) {
+        when (resolveDeleteTarget(mediaProvider)) {
+            MediaDeleteTarget.IMAGEKIT -> {
+                val uniqueIds = providerFileIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                if (uniqueIds.isEmpty()) return@withContext 0
+                val (status, body) = SupabaseClient.deleteImageKitAssets(uniqueIds)
+                val safeMsg = body.take(260).replace(Regex("[\r\n]+"), " ")
+                if (status in 200..299) {
+                    Log.d(IMAGEKIT_DEBUG_TAG, "imagekit-delete HTTP $status: deleted ${uniqueIds.size} file(s)")
+                } else {
+                    Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-delete failed HTTP $status: $safeMsg")
+                }
+                val mediaDir = File(context.filesDir, "chat_media")
+                if (mediaDir.exists()) {
+                    uniqueIds.forEach { fid ->
+                        mediaDir.listFiles()?.filter { it.name.contains(fid) }?.forEach { it.delete() }
+                    }
+                }
+                if (status in 200..299) uniqueIds.size else 0
+            }
+            MediaDeleteTarget.CLOUDINARY -> {
+                deleteMediaByIds(context, cloudinaryPublicIds)
+            }
+        }
     }
 
     suspend fun deleteMediaByIds(context: Context, publicIds: List<String>): Int = withContext(Dispatchers.IO) {

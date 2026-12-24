@@ -119,7 +119,7 @@ private data class LynoAgentMessage(
  * 2. Send Feedback -> Shows placeholder 'Describe the technical issue...' where user types the issue
  *    and can optionally select a screenshot from gallery and send
  * 3. Terms of Service -> Full Terms of Service highlighting developer Tebogo Thamiso Seroke
- *    (born 14 May 2009 in Serowe, Botswana, age 17), Co-Founder & CEO of Lyno Platforms, and creator of Lyno AI
+ *    in Serowe, Botswana, Founder & CEO of Lyno Platforms, and creator of Lyno AI
  * 4. Privacy Policy -> Full Privacy Policy including developer Tebogo Thamiso Seroke & Lyno Platforms
  */
 @Composable
@@ -354,7 +354,7 @@ fun HelpAndFeedbackSettingsScreen(
                         modifier = Modifier.testTag("help_settings_version_text")
                     )
                     Text(
-                        text = "Developed by Tebogo Thamiso Seroke in Serowe, Botswana (born 14 May 2009, age 17), Co-Founder & CEO of Lyno Platforms and creator of Lyno AI — advancing the future of technology.",
+                        text = "Developed by Tebogo Thamiso Seroke in Serowe, Botswana, Founder & CEO of Lyno Platforms and creator of Lyno AI — advancing the future of technology.",
                         fontFamily = InterFontFamily,
                         fontSize = 12.5.sp,
                         color = secondaryTextColor,
@@ -755,7 +755,7 @@ private fun LynoAgentConversationScreen(
                 lower.contains("data") || lower.contains("storage") || lower.contains("photo") ->
                     "In Settings → Storage and data, you can toggle Data Saver ON to compress photos, check Network Usage, or set Media Upload & Auto-Download quality to Standard or HD."
                 lower.contains("developer") || lower.contains("founder") || lower.contains("tebogo") || lower.contains("lyno") ->
-                    "MegaChat Go and Lyno AI are developed by Tebogo Thamiso Seroke (born 14 May 2009 in Serowe, Botswana, age 17), Co-Founder & CEO of Lyno Platforms!"
+                    "MegaChat Go and Lyno AI are developed by Tebogo Thamiso Seroke in Serowe, Botswana, Founder & CEO of Lyno Platforms!"
                 else ->
                     "Ke a leboga for reaching out! I've logged your request (\"$trimmed\") with the Lyno Platforms support team and we're here to help right away. Is there anything else you'd like assistance with?"
             }
@@ -1350,9 +1350,9 @@ private fun SendFeedbackSubScreen(
 
 /**
  * 3. Terms of Service Full-Screen:
- * Explicitly states that MegaChat Go is made/developed by Tebogo Thamiso Seroke in Serowe, Botswana
- * at the age of 17 (born on 14 May 2009), and that he also built an Artificial Intelligence app
- * called Lyno AI, which is a product of Lyno Platforms, as he is the Co-Founder & CEO of Lyno Platforms
+ * Explicitly states that MegaChat Go is made/developed by Tebogo Thamiso Seroke in Serowe, Botswana,
+ * and that he also built an Artificial Intelligence app
+ * called Lyno AI, which is a product of Lyno Platforms, as he is the Founder & CEO of Lyno Platforms
  * in advancing the future of technology.
  */
 @Composable
@@ -1412,7 +1412,7 @@ private fun TermsOfServiceFullScreen(
                         color = DeepPurplePrimary
                     )
                     Text(
-                        text = "MegaChat Go is made and developed by Tebogo Thamiso Seroke in Serowe, Botswana at the age of 17, born on 14 May 2009. Tebogo Thamiso Seroke is the Co-Founder & CEO of Lyno Platforms, dedicated to advancing the future of technology across Botswana, Africa, and the world. He also built an Artificial Intelligence application called Lyno AI, which is a flagship product of Lyno Platforms.",
+                        text = "MegaChat Go is made and developed by Tebogo Thamiso Seroke in Serowe, Botswana. Tebogo Thamiso Seroke is the Founder & CEO of Lyno Platforms, dedicated to advancing the future of technology across Botswana, Africa, and the world. He also built an Artificial Intelligence application called Lyno AI, which is a flagship product of Lyno Platforms.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.5.sp,
                         color = primaryTextColor,
@@ -1428,7 +1428,7 @@ private fun TermsOfServiceFullScreen(
                         color = DeepPurplePrimary
                     )
                     Text(
-                        text = "By accessing or using MegaChat Go, you agree to be bound by these Terms of Service established by Lyno Platforms and its Co-Founder & CEO, Tebogo Thamiso Seroke. These terms govern your use of messaging, 24-hour stories, waves, peeps discovery, voice/video calls, and integrated Lyno AI features.",
+                        text = "By accessing or using MegaChat Go, you agree to be bound by these Terms of Service established by Lyno Platforms and its Founder & CEO, Tebogo Thamiso Seroke. These terms govern your use of messaging, 24-hour stories, waves, peeps discovery, voice/video calls, and integrated Lyno AI features.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.5.sp,
                         color = secondaryTextColor,
@@ -1443,7 +1443,7 @@ private fun TermsOfServiceFullScreen(
                         color = DeepPurplePrimary
                     )
                     Text(
-                        text = "MegaChat Go is part of the Lyno Platforms ecosystem alongside Lyno AI, the Artificial Intelligence app built by Tebogo Thamiso Seroke (born 14 May 2009 in Serowe, Botswana) at the age of 17. Lyno Platforms continuously innovates in high-speed communication, smart data compression, and next-generation Artificial Intelligence in advancing the future of technology.",
+                        text = "MegaChat Go is part of the Lyno Platforms ecosystem alongside Lyno AI, the Artificial Intelligence app built by Tebogo Thamiso Seroke in Serowe, Botswana. Lyno Platforms continuously innovates in high-speed communication, smart data compression, and next-generation Artificial Intelligence in advancing the future of technology.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.5.sp,
                         color = secondaryTextColor,
@@ -1473,7 +1473,7 @@ private fun TermsOfServiceFullScreen(
                         color = DeepPurplePrimary
                     )
                     Text(
-                        text = "All software, designs, brand marks, and technologies in MegaChat Go and Lyno AI are the intellectual property of Lyno Platforms, founded and led by Co-Founder & CEO Tebogo Thamiso Seroke in Serowe, Botswana.",
+                        text = "All software, designs, brand marks, and technologies in MegaChat Go and Lyno AI are the intellectual property of Lyno Platforms, founded and led by Founder & CEO Tebogo Thamiso Seroke in Serowe, Botswana.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.5.sp,
                         color = secondaryTextColor,
@@ -1546,7 +1546,7 @@ private fun PrivacyPolicyFullScreen(
                         color = DeepPurplePrimary
                     )
                     Text(
-                        text = "This Privacy Policy describes how MegaChat Go — developed by Tebogo Thamiso Seroke in Serowe, Botswana at the age of 17 (born on 14 May 2009), Co-Founder & CEO of Lyno Platforms and creator of Lyno AI — collects, safeguards, and respects your personal privacy while advancing the future of technology.",
+                        text = "This Privacy Policy describes how MegaChat Go — developed by Tebogo Thamiso Seroke in Serowe, Botswana, Founder & CEO of Lyno Platforms and creator of Lyno AI — collects, safeguards, and respects your personal privacy while advancing the future of technology.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.5.sp,
                         color = primaryTextColor,
@@ -1592,7 +1592,7 @@ private fun PrivacyPolicyFullScreen(
                         color = DeepPurplePrimary
                     )
                     Text(
-                        text = "For any privacy questions, you can contact Lyno Platforms, led by Co-Founder & CEO Tebogo Thamiso Seroke (developer of MegaChat Go and Lyno AI in Serowe, Botswana), directly through the Help Centre 'Contact us' support chat.",
+                        text = "For any privacy questions, you can contact Lyno Platforms, led by Founder & CEO Tebogo Thamiso Seroke (developer of MegaChat Go and Lyno AI in Serowe, Botswana), directly through the Help Centre 'Contact us' support chat.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.5.sp,
                         color = secondaryTextColor,

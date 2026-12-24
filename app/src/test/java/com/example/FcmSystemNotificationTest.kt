@@ -478,4 +478,230 @@ class FcmSystemNotificationTest {
             runCatching { server.close() }
         }
     }
+
+    @Test
+    fun `chat push with real sender UUID downloads sender_avatar when privacy registry is cold and caches repeat requests`() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowNm = Shadows.shadowOf(context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+        Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val service = org.robolectric.Robolectric.setupService(MyFirebaseService::class.java)
+        com.example.network.ProfilePicturePrivacyRegistry.clear()
+        MegaNotificationHelper.clearAvatarBitmapCache()
+
+        val avatarColor = 0xFF00BFA5.toInt()
+        val pngBytes = android.graphics.Bitmap.createBitmap(48, 48, android.graphics.Bitmap.Config.ARGB_8888).let { bmp ->
+            bmp.eraseColor(avatarColor)
+            java.io.ByteArrayOutputStream().use { stream ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+                stream.toByteArray()
+            }
+        }
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverThread = Thread {
+            runCatching {
+                while (!server.isClosed) {
+                    server.accept().use { socket ->
+                        requestCount.incrementAndGet()
+                        val reader = socket.getInputStream().bufferedReader()
+                        while (reader.readLine()?.isNotEmpty() == true) { /* drain headers */ }
+                        val out = socket.getOutputStream()
+                        out.write(
+                            ("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${pngBytes.size}\r\nConnection: close\r\n\r\n")
+                                .toByteArray()
+                        )
+                        out.write(pngBytes)
+                        out.flush()
+                    }
+                }
+            }
+        }
+        serverThread.start()
+
+        try {
+            val senderUuid = "11111111-2222-3333-4444-555555555555"
+            val chatId = "chat_cold_privacy_${System.nanoTime()}"
+            val avatarUrl = "http://127.0.0.1:$port/cold_sender.png"
+
+            val msg1 = com.google.firebase.messaging.RemoteMessage.Builder("sender@fcm.googleapis.com")
+                .addData("type", "message")
+                .addData("sender_id", senderUuid)
+                .addData("sender_name", "Mpho")
+                .addData("sender_avatar", avatarUrl)
+                .addData("body", "Hey there!")
+                .addData("chat_id", chatId)
+                .addData("message_id", "msg_cold_1_${System.nanoTime()}")
+                .build()
+
+            val w1 = Thread { service.onMessageReceived(msg1) }
+            w1.start()
+            w1.join(6000)
+
+            val posted = shadowNm.getNotification(chatId.hashCode())
+            assertNotNull(posted)
+            posted!!
+            assertEquals(avatarUrl, MegaNotificationHelper.lastResolvedAvatarUrlForTest)
+            assertEquals(MegaNotificationHelper.NOTIFICATION_TRANSPARENT_ICON_RES, posted.smallIcon.resId)
+            val largeBmp = (posted.getLargeIcon()?.loadDrawable(context) as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            assertNotNull(largeBmp)
+            assertTrue("Expected largeIcon bitmap >= 48px, got ${largeBmp!!.width}x${largeBmp.height}", largeBmp.width >= 48 && largeBmp.height >= 48)
+            val cachedBmp = MegaNotificationHelper.loadNotificationBitmapWithCoil(context, avatarUrl)
+            assertNotNull(cachedBmp)
+            assertEquals(avatarColor, cachedBmp!!.getPixel(cachedBmp.width / 2, cachedBmp.height / 2))
+            assertEquals(chatId, Shadows.shadowOf(posted.contentIntent).savedIntent.getStringExtra("chat_id"))
+            val countAfterFirst = requestCount.get()
+            assertEquals(1, countAfterFirst)
+
+            // Second message from same sender should hit cache and make zero extra HTTP requests
+            val msg2 = com.google.firebase.messaging.RemoteMessage.Builder("sender@fcm.googleapis.com")
+                .addData("type", "message")
+                .addData("sender_id", senderUuid)
+                .addData("sender_name", "Mpho")
+                .addData("senderAvatarUrl", avatarUrl)
+                .addData("body", "Second message")
+                .addData("chat_id", chatId)
+                .addData("message_id", "msg_cold_2_${System.nanoTime()}")
+                .build()
+            val w2 = Thread { service.onMessageReceived(msg2) }
+            w2.start()
+            w2.join(6000)
+            assertEquals(countAfterFirst, requestCount.get())
+        } finally {
+            com.example.network.ProfilePicturePrivacyRegistry.clear()
+            MegaNotificationHelper.clearAvatarBitmapCache()
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun `chat push respects loaded NO_ONE privacy and falls back cleanly on 404`() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val shadowNm = Shadows.shadowOf(context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+        Shadows.shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val service = org.robolectric.Robolectric.setupService(MyFirebaseService::class.java)
+        com.example.network.ProfilePicturePrivacyRegistry.clear()
+        MegaNotificationHelper.clearAvatarBitmapCache()
+
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverThread = Thread {
+            runCatching {
+                while (!server.isClosed) {
+                    server.accept().use { socket ->
+                        requestCount.incrementAndGet()
+                        val reader = socket.getInputStream().bufferedReader()
+                        while (reader.readLine()?.isNotEmpty() == true) { /* drain headers */ }
+                        val out = socket.getOutputStream()
+                        out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.flush()
+                    }
+                }
+            }
+        }
+        serverThread.start()
+
+        try {
+            // 1. Loaded NO_ONE privacy blocks fetch completely
+            val privateSenderUuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(
+                privateSenderUuid,
+                com.example.data.AudiencePrivacyOption.NO_ONE
+            )
+            val privateChatId = "chat_private_${System.nanoTime()}"
+            val msgPrivate = com.google.firebase.messaging.RemoteMessage.Builder("sender@fcm.googleapis.com")
+                .addData("type", "message")
+                .addData("sender_id", privateSenderUuid)
+                .addData("sender_name", "Private User")
+                .addData("avatar_url", "http://127.0.0.1:$port/private.png")
+                .addData("body", "Secret hello")
+                .addData("chat_id", privateChatId)
+                .addData("message_id", "msg_priv_${System.nanoTime()}")
+                .build()
+            val w1 = Thread { service.onMessageReceived(msgPrivate) }
+            w1.start()
+            w1.join(6000)
+            assertEquals(0, requestCount.get())
+            assertNull(MegaNotificationHelper.lastResolvedAvatarUrlForTest)
+            assertNotNull(shadowNm.getNotification(privateChatId.hashCode())?.getLargeIcon())
+
+            // 2. HTTP 404 falls back cleanly to app icon without crashing
+            val missingChatId = "chat_404_${System.nanoTime()}"
+            val msg404 = com.google.firebase.messaging.RemoteMessage.Builder("sender@fcm.googleapis.com")
+                .addData("type", "message")
+                .addData("sender_name", "Missing Avatar")
+                .addData("avatar_url", "http://127.0.0.1:$port/missing.png")
+                .addData("body", "Still delivered!")
+                .addData("chat_id", missingChatId)
+                .addData("message_id", "msg_404_${System.nanoTime()}")
+                .build()
+            val w2 = Thread { service.onMessageReceived(msg404) }
+            w2.start()
+            w2.join(6000)
+            assertTrue(requestCount.get() >= 1)
+            assertNull(MegaNotificationHelper.lastResolvedAvatarUrlForTest)
+            assertNotNull(shadowNm.getNotification(missingChatId.hashCode())?.getLargeIcon())
+        } finally {
+            com.example.network.ProfilePicturePrivacyRegistry.clear()
+            MegaNotificationHelper.clearAvatarBitmapCache()
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun `downloadNotificationBitmap follows HTTP 302 redirect and decodes avatar bitmap`() {
+        MegaNotificationHelper.clearAvatarBitmapCache()
+        val targetColor = 0xFF7C4DFF.toInt()
+        val pngBytes = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888).let { bmp ->
+            bmp.eraseColor(targetColor)
+            java.io.ByteArrayOutputStream().use { stream ->
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+                stream.toByteArray()
+            }
+        }
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverThread = Thread {
+            runCatching {
+                repeat(2) {
+                    server.accept().use { socket ->
+                        val reader = socket.getInputStream().bufferedReader()
+                        val reqLine = reader.readLine().orEmpty()
+                        while (reader.readLine()?.isNotEmpty() == true) { /* drain headers */ }
+                        val out = socket.getOutputStream()
+                        if (reqLine.contains("/redirect.png")) {
+                            out.write(
+                                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:$port/final.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                    .toByteArray()
+                            )
+                        } else {
+                            out.write(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${pngBytes.size}\r\nConnection: close\r\n\r\n"
+                                    .toByteArray()
+                            )
+                            out.write(pngBytes)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+        }
+        serverThread.start()
+
+        try {
+            var result: android.graphics.Bitmap? = null
+            val worker = Thread {
+                result = MegaNotificationHelper.downloadNotificationBitmap("http://127.0.0.1:$port/redirect.png")
+            }
+            worker.start()
+            worker.join(6000)
+            assertNotNull(result)
+            assertEquals(32, result!!.width)
+            assertEquals(targetColor, result!!.getPixel(16, 16))
+        } finally {
+            MegaNotificationHelper.clearAvatarBitmapCache()
+            runCatching { server.close() }
+        }
+    }
 }

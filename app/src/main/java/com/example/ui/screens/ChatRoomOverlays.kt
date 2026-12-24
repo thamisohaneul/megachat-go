@@ -3290,9 +3290,28 @@ fun FullScreenChatPhotoViewer(
 
 /**
  * Full-Screen Forwarding Screen:
- * Shows a search bar to search peeps to forward to and displays a list of peeps
- * the user interacts with the most.
+ * Cleanly displays the current user's Followers and Following with a search bar
+ * and All / Followers / Following filter tabs.
  */
+private enum class ForwardFollowFilter(val label: String) {
+    ALL("All"),
+    FOLLOWERS("Followers"),
+    FOLLOWING("Following")
+}
+
+private data class ForwardFollowTarget(
+    val chat: ChatThreadEntity,
+    val isFollower: Boolean,
+    val isFollowing: Boolean
+) {
+    val relationLabel: String
+        get() = when {
+            isFollower && isFollowing -> "Mutual"
+            isFollower -> "Follower"
+            else -> "Following"
+        }
+}
+
 @Composable
 fun FullScreenForwardPhotoScreen(
     messageToForward: ChatMessageEntity,
@@ -3303,8 +3322,12 @@ fun FullScreenForwardPhotoScreen(
     onForwardToChats: (List<ChatThreadEntity>) -> Unit
 ) {
     BackHandler(onBack = onClose)
+    val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(ForwardFollowFilter.ALL) }
     val selectedTargetIds = remember { mutableStateListOf<String>() }
+    var followTargets by remember { mutableStateOf<List<ForwardFollowTarget>>(emptyList()) }
+    var isLoadingFollows by remember { mutableStateOf(true) }
 
     fun isMegaAiChatTarget(chat: ChatThreadEntity): Boolean {
         val lowerName = chat.name.lowercase()
@@ -3324,99 +3347,139 @@ fun FullScreenForwardPhotoScreen(
             lowerName.contains("copilot")
     }
 
-    val defaultFrequentPeeps = remember(allChats) {
-        val sanitized = allChats.filterNot { isMegaAiChatTarget(it) }
-        if (sanitized.isNotEmpty()) {
-            sanitized
-        } else {
-            listOf(
-                ChatThreadEntity(
-                    id = "chat_lesego",
-                    name = "Lesego Mpho",
-                    handle = "@lesego_art",
-                    avatarResName = "img_avatar_lesego_1790436047817",
-                    isGroup = false,
-                    isOnline = false,
-                    hasStory = true,
-                    lastSeenText = "",
-                    lastMessagePreview = "",
-                    previewType = "TEXT",
-                    timestampText = "12:23",
-                    sortOrder = 100L,
-                    unreadCount = 0
-                ),
-                ChatThreadEntity(
-                    id = "chat_thabo",
-                    name = "Thabo Beats",
-                    handle = "@thabo_beats",
-                    avatarResName = "img_avatar_thabo_1790436058384",
-                    isGroup = false,
-                    isOnline = false,
-                    hasStory = true,
-                    lastSeenText = "",
-                    lastMessagePreview = "",
-                    previewType = "TEXT",
-                    timestampText = "11:40",
-                    sortOrder = 90L,
-                    unreadCount = 0
-                ),
-                ChatThreadEntity(
-                    id = "chat_amara",
-                    name = "Amara Ndlovu",
-                    handle = "@amara_creative",
-                    avatarResName = "img_avatar_amara_1790436115218",
-                    isGroup = false,
-                    isOnline = false,
-                    hasStory = false,
-                    lastSeenText = "",
-                    lastMessagePreview = "",
-                    previewType = "TEXT",
-                    timestampText = "Yesterday",
-                    sortOrder = 80L,
-                    unreadCount = 0
-                ),
-                ChatThreadEntity(
-                    id = "chat_kabelo",
-                    name = "Kabelo Moeng",
-                    handle = "@kabelo_bw",
-                    avatarResName = "img_avatar_kabelo_1790436125735",
-                    isGroup = false,
-                    isOnline = false,
-                    hasStory = false,
-                    lastSeenText = "last seen recently",
-                    lastMessagePreview = "Sharp! See you in CBD 🚀",
-                    previewType = "TEXT",
-                    timestampText = "Yesterday",
-                    sortOrder = 70L,
-                    unreadCount = 0
+    fun isDeletedTarget(chat: ChatThreadEntity): Boolean {
+        return !chat.isGroup && deletedAccountIds.any { del ->
+            val clean = del.removePrefix("peep_").trim()
+            clean.isNotBlank() && (
+                chat.id == clean ||
+                    chat.id == "chat_$clean" ||
+                    chat.id.contains(clean, ignoreCase = true)
                 )
-            )
         }
     }
 
-    val filteredPeeps = remember(defaultFrequentPeeps, searchQuery, deletedAccountIds) {
-        val nonAiList = defaultFrequentPeeps.filterNot { chat ->
-            isMegaAiChatTarget(chat) || (!chat.isGroup && deletedAccountIds.any { del ->
-                val clean = del.removePrefix("peep_").trim()
-                clean.isNotBlank() && (
-                    chat.id == clean ||
-                        chat.id == "chat_$clean" ||
-                        chat.id.contains(clean, ignoreCase = true)
+    val currentUserId = remember(context) {
+        com.example.network.SupabaseClient.currentAuthUserId()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: runCatching { com.megachatgo.data.EncryptedPrefs(context).get("current_uid")?.trim() }
+                .getOrNull()
+                ?.takeIf { !it.isNullOrBlank() }
+                .orEmpty()
+    }
+
+    LaunchedEffect(currentUserId, allChats) {
+        if (currentUserId.isBlank()) {
+            isLoadingFollows = false
+            return@LaunchedEffect
+        }
+        isLoadingFollows = followTargets.isEmpty()
+        val loaded = withContext(Dispatchers.IO) {
+            val followerIds = runCatching {
+                com.example.network.SupabaseClient.from("follows").select("follower_id") {
+                    filter { eq("following_id", currentUserId) }
+                }.decodeList<kotlinx.serialization.json.JsonObject>()
+                    .mapNotNull { row ->
+                        val el = row["follower_id"]
+                        if (el is kotlinx.serialization.json.JsonPrimitive) el.content.trim() else null
+                    }
+                    .filter { it.isNotBlank() && !it.equals(currentUserId, ignoreCase = true) }
+                    .toSet()
+            }.getOrDefault(emptySet())
+
+            val followingIds = runCatching {
+                com.example.network.SupabaseClient.from("follows").select("following_id") {
+                    filter { eq("follower_id", currentUserId) }
+                }.decodeList<kotlinx.serialization.json.JsonObject>()
+                    .mapNotNull { row ->
+                        val el = row["following_id"]
+                        if (el is kotlinx.serialization.json.JsonPrimitive) el.content.trim() else null
+                    }
+                    .filter { it.isNotBlank() && !it.equals(currentUserId, ignoreCase = true) }
+                    .toSet()
+            }.getOrDefault(emptySet())
+
+            val combinedIds = (followingIds + followerIds).distinct()
+            val safeExistingChats = allChats.filterNot { it.isGroup || isMegaAiChatTarget(it) || isDeletedTarget(it) }
+
+            val results = mutableListOf<ForwardFollowTarget>()
+            for (peerId in combinedIds) {
+                val sortedChatId = "chat_${listOf(currentUserId.trim(), peerId.trim()).sorted().joinToString("_")}"
+                val existingChat = safeExistingChats.firstOrNull { c ->
+                    c.id == sortedChatId ||
+                        c.id == "chat_$peerId" ||
+                        c.id.contains(peerId, ignoreCase = true)
+                }
+                val resolvedChat = if (existingChat != null) {
+                    existingChat
+                } else {
+                    val profile = runCatching { com.example.network.SupabaseClient.fetchProfileById(peerId) }.getOrNull()
+                    if (profile == null) continue
+                    val rawUsername = profile.username?.trim().orEmpty().removePrefix("@").ifBlank { "user_${peerId.take(5)}" }
+                    val displayName = profile.display_name?.takeIf { it.isNotBlank() }
+                        ?: profile.full_name?.takeIf { it.isNotBlank() }
+                        ?: rawUsername
+                    val handle = "@$rawUsername"
+                    val candidate = ChatThreadEntity(
+                        id = sortedChatId,
+                        name = displayName,
+                        handle = handle,
+                        avatarResName = profile.avatar_url?.takeIf { it.isNotBlank() } ?: "MC",
+                        isGroup = false,
+                        isOnline = profile.is_online,
+                        hasStory = false,
+                        lastSeenText = "",
+                        lastMessagePreview = "",
+                        previewType = "TEXT",
+                        timestampText = "",
+                        sortOrder = 0L,
+                        unreadCount = 0
                     )
-            })
+                    if (isMegaAiChatTarget(candidate) || isDeletedTarget(candidate)) continue
+                    candidate
+                }
+                results.add(
+                    ForwardFollowTarget(
+                        chat = resolvedChat,
+                        isFollower = peerId in followerIds,
+                        isFollowing = peerId in followingIds
+                    )
+                )
+            }
+            results.sortedWith(
+                compareByDescending<ForwardFollowTarget> { it.isFollower && it.isFollowing }
+                    .thenByDescending { it.isFollowing }
+                    .thenBy { it.chat.name.lowercase() }
+            )
+        }
+        followTargets = loaded
+        isLoadingFollows = false
+    }
+
+    val filteredTargets = remember(followTargets, activeFilter, searchQuery, deletedAccountIds) {
+        val byRelation = followTargets.filter { target ->
+            !isMegaAiChatTarget(target.chat) &&
+                !isDeletedTarget(target.chat) &&
+                when (activeFilter) {
+                    ForwardFollowFilter.ALL -> true
+                    ForwardFollowFilter.FOLLOWERS -> target.isFollower
+                    ForwardFollowFilter.FOLLOWING -> target.isFollowing
+                }
         }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) {
-            nonAiList
+            byRelation
         } else {
-            nonAiList.filter {
-                !isMegaAiChatTarget(it) && (it.name.lowercase().contains(q) || it.handle.lowercase().contains(q))
+            byRelation.filter {
+                it.chat.name.lowercase().contains(q) || it.chat.handle.lowercase().contains(q)
             }
         }
     }
 
-    val bgColor = if (isDarkMode) Color(0xFF0F0A1E) else Color.White
+    val bgColor = if (isDarkMode) Color(0xFF0F0A1E) else MaterialTheme.colorScheme.background
     val textColor = if (isDarkMode) Color.White else Color(0xFF16103C)
+    val mutedColor = if (isDarkMode) Color.White.copy(alpha = 0.65f) else Color(0xFF6B6580)
+    val accentColor = DeepPurplePrimary
 
     Surface(
         color = bgColor,
@@ -3441,44 +3504,46 @@ fun FullScreenForwardPhotoScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = DeepPurplePrimary
+                        tint = accentColor
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Forward to...",
+                        text = "Forward to",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = textColor
                     )
                     Text(
-                        text = "Peeps you interact with the most",
+                        text = "Followers & Following",
                         fontSize = 12.sp,
-                        color = DeepPurplePrimary
+                        color = mutedColor
                     )
                 }
             }
 
-            // Search Bar to search peeps to forward to
+            // Search Bar
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search peeps to forward to...") },
+                placeholder = { Text("Search followers & following...", color = mutedColor) },
                 leadingIcon = {
-                    Icon(Icons.Filled.Search, contentDescription = null, tint = DeepPurplePrimary)
+                    Icon(Icons.Filled.Search, contentDescription = null, tint = accentColor)
                 },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = mutedColor)
                         }
                     }
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = DeepPurplePrimary,
-                    unfocusedBorderColor = DeepPurplePrimary.copy(alpha = 0.4f)
+                    focusedBorderColor = accentColor,
+                    unfocusedBorderColor = accentColor.copy(alpha = 0.28f),
+                    focusedTextColor = textColor,
+                    unfocusedTextColor = textColor
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3486,88 +3551,165 @@ fun FullScreenForwardPhotoScreen(
                     .testTag("chat_forward_search_input")
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = "Frequently contacted • Most interacted Peeps",
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = DeepPurplePrimary,
+            // Filter Pills: All / Followers / Following
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .testTag("chat_forward_most_interacted_section")
-            )
-
-            LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
-                    .testTag("chat_forward_peeps_list")
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                itemsIndexed(filteredPeeps, key = { _, it -> it.id }) { index, target ->
-                    val isSelected = target.id in selectedTargetIds
+                ForwardFollowFilter.entries.forEach { filter ->
+                    val isActive = activeFilter == filter
+                    val count = when (filter) {
+                        ForwardFollowFilter.ALL -> followTargets.size
+                        ForwardFollowFilter.FOLLOWERS -> followTargets.count { it.isFollower }
+                        ForwardFollowFilter.FOLLOWING -> followTargets.count { it.isFollowing }
+                    }
                     Surface(
-                        onClick = {
-                            if (isSelected) {
-                                selectedTargetIds.remove(target.id)
-                            } else {
-                                selectedTargetIds.add(target.id)
+                        onClick = { activeFilter = filter },
+                        color = if (isActive) accentColor else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkMode) 0.28f else 0.55f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("chat_forward_filter_${filter.name.lowercase()}")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = if (count > 0 && !isLoadingFollows) "${filter.label} ($count)" else filter.label,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (isActive) Color.White else textColor
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLoadingFollows) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(
+                            color = accentColor,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Loading followers & following...",
+                            fontSize = 13.sp,
+                            color = mutedColor
+                        )
+                    }
+                }
+            } else if (filteredTargets.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp)
+                ) {
+                    Text(
+                        text = if (searchQuery.isNotBlank()) {
+                            "No matching followers or following found."
+                        } else {
+                            when (activeFilter) {
+                                ForwardFollowFilter.ALL -> "You don't have any followers or following yet."
+                                ForwardFollowFilter.FOLLOWERS -> "No followers yet."
+                                ForwardFollowFilter.FOLLOWING -> "You're not following anyone yet."
                             }
                         },
-                        color = if (isSelected) SoftPurpleTint else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(
-                                width = if (isSelected) 1.5.dp else 0.dp,
-                                color = if (isSelected) DeepPurplePrimary else Color.Transparent,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .testTag("chat_forward_peep_item_$index")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            MegaAvatar(
-                                avatarResName = target.avatarResName,
-                                name = target.name,
-                                size = 44.dp,
-                                isOnline = target.isOnline,
-                                isGroup = target.isGroup,
-                                ownerId = if (!target.isGroup) com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(target.id) else null
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = target.name,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                    color = textColor
-                                )
-                                Text(
-                                    text = "${target.handle} • Most interacted peep",
-                                    fontSize = 12.sp,
-                                    color = DeepPurplePrimary
-                                )
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = "Selected",
-                                    tint = DeepPurplePrimary,
-                                    modifier = Modifier.size(24.dp)
-                                )
+                        fontSize = 14.sp,
+                        color = mutedColor
+                    )
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .testTag("chat_forward_peeps_list")
+                ) {
+                    itemsIndexed(filteredTargets, key = { _, it -> it.chat.id }) { index, item ->
+                        val target = item.chat
+                        val isSelected = target.id in selectedTargetIds
+                        Surface(
+                            onClick = {
+                                if (isSelected) {
+                                    selectedTargetIds.remove(target.id)
+                                } else {
+                                    selectedTargetIds.add(target.id)
+                                }
+                            },
+                            color = if (isSelected) {
+                                accentColor.copy(alpha = if (isDarkMode) 0.22f else 0.10f)
                             } else {
-                                TextButton(
-                                    onClick = {
-                                        onForwardToChats(listOf(target))
-                                    },
-                                    modifier = Modifier.testTag("chat_forward_quick_send_$index")
-                                ) {
-                                    Text("Send", color = DeepPurplePrimary, fontWeight = FontWeight.Bold)
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkMode) 0.22f else 0.42f)
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 0.dp,
+                                    color = if (isSelected) accentColor else Color.Transparent,
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .testTag("chat_forward_peep_item_$index")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                MegaAvatar(
+                                    avatarResName = target.avatarResName,
+                                    name = target.name,
+                                    size = 44.dp,
+                                    isOnline = target.isOnline,
+                                    isGroup = target.isGroup,
+                                    ownerId = if (!target.isGroup) com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(target.id) else null
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = target.name,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 15.sp,
+                                        color = textColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${target.handle} • ${item.relationLabel}",
+                                        fontSize = 12.sp,
+                                        color = mutedColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = accentColor,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = { onForwardToChats(listOf(target)) },
+                                        modifier = Modifier.testTag("chat_forward_quick_send_$index")
+                                    ) {
+                                        Text("Send", color = accentColor, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
@@ -3577,8 +3719,11 @@ fun FullScreenForwardPhotoScreen(
 
             // Bottom Forward Send Bar when 1+ peeps are selected
             if (selectedTargetIds.isNotEmpty()) {
+                val selectedTargets = followTargets
+                    .map { it.chat }
+                    .filter { it.id in selectedTargetIds }
                 Surface(
-                    color = SoftPurpleTint,
+                    color = if (isDarkMode) Color(0xFF1C1333) else SoftPurpleTint,
                     tonalElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -3589,25 +3734,19 @@ fun FullScreenForwardPhotoScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 10.dp)
                     ) {
-                        val selectedNames = defaultFrequentPeeps
-                            .filter { it.id in selectedTargetIds }
-                            .joinToString(", ") { it.name }
                         Text(
-                            text = selectedNames,
+                            text = selectedTargets.joinToString(", ") { it.name },
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = DeepPurplePrimary,
+                            color = if (isDarkMode) Color.White else accentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Button(
-                            onClick = {
-                                val targets = defaultFrequentPeeps.filter { it.id in selectedTargetIds }
-                                onForwardToChats(targets)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
+                            onClick = { onForwardToChats(selectedTargets) },
+                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                             shape = RoundedCornerShape(22.dp),
                             modifier = Modifier.testTag("chat_forward_send_button")
                         ) {
