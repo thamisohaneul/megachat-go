@@ -257,9 +257,9 @@ fun extractMentionUsernames(text: String): List<String> {
     if (text.isBlank()) return emptyList()
     val results = linkedSetOf<String>()
 
-    // 1. Matches URLs like https://megachatgo.vercel.app/@username or https://megachatgo.app/@username (with optional www, http/https)
+    // 1. Matches URLs like https://megachat-go.vercel.app/@username or https://megachatgo.app/@username (with optional www, http/https)
     val urlRegex = Regex(
-        """(?:https?://)?(?:www\.)?megachatgo\.(?:vercel\.app|app)/@([a-zA-Z0-9_.]+)""",
+        """(?:https?://)?(?:www\.)?megachat-?go\.(?:vercel\.app|app)/@([a-zA-Z0-9_.]+)""",
         RegexOption.IGNORE_CASE
     )
     urlRegex.findAll(text).forEach { match ->

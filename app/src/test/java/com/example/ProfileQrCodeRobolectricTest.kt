@@ -37,7 +37,7 @@ class ProfileQrCodeRobolectricTest {
 
     @Test
     fun `profile qr links always use single at symbol and never double at`() {
-        val expected = "https://megachatgo.vercel.app/@tebogo_seroke"
+        val expected = "https://megachat-go.vercel.app/@tebogo_seroke"
 
         assertEquals("@tebogo_seroke", ProfileQrCodeHelper.normalizeSingleAtHandle("@tebogo_seroke"))
         assertEquals("@tebogo_seroke", ProfileQrCodeHelper.normalizeSingleAtHandle("tebogo_seroke"))
@@ -50,14 +50,14 @@ class ProfileQrCodeRobolectricTest {
         assertEquals(
             expected,
             ProfileQrCodeHelper.normalizeProfileQrLink(
-                dbLink = "https://megachatgo.vercel.app/@tebogo_seroke",
+                dbLink = "https://megachat-go.vercel.app/@tebogo_seroke",
                 fallbackUsername = "@tebogo_seroke"
             )
         )
         assertEquals(
             expected,
             ProfileQrCodeHelper.normalizeProfileQrLink(
-                dbLink = "https://megachatgo.vercel.app/@@tebogo_seroke",
+                dbLink = "https://megachat-go.vercel.app/@@tebogo_seroke",
                 fallbackUsername = "@tebogo_seroke"
             )
         )
@@ -74,12 +74,12 @@ class ProfileQrCodeRobolectricTest {
     @Test
     fun `scanned target parser resolves valid profile urls and rejects invalid urls`() {
         val parsedUrl = ProfileQrCodeHelper.parseScannedProfileTarget(
-            "https://megachatgo.vercel.app/@tebogo_seroke"
+            "https://megachat-go.vercel.app/@tebogo_seroke"
         )
         assertEquals("tebogo_seroke", parsedUrl.username)
 
         val parsedDoubleAt = ProfileQrCodeHelper.parseScannedProfileUsername(
-            "https://megachatgo.vercel.app/@@tebogo_seroke"
+            "https://megachat-go.vercel.app/@@tebogo_seroke"
         )
         assertEquals("tebogo_seroke", parsedDoubleAt)
 
@@ -95,7 +95,7 @@ class ProfileQrCodeRobolectricTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun `threads style qr png bitmap is black and white and scannable`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val qrLink = "https://megachatgo.vercel.app/@tebogo_seroke"
+        val qrLink = "https://megachat-go.vercel.app/@tebogo_seroke"
 
         val svg = ProfileQrCodeHelper.buildQrCodePayloadString(qrLink)
         assertTrue(svg.contains("fill=\"#000000\""))
@@ -146,7 +146,7 @@ class ProfileQrCodeRobolectricTest {
             id = "user_123",
             name = "Tebogo Seroke",
             handle = "@tebogo_seroke",
-            profileQrLink = "https://megachatgo.vercel.app/@tebogo_seroke"
+            profileQrLink = "https://megachat-go.vercel.app/@tebogo_seroke"
         )
         var downloadClicks = 0
         var scanClicks = 0
@@ -172,7 +172,7 @@ class ProfileQrCodeRobolectricTest {
         composeTestRule.onNodeWithTag("profile_qr_center_avatar").assertIsDisplayed()
         composeTestRule.onNodeWithTag("profile_qr_username_text").assertIsDisplayed()
         composeTestRule.onNodeWithText("@tebogo_seroke").assertIsDisplayed()
-        composeTestRule.onNodeWithText("https://megachatgo.vercel.app/@tebogo_seroke").assertIsDisplayed()
+        composeTestRule.onNodeWithText("https://megachat-go.vercel.app/@tebogo_seroke").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("download_profile_qr_button").assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("scan_qr_camera_button").assertIsDisplayed().performClick()

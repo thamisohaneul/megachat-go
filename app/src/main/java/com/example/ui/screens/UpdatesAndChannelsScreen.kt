@@ -5521,7 +5521,7 @@ fun WaveRoomFullScreen(
                                         Toast.makeText(context, "Appeal submitted for review", Toast.LENGTH_SHORT).show()
                                     },
                                     onFailure = { err ->
-                                        Toast.makeText(context, err.message ?: "Could not submit appeal", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Could not submit appeal"), Toast.LENGTH_LONG).show()
                                     }
                                 )
                                 waveAppealSubmitting = false
@@ -7385,6 +7385,18 @@ fun WaveRoomFullScreen(
                                 .fillMaxWidth()
                                 .testTag("wave_room_admin_bottom_bar")
                         ) {
+                    val waveThemeSpec = remember(userProfile.chatBackgroundId, userProfile.chatTheme, userProfile.verifiedUntil, userProfile.isOwner) {
+                        com.example.ui.theme.MegaAppearanceCatalog.resolveEffectiveTheme(
+                            savedThemeId = userProfile.chatBackgroundId.ifBlank { userProfile.chatTheme },
+                            isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(userProfile),
+                            isOwner = userProfile.isOwner
+                        )
+                    }
+                    val waveInputThemeColors = com.example.ui.components.rememberMegaChatInputThemeColors(
+                        themeSpec = waveThemeSpec,
+                        isOwner = userProfile.isOwner,
+                        isDarkMode = isDarkMode
+                    )
                     com.example.ui.components.WaveComposerInputBar(
                         scopeKey = wave.id,
                         text = adminPostText,
@@ -7392,6 +7404,7 @@ fun WaveRoomFullScreen(
                         placeholder = "Update surfers...",
                         isDarkMode = isDarkMode,
                         isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                        themeColors = waveInputThemeColors,
                         voiceRecorder = voiceRecorder,
                         isRecordingVoiceNote = isRecordingVoiceNote,
                         onIsRecordingVoiceNoteChange = { isRecordingVoiceNote = it },
@@ -7719,11 +7732,24 @@ fun WaveRoomFullScreen(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
+            val waveVideoThemeSpec = remember(userProfile.chatBackgroundId, userProfile.chatTheme, userProfile.verifiedUntil, userProfile.isOwner) {
+                com.example.ui.theme.MegaAppearanceCatalog.resolveEffectiveTheme(
+                    savedThemeId = userProfile.chatBackgroundId.ifBlank { userProfile.chatTheme },
+                    isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(userProfile),
+                    isOwner = userProfile.isOwner
+                )
+            }
+            val waveVideoAccent = com.example.ui.components.rememberMegaChatInputThemeColors(
+                themeSpec = waveVideoThemeSpec,
+                isOwner = userProfile.isOwner,
+                isDarkMode = isDarkMode
+            ).iconAccent
             VideoNoteRecordingOverlay(
                 isDarkMode = isDarkMode,
                 isLocked = isVideoRecordingLocked,
                 dragX = videoRecordingDragX,
                 dragY = videoRecordingDragY,
+                accentColor = waveVideoAccent,
                 hasCameraPermission = hasCameraPerm,
                 hasAudioPermission = hasAudioPerm,
                 stopAndSendTrigger = videoNoteStopTrigger,

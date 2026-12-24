@@ -162,7 +162,7 @@ fun OwnerOfficialManagementScreen(
                     ).onSuccess { saved ->
                         onSettingsUpdated(saved)
                     }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "Failed to save theme", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to save theme"), Toast.LENGTH_LONG).show()
                     }
                 }
             },
@@ -176,7 +176,7 @@ fun OwnerOfficialManagementScreen(
                     ).onSuccess { saved ->
                         onSettingsUpdated(saved)
                     }.onFailure { err ->
-                        Toast.makeText(context, err.message ?: "Failed to save bubble", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to save bubble"), Toast.LENGTH_LONG).show()
                     }
                 }
             },
@@ -205,13 +205,15 @@ fun OwnerOfficialManagementScreen(
                         onProfileUpdated(updated)
                         Toast.makeText(context, "Official avatar updated", Toast.LENGTH_SHORT).show()
                     }.onFailure { err ->
-                        avatarError = err.message
-                        Toast.makeText(context, err.message ?: "Could not save avatar URL", Toast.LENGTH_LONG).show()
+                        val safeErr = com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Could not save avatar URL")
+                        avatarError = safeErr
+                        Toast.makeText(context, safeErr, Toast.LENGTH_LONG).show()
                     }
                 }
                 .onFailure { err ->
-                    avatarError = err.message
-                    Toast.makeText(context, err.message ?: "Avatar upload failed", Toast.LENGTH_LONG).show()
+                    val safeErr = com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Avatar upload failed")
+                    avatarError = safeErr
+                    Toast.makeText(context, safeErr, Toast.LENGTH_LONG).show()
                 }
             isUploadingAvatar = false
         }
@@ -360,7 +362,7 @@ fun OwnerOfficialManagementScreen(
                                         onProfileUpdated(updated)
                                         Toast.makeText(context, "Official profile saved", Toast.LENGTH_SHORT).show()
                                     }.onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "Failed to save profile", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to save profile"), Toast.LENGTH_LONG).show()
                                     }
                                     isSavingProfile = false
                                 }
@@ -537,7 +539,7 @@ fun OwnerOfficialManagementScreen(
                                         onSettingsUpdated(saved)
                                         Toast.makeText(context, "Official settings saved", Toast.LENGTH_SHORT).show()
                                     }.onFailure { err ->
-                                        Toast.makeText(context, err.message ?: "Failed to save settings", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to save settings"), Toast.LENGTH_LONG).show()
                                     }
                                     isSavingSettings = false
                                 }

@@ -20,9 +20,13 @@ class MegaApplication : Application(), ImageLoaderFactory {
             val apps = FirebaseApp.getApps(this)
             if (apps.isEmpty()) {
                 val initialized = FirebaseApp.initializeApp(this)
-                Log.i("PUSH_REG", "FirebaseApp initialized in MegaApplication: success=${initialized != null}")
+                if (initialized != null) {
+                    Log.i("PUSH_REG", "FirebaseApp initialized in MegaApplication: initialized_now")
+                } else {
+                    Log.e("PUSH_REG", "FirebaseApp initialized in MegaApplication: config_resources_missing")
+                }
             } else {
-                Log.i("PUSH_REG", "FirebaseApp already initialized in MegaApplication (count=${apps.size})")
+                Log.i("PUSH_REG", "FirebaseApp already_initialized in MegaApplication (count=${apps.size})")
             }
         } catch (t: Throwable) {
             Log.e("PUSH_REG", "FirebaseApp init failed in MegaApplication (${t::class.java.name}): ${t.message}", t)

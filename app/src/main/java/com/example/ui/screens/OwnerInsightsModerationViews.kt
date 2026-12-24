@@ -368,7 +368,7 @@ internal fun OwnerWaveMonitorView(
                                     Toast.makeText(context, "Wave suspended (${selectedDuration.first})", Toast.LENGTH_SHORT).show()
                                 },
                                 onFailure = { err ->
-                                    Toast.makeText(context, err.message ?: "Failed to suspend wave", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to suspend wave"), Toast.LENGTH_LONG).show()
                                 }
                             )
                             actionBusy = false
@@ -440,7 +440,7 @@ internal fun OwnerWaveMonitorView(
                                     Toast.makeText(context, "Wave unsuspended & appeal approved", Toast.LENGTH_SHORT).show()
                                 },
                                 onFailure = { err ->
-                                    Toast.makeText(context, err.message ?: "Failed to approve appeal", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to approve appeal"), Toast.LENGTH_LONG).show()
                                 }
                             )
                             actionBusy = false
@@ -508,7 +508,7 @@ internal fun OwnerWaveMonitorView(
                                     Toast.makeText(context, "Appeal rejected", Toast.LENGTH_SHORT).show()
                                 },
                                 onFailure = { err ->
-                                    Toast.makeText(context, err.message ?: "Failed to reject appeal", Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to reject appeal"), Toast.LENGTH_LONG).show()
                                 }
                             )
                             actionBusy = false
@@ -682,7 +682,7 @@ internal fun OwnerWaveMonitorView(
                                                     Toast.makeText(context, "Wave unsuspended", Toast.LENGTH_SHORT).show()
                                                 },
                                                 onFailure = { err ->
-                                                    Toast.makeText(context, err.message ?: "Failed to unsuspend", Toast.LENGTH_LONG).show()
+                                                    Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to unsuspend"), Toast.LENGTH_LONG).show()
                                                 }
                                             )
                                             actionBusy = false
@@ -1623,7 +1623,7 @@ internal fun OwnerWarningsAndAppealsView(
                                                         Toast.makeText(context, "Appeal accepted", Toast.LENGTH_SHORT).show()
                                                         load()
                                                     },
-                                                    onFailure = { Toast.makeText(context, it.message ?: "Failed", Toast.LENGTH_SHORT).show() }
+                                                    onFailure = { Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(it, "Failed"), Toast.LENGTH_SHORT).show() }
                                                 )
                                             }
                                         },
@@ -1638,7 +1638,7 @@ internal fun OwnerWarningsAndAppealsView(
                                                         Toast.makeText(context, "Appeal rejected", Toast.LENGTH_SHORT).show()
                                                         load()
                                                     },
-                                                    onFailure = { Toast.makeText(context, it.message ?: "Failed", Toast.LENGTH_SHORT).show() }
+                                                    onFailure = { Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(it, "Failed"), Toast.LENGTH_SHORT).show() }
                                                 )
                                             }
                                         },
@@ -1653,7 +1653,7 @@ internal fun OwnerWarningsAndAppealsView(
                                                         Toast.makeText(context, "Reply saved", Toast.LENGTH_SHORT).show()
                                                         load()
                                                     },
-                                                    onFailure = { Toast.makeText(context, it.message ?: "Failed", Toast.LENGTH_SHORT).show() }
+                                                    onFailure = { Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(it, "Failed"), Toast.LENGTH_SHORT).show() }
                                                 )
                                             }
                                         },

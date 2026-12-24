@@ -333,7 +333,7 @@ fun OfficialChatRoomScreen(
                 if (clearDraftOnSuccess && body.isNotBlank() && inputText.isBlank()) {
                     inputText = body
                 }
-                Toast.makeText(context, err.message ?: "Failed to send announcement", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to send announcement"), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -374,7 +374,7 @@ fun OfficialChatRoomScreen(
                 pendingScrollAfterSend = true
                 sendScrollTrigger++
             }.onFailure { err ->
-                Toast.makeText(context, err.message ?: "Failed to send announcement", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to send announcement"), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1482,7 +1482,8 @@ fun OfficialChatRoomScreen(
                     durationSec = durationSeconds.coerceAtLeast(1)
                 )
             },
-            modifier = Modifier.fillMaxSize().zIndex(15f)
+            modifier = Modifier.fillMaxSize().zIndex(15f),
+            accentColor = inputThemeColors.iconAccent
         )
     }
 
@@ -1786,7 +1787,7 @@ fun OfficialChatRoomScreen(
                     scope.launch {
                         onDeleteAnnouncement(captured)
                             .onFailure { err ->
-                                Toast.makeText(context, err.message ?: "Delete failed", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Delete failed"), Toast.LENGTH_LONG).show()
                             }
                     }
                 }) { Text("Delete", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold) }

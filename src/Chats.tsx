@@ -660,7 +660,7 @@ export default function Chats() {
   }
 
   const activeUsername = currentUser?.username || selectedUser.username || 'user';
-  const qrUrlValue = `https://megachatgo.vercel.app/@${activeUsername.replace('@', '')}`;
+  const qrUrlValue = `https://megachat-go.vercel.app/@${activeUsername.replace('@', '')}`;
 
   return (
     <div style={{

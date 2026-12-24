@@ -134,7 +134,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ProfileQrCodeHelper {
 
-    private const val QR_HOST_PREFIX = "https://megachatgo.vercel.app/"
+    private const val QR_HOST_PREFIX = "https://megachat-go.vercel.app/"
     private val VALID_USERNAME_REGEX = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
     /**
@@ -146,7 +146,7 @@ object ProfileQrCodeHelper {
     }
 
     /**
-     * Builds canonical link `https://megachatgo.vercel.app/@username` with 1x `@` ONLY.
+     * Builds canonical link `https://megachat-go.vercel.app/@username` with 1x `@` ONLY.
      */
     fun buildProfileQrLink(usernameOrHandle: String?): String {
         val atHandle = normalizeSingleAtHandle(usernameOrHandle)
@@ -155,7 +155,7 @@ object ProfileQrCodeHelper {
 
     /**
      * Reads `profile_qr_link` from DB if present (sanitizing any accidental `@@`),
-     * otherwise generates canonical `https://megachatgo.vercel.app/@username`.
+     * otherwise generates canonical `https://megachat-go.vercel.app/@username`.
      */
     fun normalizeProfileQrLink(dbLink: String?, fallbackUsername: String?): String {
         val trimmed = dbLink.orEmpty().trim()

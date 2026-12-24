@@ -2456,7 +2456,7 @@ fun ChatRoomScreen(
                                                 .size(10.dp)
                                                 .alpha(if (isVoiceRecordingPaused) 0.45f else pulseAlpha)
                                                 .clip(CircleShape)
-                                                .background(DeepPurplePrimary)
+                                                .background(inputThemeColors.iconAccent)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
@@ -2480,7 +2480,7 @@ fun ChatRoomScreen(
                                                         .weight(1f)
                                                         .height((6f + amp * 20f).dp)
                                                         .clip(RoundedCornerShape(2.dp))
-                                                        .background(DeepPurplePrimary.copy(alpha = 0.85f))
+                                                        .background(inputThemeColors.iconAccent.copy(alpha = 0.85f))
                                                 )
                                             }
                                         }
@@ -2488,8 +2488,8 @@ fun ChatRoomScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     LinearProgressIndicator(
                                         progress = { ((recordingSeconds % 60).toFloat() / 60f).coerceIn(0.06f, 1f) },
-                                        color = DeepPurplePrimary,
-                                        trackColor = DeepPurplePrimary.copy(alpha = 0.18f),
+                                        color = inputThemeColors.iconAccent,
+                                        trackColor = inputThemeColors.iconAccent.copy(alpha = 0.18f),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(3.dp)
@@ -2538,7 +2538,7 @@ fun ChatRoomScreen(
                                                     }
                                                 },
                                                 color = if (!isVoiceRecordingPaused) {
-                                                    DeepPurplePrimary.copy(alpha = 0.16f)
+                                                    inputThemeColors.iconAccent.copy(alpha = 0.16f)
                                                 } else {
                                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                                 },
@@ -2551,7 +2551,7 @@ fun ChatRoomScreen(
                                                     Icon(
                                                         imageVector = Icons.Filled.Pause,
                                                         contentDescription = "Pause recording",
-                                                        tint = if (!isVoiceRecordingPaused) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                        tint = if (!isVoiceRecordingPaused) inputThemeColors.iconAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                                         modifier = Modifier.size(22.dp)
                                                     )
                                                 }
@@ -2563,7 +2563,7 @@ fun ChatRoomScreen(
                                                     }
                                                 },
                                                 color = if (isVoiceRecordingPaused) {
-                                                    DeepPurplePrimary.copy(alpha = 0.16f)
+                                                    inputThemeColors.iconAccent.copy(alpha = 0.16f)
                                                 } else {
                                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                                 },
@@ -2576,7 +2576,7 @@ fun ChatRoomScreen(
                                                     Icon(
                                                         imageVector = Icons.Filled.PlayArrow,
                                                         contentDescription = "Resume recording",
-                                                        tint = if (isVoiceRecordingPaused) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                        tint = if (isVoiceRecordingPaused) inputThemeColors.iconAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                                         modifier = Modifier.size(22.dp)
                                                     )
                                                 }
@@ -2626,7 +2626,7 @@ fun ChatRoomScreen(
                                         color = MaterialTheme.colorScheme.surface,
                                         shape = RoundedCornerShape(22.dp),
                                         shadowElevation = 6.dp,
-                                        border = BorderStroke(1.2.dp, DeepPurplePrimary.copy(alpha = 0.6f)),
+                                        border = BorderStroke(1.2.dp, inputThemeColors.iconAccent.copy(alpha = 0.6f)),
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .padding(end = 10.dp)
@@ -2639,12 +2639,12 @@ fun ChatRoomScreen(
                                             Icon(
                                                 imageVector = Icons.Filled.Lock,
                                                 contentDescription = "Swipe up to lock recording",
-                                                tint = DeepPurplePrimary,
+                                                tint = inputThemeColors.iconAccent,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
                                                 text = "↑",
-                                                color = DeepPurplePrimary,
+                                                color = inputThemeColors.iconAccent,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -2700,7 +2700,7 @@ fun ChatRoomScreen(
                                                             .size(10.dp)
                                                             .alpha(pulseAlpha)
                                                             .clip(CircleShape)
-                                                            .background(DeepPurplePrimary)
+                                                            .background(inputThemeColors.iconAccent)
                                                     )
                                                     Spacer(modifier = Modifier.width(8.dp))
                                                     Text(
@@ -2724,7 +2724,7 @@ fun ChatRoomScreen(
                                                                     .weight(1f)
                                                                     .height((4f + amp * 16f).dp)
                                                                     .clip(RoundedCornerShape(2.dp))
-                                                                    .background(DeepPurplePrimary)
+                                                                    .background(inputThemeColors.iconAccent)
                                                             )
                                                         }
                                                     }
@@ -2732,7 +2732,7 @@ fun ChatRoomScreen(
                                                     val cancelShift = (recordingDragX * 0.35f).roundToInt().coerceIn(-48, 0)
                                                     Text(
                                                         text = "◀ Cancel",
-                                                        color = if (recordingDragX < -50f) Color(0xFFEF4444) else DeepPurplePrimary,
+                                                        color = if (recordingDragX < -50f) Color(0xFFEF4444) else inputThemeColors.iconAccent,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         modifier = Modifier.offset { IntOffset(cancelShift, 0) }
@@ -2741,8 +2741,8 @@ fun ChatRoomScreen(
                                                 Spacer(modifier = Modifier.height(4.dp))
                                                 LinearProgressIndicator(
                                                     progress = { ((recordingSeconds % 60).toFloat() / 60f).coerceIn(0.06f, 1f) },
-                                                    color = DeepPurplePrimary,
-                                                    trackColor = DeepPurplePrimary.copy(alpha = 0.18f),
+                                                    color = inputThemeColors.iconAccent,
+                                                    trackColor = inputThemeColors.iconAccent.copy(alpha = 0.18f),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(2.5.dp)
@@ -3100,9 +3100,9 @@ fun ChatRoomScreen(
                                         Surface(
                                             color = Color.Transparent,
                                             shape = CircleShape,
-                                            shadowElevation = if (isRecordingVoiceNote) 4.dp else 0.dp,
+                                            shadowElevation = 0.dp,
                                             border = if (isRecordingVoiceNote) {
-                                                BorderStroke(2.5.dp, SoftPurpleTint)
+                                                BorderStroke(2.dp, inputThemeColors.iconAccent.copy(alpha = 0.45f))
                                             } else null,
                                             modifier = Modifier
                                                 .size(48.dp)
@@ -3370,7 +3370,8 @@ fun ChatRoomScreen(
                 },
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(10f)
+                    .zIndex(10f),
+                accentColor = inputThemeColors.iconAccent
             )
         }
 

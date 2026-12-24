@@ -808,8 +808,8 @@ fun WaveComposerInputBar(
                         Surface(
                             color = Color.Transparent,
                             shape = CircleShape,
-                            shadowElevation = if (isRecordingVoiceNote) 8.dp else 3.dp,
-                            border = if (isRecordingVoiceNote) BorderStroke(2.5.dp, SoftPurpleTint) else null,
+                            shadowElevation = 0.dp,
+                            border = if (isRecordingVoiceNote) BorderStroke(2.dp, accentColor.copy(alpha = 0.45f)) else null,
                             modifier = Modifier
                                 .size(48.dp)
                                 .scale(if (isRecordingVoiceNote) 1.18f else 1f)

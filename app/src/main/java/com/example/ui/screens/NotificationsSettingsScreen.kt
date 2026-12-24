@@ -186,27 +186,69 @@ fun NotificationsSettingsScreen(
         }
     }
 
-    val updateSetting: (String, Boolean) -> Unit = { column, nextVal ->
-        when (column) {
-            "notif_messages" -> notifMessages = nextVal
-            "notif_calls" -> notifCalls = nextVal
-            "notif_live" -> notifLive = nextVal
-            "notif_likes" -> notifLikes = nextVal
-            "notif_comments" -> notifComments = nextVal
-            "notif_follows" -> notifFollows = nextVal
-            "notif_reposts" -> notifReposts = nextVal
+    val updateSetting: (String, Boolean) -> Unit = updateSetting@{ column, nextVal ->
+        val prevVal = when (column) {
+            "notif_messages" -> notifMessages
+            "notif_calls" -> notifCalls
+            "notif_live" -> notifLive
+            "notif_likes" -> notifLikes
+            "notif_comments" -> notifComments
+            "notif_follows" -> notifFollows
+            "notif_reposts" -> notifReposts
+            else -> !nextVal
         }
-        asyncPrefs.edit().putBoolean(column, nextVal).apply()
+        val applyLocal: (Boolean) -> Unit = { value ->
+            when (column) {
+                "notif_messages" -> notifMessages = value
+                "notif_calls" -> notifCalls = value
+                "notif_live" -> notifLive = value
+                "notif_likes" -> notifLikes = value
+                "notif_comments" -> notifComments = value
+                "notif_follows" -> notifFollows = value
+                "notif_reposts" -> notifReposts = value
+            }
+            asyncPrefs.edit().putBoolean(column, value).apply()
+        }
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val isOnline = if (cm != null) {
+            val net = cm.activeNetwork
+            net != null && cm.getNetworkCapabilities(net)
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        } else {
+            true
+        }
+        if (!isOnline) {
+            android.widget.Toast.makeText(
+                context,
+                SupabaseClient.NO_INTERNET_MESSAGE,
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return@updateSetting
+        }
+
+        applyLocal(nextVal)
 
         coroutineScope.launch(Dispatchers.IO) {
             val meId = resolveCurrentUserId()
             if (meId.isNotBlank()) {
-                runCatching {
+                val res = runCatching {
                     SupabaseClient.from("profiles").update(mapOf(column to nextVal)) {
                         filter { eq("id", meId) }
                     }
-                }.onFailure { e ->
-                    Log.e("NotificationsSettings", "Failed to update $column=$nextVal for $meId: ${e.message}")
+                }
+                if (!res.getOrDefault(false)) {
+                    res.exceptionOrNull()?.let { e ->
+                        Log.e("NotificationsSettings", "Failed to update $column=$nextVal for $meId: ${e.message}")
+                    }
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        applyLocal(prevVal)
+                        android.widget.Toast.makeText(
+                            context,
+                            SupabaseClient.sanitizeAuthErrorForUi(res.exceptionOrNull(), SupabaseClient.NO_INTERNET_MESSAGE),
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
         }

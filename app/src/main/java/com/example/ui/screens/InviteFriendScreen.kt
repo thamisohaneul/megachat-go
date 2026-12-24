@@ -84,19 +84,19 @@ private data class SocialShareApp(
 
 /**
  * Builds the logged-in user's real invite and account deep-link:
- * `https://megachatgo.vercel.app/@username` (strictly 1x `@` only).
+ * `https://megachat-go.vercel.app/@username` (strictly 1x `@` only).
  */
 fun buildLoggedAccountShareLink(profile: UserProfileState): String {
     val clean = profile.handle.removePrefix("@").trim().ifBlank {
         profile.name.trim().lowercase().replace("[^a-z0-9_]+".toRegex(), "_").ifBlank { "user" }
     }
-    return "https://megachatgo.vercel.app/@$clean"
+    return "https://megachat-go.vercel.app/@$clean"
 }
 
 /**
  * Modern Rebuilt Invite a Friend screen for MegaChat Go V1:
  * - Top: Big illustration / icon + "Invite friends to MegaChat Go" + "Share MegaChat Go with friends and connect together!"
- * - Middle: Card with logged-in user's real link: `https://megachatgo.vercel.app/@username` (1x `@` only).
+ * - Middle: Card with logged-in user's real link: `https://megachat-go.vercel.app/@username` (1x `@` only).
  * - Action Buttons: [Copy Link], [Share via...] (system share sheet), [Invite via Contacts] (PickContact()).
  * - Bottom: Social apps list (WhatsApp, Facebook, Instagram, Telegram, X, SMS) with pre-filled link & safe chooser fallback.
  */

@@ -400,7 +400,7 @@
             <canvas id="qr-canvas" width="180" height="180"></canvas>
             <div class="qr-center-avatar" id="qr-center-avatar">MG</div>
           </div>
-          <div class="qr-url-text" id="qr-url-text">https://megachatgo.vercel.app/@username</div>
+          <div class="qr-url-text" id="qr-url-text">https://megachat-go.vercel.app/@username</div>
         </div>
       </div>
 
@@ -479,7 +479,7 @@
     }
 
     const currentUsername = resolveUsername();
-    const qrUrl = "https://megachatgo.vercel.app/@" + currentUsername;
+    const qrUrl = "https://megachat-go.vercel.app/@" + currentUsername;
 
     // Update Profile UI
     const formattedName = currentUsername.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');

@@ -438,7 +438,11 @@ fun PrivacySettingsScreen(
                                 com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(profile.id, prev)
                                 com.example.cache.SmartMediaCacheManager.clearAvatarCache(privacyContext, profile.id)
                                 onUpdateProfilePicPrivacy(prev, localExcludedProfilePicIds)
-                                Toast.makeText(privacyContext, err.message ?: "Failed to save privacy", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    privacyContext,
+                                    com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to save privacy"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                     }
                 },
@@ -470,7 +474,10 @@ fun PrivacySettingsScreen(
                             onUpdateProfilePicPrivacy(prevOpt, prevSet)
                             Toast.makeText(
                                 privacyContext,
-                                exclRes.exceptionOrNull()?.message ?: savePriv.exceptionOrNull()?.message ?: "Could not update exclusions",
+                                com.example.network.SupabaseClient.sanitizeAuthErrorForUi(
+                                    exclRes.exceptionOrNull() ?: savePriv.exceptionOrNull(),
+                                    "Could not update exclusions"
+                                ),
                                 Toast.LENGTH_SHORT
                             ).show()
                         }

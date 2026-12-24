@@ -2616,7 +2616,7 @@ fun ProfileScreen(
                                     isProfileBlockedByMeLocal = true
                                     android.widget.Toast.makeText(context, "Blocked $targetHandle", android.widget.Toast.LENGTH_SHORT).show()
                                 }.onFailure { err ->
-                                    android.widget.Toast.makeText(context, "Failed to block: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to block user"), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
@@ -2648,7 +2648,7 @@ fun ProfileScreen(
                                     isProfileBlockedByMeLocal = false
                                     android.widget.Toast.makeText(context, "Unblocked $targetHandle", android.widget.Toast.LENGTH_SHORT).show()
                                 }.onFailure { err ->
-                                    android.widget.Toast.makeText(context, "Failed to unblock: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                    android.widget.Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to unblock user"), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }
                         },
@@ -4128,7 +4128,7 @@ fun ProfileScreen(
                 res.onFailure { err ->
                     profilePicLikedByMe = prevLiked
                     profilePicLikesCount = prevCount
-                    Toast.makeText(context, err.message ?: "Could not update like", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, com.example.network.SupabaseClient.sanitizeAuthErrorForUi(err, "Could not update like"), Toast.LENGTH_SHORT).show()
                 }
             }
         }

@@ -11071,7 +11071,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "country" to country,
                     "gender" to gender,
                     "dob" to dobForDB,
-                    "public_key" to pub
+                    "public_key" to pub,
+                    "theme_mode" to "light"
                 )
                 if (com.example.network.MediaUploadOptimizer.isValidPublicSupabaseMediaUrl(publicAvatarUrl)) {
                     profileMap["avatar_url"] = publicAvatarUrl
@@ -11150,7 +11151,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     country = country,
                     avatarResName = "",
                     customAvatarUri = publicAvatarUrl,
-                    isDarkMode = previousTheme.isDarkMode,
+                    isDarkMode = false,
                     selectedCountry = country,
                     selectedCountryIso = previousTheme.selectedCountryIso,
                     appLanguageCode = previousTheme.appLanguageCode,
@@ -11159,6 +11160,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     qrUpdatedAt = resolvedQrUpdatedAt,
                     isAuthenticated = true
                 )
+                prefs.edit()
+                    .putBoolean(KEY_DARK_MODE, false)
+                    .putBoolean(KEY_THEME_MODE_PENDING, false)
+                    .commit()
                 _userProfile.value = newProfileState
                 persistUserProfile(newProfileState)
                 refreshMegaAiQuota(userId)
@@ -11791,7 +11796,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { e ->
                 Log.e("MEGA_PROFILE", "Failed to upload/save cover photo: ${e.message}", e)
                 withContext(Dispatchers.Main) {
-                    showToast("Cover upload failed: ${e.message ?: "Unknown error"}")
+                    showToast(SupabaseClient.sanitizeAuthErrorForUi(e, "Cover upload failed. Please try again."))
                 }
             }
         }
@@ -12034,22 +12039,45 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDarkMode(isDark: Boolean) {
+        val prevDark = _userProfile.value.isDarkMode
+        val uidSnapshot = _userProfile.value.id
+        val needsRemoteSync = uidSnapshot.isNotBlank() && SupabaseClient.isValidUuid(uidSnapshot)
+        if (needsRemoteSync && !hasActiveInternetConnection()) {
+            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+            return
+        }
         prefs.edit()
             .putBoolean(KEY_DARK_MODE, isDark)
-            .putBoolean(KEY_THEME_MODE_PENDING, true)
+            .putBoolean(KEY_THEME_MODE_PENDING, needsRemoteSync)
             .commit()
         _userProfile.update {
             val updated = it.copy(isDarkMode = isDark)
             persistUserProfile(updated)
             updated
         }
-        val uidSnapshot = _userProfile.value.id
-        viewModelScope.launch(Dispatchers.IO) {
-            val uid = resolveValidSupabaseUserIdOrNull() ?: uidSnapshot
-            if (uid.isNotBlank() && SupabaseClient.isValidUuid(uid) && hasActiveInternetConnection()) {
-                val ok = SupabaseClient.updateProfileThemeMode(uid, if (isDark) "dark" else "light")
+        if (needsRemoteSync) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val uid = resolveValidSupabaseUserIdOrNull() ?: uidSnapshot
+                val ok = if (uid.isNotBlank() && SupabaseClient.isValidUuid(uid) && hasActiveInternetConnection()) {
+                    SupabaseClient.updateProfileThemeMode(uid, if (isDark) "dark" else "light")
+                } else {
+                    false
+                }
                 if (ok && _userProfile.value.isDarkMode == isDark) {
                     prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
+                } else if (!ok) {
+                    prefs.edit()
+                        .putBoolean(KEY_DARK_MODE, prevDark)
+                        .putBoolean(KEY_THEME_MODE_PENDING, false)
+                        .commit()
+                    _userProfile.update {
+                        val reverted = it.copy(isDarkMode = prevDark)
+                        persistUserProfile(reverted)
+                        reverted
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+                    }
                 }
             }
         }
@@ -12677,7 +12705,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         map + (announcementId to prevCount)
                     }
                     withContext(Dispatchers.Main) {
-                        showToast(err.message ?: "Could not save forward count")
+                        showToast(SupabaseClient.sanitizeAuthErrorForUi(err, "Could not save forward count"))
                     }
                 }
             }
@@ -13063,6 +13091,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setGhostMode(enabled: Boolean) {
+        val prevGhost = _userProfile.value.ghostMode
+        if (!hasActiveInternetConnection()) {
+            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+            return
+        }
         lastGhostModeToggleAtMs = System.currentTimeMillis()
         _userProfile.update {
             val updated = it.copy(ghostMode = enabled, hideReadReceipts = false)
@@ -13074,14 +13107,26 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 ?: runCatching { ensureAndGetUserId() }.getOrNull()
                 ?: return@launch
             if (!SupabaseClient.isValidUuid(userId)) return@launch
-            runCatching {
+            val result = runCatching {
                 SupabaseClient.from("profiles").update(
                     mapOf("ghost_mode" to enabled)
                 ) {
                     filter { eq("id", userId) }
                 }
-            }.onFailure { e ->
-                Log.e("MegaViewModel", "Failed to update ghost_mode=$enabled for $userId: ${e.message}")
+            }
+            val saved = result.getOrDefault(false)
+            if (!saved) {
+                result.exceptionOrNull()?.let { e ->
+                    Log.e("MegaViewModel", "Failed to update ghost_mode=$enabled for $userId: ${e.message}")
+                }
+                _userProfile.update {
+                    val reverted = it.copy(ghostMode = prevGhost, hideReadReceipts = false)
+                    persistUserProfile(reverted)
+                    reverted
+                }
+                withContext(Dispatchers.Main) {
+                    showToast(SupabaseClient.sanitizeAuthErrorForUi(result.exceptionOrNull(), SupabaseClient.NO_INTERNET_MESSAGE))
+                }
             }
         }
     }
@@ -13163,9 +13208,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         option: AudiencePrivacyOption,
         excludedPeepIds: Set<String> = _userProfile.value.excludedProfilePicPeepIds
     ) {
+        val prevOption = _userProfile.value.profilePicPrivacy
+        val prevExcluded = _userProfile.value.excludedProfilePicPeepIds
         val normalizedOption = if (option == AudiencePrivacyOption.CONVERSATIONAL_PEEPS) {
             AudiencePrivacyOption.PEEPS
         } else option
+        val uid = _userProfile.value.id
+        if (uid.isNotBlank() && SupabaseClient.isValidUuid(uid) && !hasActiveInternetConnection()) {
+            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+            return
+        }
         _userProfile.update {
             val updated = it.copy(
                 profilePicPrivacy = normalizedOption,
@@ -13174,13 +13226,25 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             persistUserProfile(updated)
             updated
         }
-        val uid = _userProfile.value.id
         if (uid.isNotBlank()) {
             com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(uid, normalizedOption)
             com.example.cache.SmartMediaCacheManager.clearAvatarCache(getApplication(), uid)
             com.example.ui.components.MegaNotificationHelper.clearAvatarBitmapCache()
             viewModelScope.launch {
-                com.example.network.ProfilePrivacyAndLikesApi.saveProfilePicturePrivacy(uid, normalizedOption)
+                val res = com.example.network.ProfilePrivacyAndLikesApi.saveProfilePicturePrivacy(uid, normalizedOption)
+                res.onFailure { err ->
+                    _userProfile.update {
+                        val reverted = it.copy(
+                            profilePicPrivacy = prevOption,
+                            excludedProfilePicPeepIds = prevExcluded
+                        )
+                        persistUserProfile(reverted)
+                        reverted
+                    }
+                    com.example.network.ProfilePicturePrivacyRegistry.updateOwnerPrivacy(uid, prevOption)
+                    com.example.cache.SmartMediaCacheManager.clearAvatarCache(getApplication(), uid)
+                    showToast(SupabaseClient.sanitizeAuthErrorForUi(err, SupabaseClient.NO_INTERNET_MESSAGE))
+                }
             }
         }
     }
@@ -13259,57 +13323,123 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDataSaverEnabled(enabled: Boolean) {
+        val prev = _userProfile.value.isDataSaverEnabled
+        val uid = _userProfile.value.id
+        val needsRemote = uid.isNotBlank() && SupabaseClient.isValidUuid(uid)
+        if (needsRemote && !hasActiveInternetConnection()) {
+            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+            return
+        }
         _userProfile.update {
             val updated = it.copy(isDataSaverEnabled = enabled)
             persistUserProfile(updated)
             updated
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val uid = _userProfile.value.id
-            if (uid.isNotBlank()) {
-                runCatching {
+        if (needsRemote) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = runCatching {
                     SupabaseClient.update("profiles", uid, mapOf("data_saver" to enabled))
                 }
+                if (res.getOrDefault(false)) {
+                    withContext(Dispatchers.Main) {
+                        showToast(
+                            if (enabled) "Data Saver ON • Compresses photos to save data"
+                            else "Data Saver OFF • Quality photos enabled"
+                        )
+                    }
+                } else {
+                    _userProfile.update {
+                        val reverted = it.copy(isDataSaverEnabled = prev)
+                        persistUserProfile(reverted)
+                        reverted
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(SupabaseClient.sanitizeAuthErrorForUi(res.exceptionOrNull(), SupabaseClient.NO_INTERNET_MESSAGE))
+                    }
+                }
             }
+        } else {
+            showToast(
+                if (enabled) "Data Saver ON • Compresses photos to save data"
+                else "Data Saver OFF • Quality photos enabled"
+            )
         }
-        showToast(
-            if (enabled) "Data Saver ON • Compresses photos to save data"
-            else "Data Saver OFF • Quality photos enabled"
-        )
     }
 
     fun setMediaUploadQuality(quality: MediaUploadQuality) {
+        val prev = _userProfile.value.mediaUploadQuality
+        val uid = _userProfile.value.id
+        val needsRemote = uid.isNotBlank() && SupabaseClient.isValidUuid(uid)
+        if (needsRemote && !hasActiveInternetConnection()) {
+            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+            return
+        }
         _userProfile.update {
             val updated = it.copy(mediaUploadQuality = quality)
             persistUserProfile(updated)
             updated
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val uid = _userProfile.value.id
-            if (uid.isNotBlank()) {
-                runCatching {
+        if (needsRemote) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = runCatching {
                     SupabaseClient.update("profiles", uid, mapOf("media_upload_quality" to quality.name))
                 }
+                if (res.getOrDefault(false)) {
+                    withContext(Dispatchers.Main) {
+                        showToast("Media upload quality set to ${quality.label}")
+                    }
+                } else {
+                    _userProfile.update {
+                        val reverted = it.copy(mediaUploadQuality = prev)
+                        persistUserProfile(reverted)
+                        reverted
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(SupabaseClient.sanitizeAuthErrorForUi(res.exceptionOrNull(), SupabaseClient.NO_INTERNET_MESSAGE))
+                    }
+                }
             }
+        } else {
+            showToast("Media upload quality set to ${quality.label}")
         }
-        showToast("Media upload quality set to ${quality.label}")
     }
 
     fun setAutoDownloadQuality(quality: AutoDownloadQuality) {
+        val prev = _userProfile.value.autoDownloadQuality
+        val uid = _userProfile.value.id
+        val needsRemote = uid.isNotBlank() && SupabaseClient.isValidUuid(uid)
+        if (needsRemote && !hasActiveInternetConnection()) {
+            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
+            return
+        }
         _userProfile.update {
             val updated = it.copy(autoDownloadQuality = quality)
             persistUserProfile(updated)
             updated
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val uid = _userProfile.value.id
-            if (uid.isNotBlank()) {
-                runCatching {
+        if (needsRemote) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = runCatching {
                     SupabaseClient.update("profiles", uid, mapOf("auto_download_quality" to quality.name))
                 }
+                if (res.getOrDefault(false)) {
+                    withContext(Dispatchers.Main) {
+                        showToast("Auto download quality set to ${quality.label}")
+                    }
+                } else {
+                    _userProfile.update {
+                        val reverted = it.copy(autoDownloadQuality = prev)
+                        persistUserProfile(reverted)
+                        reverted
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(SupabaseClient.sanitizeAuthErrorForUi(res.exceptionOrNull(), SupabaseClient.NO_INTERNET_MESSAGE))
+                    }
+                }
             }
+        } else {
+            showToast("Auto download quality set to ${quality.label}")
         }
-        showToast("Auto download quality set to ${quality.label}")
     }
 
     fun resetStorageAndDataSettings() {
@@ -15042,7 +15172,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Blocked $label")
                 onResult?.invoke(true)
             }.onFailure { err ->
-                showToast("Failed to block: ${err.message ?: "unknown error"}")
+                showToast(SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to block user. Please try again."))
                 onResult?.invoke(false)
             }
         }
@@ -15083,7 +15213,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Unblocked $label")
                 onResult?.invoke(true)
             }.onFailure { err ->
-                showToast("Failed to unblock: ${err.message ?: "unknown error"}")
+                showToast(SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to unblock user. Please try again."))
                 onResult?.invoke(false)
             }
         }
@@ -17250,7 +17380,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             ).onSuccess {
                 showToast("Wave updated!")
             }.onFailure { err ->
-                showToast(err.message ?: "Failed to update Wave")
+                showToast(SupabaseClient.sanitizeAuthErrorForUi(err, "Failed to update Wave"))
             }
         }
     }
@@ -24284,11 +24414,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showToast(message: String) {
-        _toastMessage.value = message
+        val safeMessage = SupabaseClient.sanitizeToastIfRawError(message)
+        _toastMessage.value = safeMessage
         MegaNotificationHelper.postAppNotification(
             context = getApplication(),
             title = "MegaChat Go",
-            message = message,
+            message = safeMessage,
             showInAppHeadsUp = false
         )
     }

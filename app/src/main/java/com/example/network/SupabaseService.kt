@@ -5326,13 +5326,32 @@ object SupabaseClient {
             val apps = com.google.firebase.FirebaseApp.getApps(ctx)
             if (apps.isEmpty()) {
                 val app = com.google.firebase.FirebaseApp.initializeApp(ctx)
-                val ok = app != null
-                val status = if (ok) "initialized" else "initializeApp_returned_null"
-                Log.i("PUSH_REG", "FirebaseApp initialized: success=$ok")
-                ok to status
+                if (app != null) {
+                    Log.i("PUSH_REG", "FirebaseApp init: initialized_now")
+                    true to "initialized_now"
+                } else {
+                    val res = ctx.resources
+                    val readerPkg = runCatching {
+                        res.getResourcePackageName(com.google.android.gms.common.R.string.common_google_play_services_unknown_issue)
+                    }.getOrNull().orEmpty()
+                    val appPkg = ctx.packageName
+                    val hasAppId = res.getIdentifier("google_app_id", "string", readerPkg) != 0 ||
+                        res.getIdentifier("google_app_id", "string", appPkg) != 0
+                    val hasSenderId = res.getIdentifier("gcm_defaultSenderId", "string", readerPkg) != 0 ||
+                        res.getIdentifier("gcm_defaultSenderId", "string", appPkg) != 0
+                    val hasApiKey = res.getIdentifier("google_api_key", "string", readerPkg) != 0 ||
+                        res.getIdentifier("google_api_key", "string", appPkg) != 0
+                    val hasProjectId = res.getIdentifier("project_id", "string", readerPkg) != 0 ||
+                        res.getIdentifier("project_id", "string", appPkg) != 0
+                    Log.e(
+                        "PUSH_REG",
+                        "FirebaseApp init: config_resources_missing (pkg=$appPkg readerPkg=$readerPkg google_app_id=$hasAppId gcm_defaultSenderId=$hasSenderId google_api_key=$hasApiKey project_id=$hasProjectId)"
+                    )
+                    false to "config_resources_missing"
+                }
             } else {
-                Log.i("PUSH_REG", "FirebaseApp already initialized (apps=${apps.size})")
-                true to "already_initialized(${apps.size})"
+                Log.i("PUSH_REG", "FirebaseApp init: already_initialized (apps=${apps.size})")
+                true to "already_initialized"
             }
         } catch (t: Throwable) {
             val msg = "${t::class.java.simpleName}: ${t.message ?: "init failed"}"
@@ -5499,8 +5518,14 @@ object SupabaseClient {
                 updatePushDebugState(appCtx) {
                     it.copy(
                         stageReached = if (fbOk) "firebase_init_ok" else "firebase_init_failed",
-                        firebaseInitStatus = fbStatus
+                        firebaseInitStatus = fbStatus,
+                        upsertMessage = if (fbOk) it.upsertMessage else fbStatus
                     )
+                }
+                if (!fbOk && explicitToken == null) {
+                    lastPushRegistrationError = "FirebaseApp init failed: $fbStatus"
+                    Log.e("PUSH_REG", "aborting token fetch because FirebaseApp is not initialized ($fbStatus)")
+                    return@withLock false
                 }
 
                 try {
@@ -6150,9 +6175,42 @@ object SupabaseClient {
         Log.w("MEGA_AI", "Blocked direct insert to mega_ai_chats; Edge Function 'megaai' handles persistence.")
     }
 
+    const val NO_INTERNET_MESSAGE = "No Internet connection"
+
+    fun sanitizeToastIfRawError(rawMsg: String): String {
+        val msg = rawMsg.trim()
+        if (msg.isBlank()) return msg
+        val lower = msg.lowercase()
+        val looksLikeRawError = lower.contains("supabase.co") ||
+            lower.contains("unable to resolve host") ||
+            lower.contains("unknownhost") ||
+            lower.contains("connectexception") ||
+            lower.contains("sockettimeout") ||
+            lower.contains("failed to connect") ||
+            lower.contains("connection refused") ||
+            lower.contains("connection reset") ||
+            lower.contains("connection abort") ||
+            lower.contains("no address associated") ||
+            lower.contains("eai_nodata") ||
+            lower.contains("eai_again") ||
+            lower.contains("postgrest") ||
+            lower.contains("java.net.") ||
+            lower.contains("java.io.") ||
+            lower.contains("okhttp") ||
+            lower.contains("ktor") ||
+            lower.contains("sslhandshake") ||
+            lower.contains("exception:") ||
+            lower.contains("stacktrace")
+        return if (looksLikeRawError) {
+            sanitizeAuthErrorMessageForUi(msg, fallback = "Something went wrong. Please try again.")
+        } else {
+            rawMsg
+        }
+    }
+
     fun sanitizeAuthErrorMessageForUi(
         rawMsg: String?,
-        fallback: String = "Check your Internet connection and try again"
+        fallback: String = NO_INTERNET_MESSAGE
     ): String {
         val msg = rawMsg?.trim().orEmpty()
         if (msg.isBlank()) return fallback
@@ -6170,11 +6228,14 @@ object SupabaseClient {
             lower.contains("connection abort") ||
             lower.contains("no address associated") ||
             lower.contains("eai_nodata") ||
+            lower.contains("eai_again") ||
             lower.contains("internet connection") ||
             lower.contains("offline") ||
-            lower.contains("unreachable")
+            lower.contains("unreachable") ||
+            lower.contains("supabase.co") ||
+            lower.contains("sslhandshake")
         if (isNetworkError) {
-            return "Check your Internet connection and try again"
+            return NO_INTERNET_MESSAGE
         }
         return when {
             lower.contains("invalid login credentials") ||
@@ -6207,7 +6268,7 @@ object SupabaseClient {
                 lower.contains("stack") ||
                 lower.contains("://") ||
                 lower.contains("{") -> {
-                Log.w("MEGA_AUTH", "Suppressed technical auth error from UI: $msg")
+                Log.w("MEGA_AUTH", "Suppressed technical error from UI: $msg")
                 fallback
             }
             else -> msg
@@ -6216,16 +6277,18 @@ object SupabaseClient {
 
     fun sanitizeAuthErrorForUi(
         e: Throwable?,
-        fallback: String = "Check your Internet connection and try again"
+        fallback: String = NO_INTERNET_MESSAGE
     ): String {
         if (e == null) return fallback
-        Log.e("MEGA_AUTH", "Auth operation error (hidden from UI): ${e.message}", e)
+        Log.e("MEGA_AUTH", "Operation error (hidden from UI): ${e.message}", e)
         if (e is java.net.UnknownHostException ||
             e is java.net.ConnectException ||
             e is java.net.SocketTimeoutException ||
-            e is java.io.IOException && e !is retrofit2.HttpException
+            e is java.io.InterruptedIOException ||
+            e is javax.net.ssl.SSLException ||
+            (e is java.io.IOException && e !is retrofit2.HttpException)
         ) {
-            return "Check your Internet connection and try again"
+            return NO_INTERNET_MESSAGE
         }
         return sanitizeAuthErrorMessageForUi(e.message, fallback)
     }

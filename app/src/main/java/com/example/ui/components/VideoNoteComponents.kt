@@ -152,7 +152,8 @@ fun VideoNoteRecordingOverlay(
     onRequestPermissions: () -> Unit,
     onCancel: () -> Unit,
     onSend: (filePath: String, durationSeconds: Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    accentColor: Color = DeepPurpleVideoNote
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -486,12 +487,12 @@ fun VideoNoteRecordingOverlay(
                 .padding(top = 18.dp)
         ) {
             Surface(
-                color = if (isDarkMode) Color(0xFF1F1638) else Color(0xFFF3E8FF),
+                color = if (isDarkMode) accentColor.copy(alpha = 0.22f) else accentColor.copy(alpha = 0.12f),
                 shape = RoundedCornerShape(20.dp)
             ) {
                 Text(
                     text = formatVideoNoteDuration(elapsedSeconds),
-                    color = if (isDarkMode) Color.White else DeepPurpleVideoNote,
+                    color = if (isDarkMode) Color.White else accentColor,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier
@@ -538,7 +539,7 @@ fun VideoNoteRecordingOverlay(
                             Icon(
                                 imageVector = Icons.Filled.CameraAlt,
                                 contentDescription = "Enable Camera",
-                                tint = DeepPurpleVideoNote,
+                                tint = accentColor,
                                 modifier = Modifier.size(44.dp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -552,16 +553,16 @@ fun VideoNoteRecordingOverlay(
                     }
                 }
 
-                // Deep Purple progress ring starting strictly at TOP CENTER (12 o'clock = -90f)
+                // Theme-colored progress ring starting strictly at TOP CENTER (12 o'clock = -90f)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val strokePx = 6.dp.toPx()
                     drawCircle(
-                        color = DeepPurpleVideoNote.copy(alpha = 0.20f),
+                        color = accentColor.copy(alpha = 0.20f),
                         style = Stroke(width = strokePx)
                     )
                     if (progressFraction > 0f) {
                         drawArc(
-                            color = DeepPurpleVideoNote,
+                            color = accentColor,
                             startAngle = -90f,
                             sweepAngle = 360f * progressFraction,
                             useCenter = false,
@@ -586,7 +587,7 @@ fun VideoNoteRecordingOverlay(
                     color = if (isDarkMode) Color(0xFF28144D) else Color.White,
                     shape = RoundedCornerShape(22.dp),
                     shadowElevation = 6.dp,
-                    border = BorderStroke(1.2.dp, DeepPurpleVideoNote.copy(alpha = 0.65f)),
+                    border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.65f)),
                     modifier = Modifier
                         .padding(end = 66.dp, bottom = 10.dp)
                         .offset { IntOffset(0, lockShiftPx) }
@@ -599,12 +600,12 @@ fun VideoNoteRecordingOverlay(
                         Icon(
                             imageVector = Icons.Filled.Lock,
                             contentDescription = "Swipe up for free mode",
-                            tint = DeepPurpleVideoNote,
+                            tint = accentColor,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = "↑",
-                            color = DeepPurpleVideoNote,
+                            color = accentColor,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -660,7 +661,7 @@ fun VideoNoteRecordingOverlay(
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(CircleShape)
-                                        .background(DeepPurpleVideoNote)
+                                        .background(accentColor)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
@@ -674,7 +675,7 @@ fun VideoNoteRecordingOverlay(
 
                         Surface(
                             onClick = { triggerSend() },
-                            color = DeepPurpleVideoNote,
+                            color = accentColor,
                             shape = CircleShape,
                             shadowElevation = 4.dp,
                             modifier = Modifier
@@ -748,7 +749,7 @@ fun VideoNoteRecordingOverlay(
                             Icon(
                                 imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                                 contentDescription = if (isPaused) "Resume recording" else "Pause recording",
-                                tint = DeepPurpleVideoNote,
+                                tint = accentColor,
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -757,6 +758,7 @@ fun VideoNoteRecordingOverlay(
                             elapsedSeconds = elapsedSeconds,
                             pulseAlpha = if (isPaused) 1f else pulseAlpha,
                             dragX = 0f,
+                            accentColor = accentColor,
                             showCancel = false,
                             onCancelClick = { triggerDeleteAndCancel() },
                             modifier = Modifier.weight(1f)
@@ -764,7 +766,7 @@ fun VideoNoteRecordingOverlay(
 
                         Surface(
                             onClick = { triggerSend() },
-                            color = DeepPurpleVideoNote,
+                            color = accentColor,
                             shape = CircleShape,
                             shadowElevation = 4.dp,
                             modifier = Modifier
@@ -806,12 +808,13 @@ fun VideoNoteRecordingOverlay(
                             elapsedSeconds = elapsedSeconds,
                             pulseAlpha = pulseAlpha,
                             dragX = dragX,
+                            accentColor = accentColor,
                             onCancelClick = { triggerDeleteAndCancel() },
                             modifier = Modifier.weight(1f)
                         )
 
                         Surface(
-                            color = DeepPurpleVideoNote,
+                            color = accentColor,
                             shape = CircleShape,
                             shadowElevation = 6.dp,
                             modifier = Modifier
@@ -847,6 +850,7 @@ private fun VideoNoteWaveformPill(
     elapsedSeconds: Int,
     pulseAlpha: Float,
     dragX: Float,
+    accentColor: Color = DeepPurpleVideoNote,
     showCancel: Boolean = true,
     onCancelClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -882,7 +886,7 @@ private fun VideoNoteWaveformPill(
                     .size(9.dp)
                     .alpha(pulseAlpha)
                     .clip(CircleShape)
-                    .background(DeepPurpleVideoNote)
+                    .background(accentColor)
             )
             Spacer(modifier = Modifier.width(6.dp))
             // Time "0:03"
@@ -893,7 +897,7 @@ private fun VideoNoteWaveformPill(
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.width(8.dp))
-            // Purple waveform dots
+            // Theme-colored waveform dots
             Row(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -906,7 +910,7 @@ private fun VideoNoteWaveformPill(
                         modifier = Modifier
                             .size(dotSize)
                             .clip(CircleShape)
-                            .background(DeepPurpleVideoNote.copy(alpha = 0.85f))
+                            .background(accentColor.copy(alpha = 0.85f))
                     )
                 }
             }
@@ -922,13 +926,13 @@ private fun VideoNoteWaveformPill(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Cancel",
-                        tint = if (dragX < -50f) Color(0xFFEF4444) else DeepPurpleVideoNote,
+                        tint = if (dragX < -50f) Color(0xFFEF4444) else accentColor,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(2.dp))
                     Text(
                         text = "Cancel",
-                        color = if (dragX < -50f) Color(0xFFEF4444) else DeepPurpleVideoNote,
+                        color = if (dragX < -50f) Color(0xFFEF4444) else accentColor,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
