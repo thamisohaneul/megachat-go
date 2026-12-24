@@ -655,9 +655,84 @@ object SupabaseClient {
     private val tokenRefreshMutex = Mutex()
     private val pushTokenMutex = Mutex()
     private val isPushRegistrationInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var inFlightPushUserId: String? = null
+    private val pushRegistrationScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val lastResumeRegTimeByUser = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val APP_RESUME_THROTTLE_MS = 60_000L
+    private const val PUSH_DEBUG_PREFS = "megachat_push_debug_prefs"
 
     @Volatile
     var lastPushRegistrationError: String? = null
+
+    @Volatile
+    var lastPushHttpCode: Int? = null
+
+    @Volatile
+    var lastPushHttpMessage: String? = null
+
+    data class PushDebugState(
+        val lastSource: String = "none",
+        val stageReached: String = "idle",
+        val sessionStatus: String = "unknown",
+        val firebaseInitStatus: String = "unknown",
+        val tokenLength: Int? = null,
+        val validationResult: String = "none",
+        val upsertHttpCode: Int? = null,
+        val upsertMessage: String = "none",
+        val lastAttemptTimeMs: Long = 0L,
+        val isRunning: Boolean = false
+    )
+
+    private val _pushDebugState = kotlinx.coroutines.flow.MutableStateFlow(PushDebugState())
+    val pushDebugState: kotlinx.coroutines.flow.StateFlow<PushDebugState> = _pushDebugState
+    private val pushDebugLoaded = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun loadPushDebugStateIfNeeded(context: android.content.Context?) {
+        val ctx = context?.applicationContext ?: appContextRef ?: return
+        if (!pushDebugLoaded.compareAndSet(false, true)) return
+        runCatching {
+            val sp = ctx.getSharedPreferences(PUSH_DEBUG_PREFS, android.content.Context.MODE_PRIVATE)
+            val savedLen = sp.getInt("token_length", -1).takeIf { it >= 0 }
+            val savedCode = sp.getInt("upsert_http_code", -1).takeIf { it >= 0 }
+            _pushDebugState.value = PushDebugState(
+                lastSource = sp.getString("last_source", "none").orEmpty().ifBlank { "none" },
+                stageReached = sp.getString("stage_reached", "idle").orEmpty().ifBlank { "idle" },
+                sessionStatus = sp.getString("session_status", "unknown").orEmpty().ifBlank { "unknown" },
+                firebaseInitStatus = sp.getString("firebase_init_status", "unknown").orEmpty().ifBlank { "unknown" },
+                tokenLength = savedLen,
+                validationResult = sp.getString("validation_result", "none").orEmpty().ifBlank { "none" },
+                upsertHttpCode = savedCode,
+                upsertMessage = sp.getString("upsert_message", "none").orEmpty().ifBlank { "none" },
+                lastAttemptTimeMs = sp.getLong("last_attempt_time_ms", 0L),
+                isRunning = false
+            )
+        }
+    }
+
+    private fun updatePushDebugState(
+        context: android.content.Context? = appContextRef,
+        transform: (PushDebugState) -> PushDebugState
+    ) {
+        loadPushDebugStateIfNeeded(context)
+        val updated = transform(_pushDebugState.value)
+        _pushDebugState.value = updated
+        val ctx = context?.applicationContext ?: appContextRef ?: return
+        runCatching {
+            val editor = ctx.getSharedPreferences(PUSH_DEBUG_PREFS, android.content.Context.MODE_PRIVATE).edit()
+            editor.putString("last_source", updated.lastSource)
+            editor.putString("stage_reached", updated.stageReached)
+            editor.putString("session_status", updated.sessionStatus)
+            editor.putString("firebase_init_status", updated.firebaseInitStatus)
+            if (updated.tokenLength != null) editor.putInt("token_length", updated.tokenLength) else editor.remove("token_length")
+            editor.putString("validation_result", updated.validationResult)
+            if (updated.upsertHttpCode != null) editor.putInt("upsert_http_code", updated.upsertHttpCode) else editor.remove("upsert_http_code")
+            editor.putString("upsert_message", updated.upsertMessage)
+            editor.putLong("last_attempt_time_ms", updated.lastAttemptTimeMs)
+            editor.apply()
+        }
+    }
+
     private val appStartStoryCleanupDone = java.util.concurrent.atomic.AtomicBoolean(false)
     private val waveTextIdToRemoteUuid = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val remoteUuidToWaveTextId = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -676,6 +751,7 @@ object SupabaseClient {
     fun initSessionContext(context: android.content.Context) {
         val appCtx = context.applicationContext
         appContextRef = appCtx
+        loadPushDebugStateIfNeeded(appCtx)
         if (currentAccessToken.isNullOrBlank()) {
             restoreSessionForUser(appCtx, EncryptedPrefs(appCtx).get("current_uid"))
         }
@@ -5222,31 +5298,46 @@ object SupabaseClient {
         }
     }
 
-    fun isRealFcmToken(token: String?): Boolean {
+    fun isRealFcmTokenWithReason(token: String?): Pair<Boolean, String> {
         val t = token?.trim().orEmpty()
-        if (t.isBlank()) return false
-        if (t.length < 100) return false
-        if (!t.contains(':')) return false
-        if (!t.contains("APA91b")) return false
+        if (t.isBlank()) return false to "blank"
+        if (t.length < 100) return false to "length < 100 (got ${t.length})"
+        if (!t.contains(':')) return false to "missing ':'"
+        if (!t.contains("APA91b")) return false to "missing 'APA91b'"
         val lower = t.lowercase(Locale.US)
-        if (lower.contains(" ") || lower.contains("\"") || lower.contains("'") || 
-            lower.contains("{") || lower.contains("}") || lower.contains("[") || lower.contains("]") ||
-            lower.contains("null") || lower.contains("undefined") || lower.contains("test") || 
-            lower.contains("placeholder")) {
-            return false
+        val forbidden = listOf(" ", "\"", "'", "{", "}", "[", "]", "null", "undefined", "test", "placeholder")
+        val hit = forbidden.firstOrNull { lower.contains(it) }
+        if (hit != null) {
+            return false to "contains forbidden token/placeholder '$hit'"
         }
-        return true
+        return true to "valid"
     }
 
-    internal fun ensureFirebaseAppInitialized(context: android.content.Context?) {
-        val ctx = context?.applicationContext ?: appContextRef ?: return
-        try {
-            if (com.google.firebase.FirebaseApp.getApps(ctx).isEmpty()) {
+    fun isRealFcmToken(token: String?): Boolean = isRealFcmTokenWithReason(token).first
+
+    internal fun ensureFirebaseAppInitialized(context: android.content.Context?): Pair<Boolean, String> {
+        val ctx = context?.applicationContext ?: appContextRef
+        if (ctx == null) {
+            val msg = "no_context"
+            Log.e("PUSH_REG", "FirebaseApp init failed: $msg")
+            return false to msg
+        }
+        return try {
+            val apps = com.google.firebase.FirebaseApp.getApps(ctx)
+            if (apps.isEmpty()) {
                 val app = com.google.firebase.FirebaseApp.initializeApp(ctx)
-                Log.i("PUSH_REG", "FirebaseApp initialized: success=${app != null}")
+                val ok = app != null
+                val status = if (ok) "initialized" else "initializeApp_returned_null"
+                Log.i("PUSH_REG", "FirebaseApp initialized: success=$ok")
+                ok to status
+            } else {
+                Log.i("PUSH_REG", "FirebaseApp already initialized (apps=${apps.size})")
+                true to "already_initialized(${apps.size})"
             }
         } catch (t: Throwable) {
-            Log.e("PUSH_REG", "FirebaseApp init failed (${t::class.java.name}): ${t.message}", t)
+            val msg = "${t::class.java.simpleName}: ${t.message ?: "init failed"}"
+            Log.e("PUSH_REG", "FirebaseApp init failed ($msg)", t)
+            false to msg
         }
     }
 
@@ -5258,12 +5349,13 @@ object SupabaseClient {
 
     internal suspend fun fetchFcmTokenWithRetry(
         context: android.content.Context? = appContextRef,
-        maxAttempts: Int = 3
+        maxAttempts: Int = 1,
+        timeoutMs: Long = 15_000L
     ): Result<String> {
         ensureFirebaseAppInitialized(context)
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
-            val result = withTimeoutOrNull(12_000L) {
+            val result = withTimeoutOrNull(timeoutMs) {
                 kotlin.coroutines.suspendCoroutine<Result<String>> { cont ->
                     try {
                         com.google.firebase.messaging.FirebaseMessaging.getInstance().token
@@ -5281,7 +5373,9 @@ object SupabaseClient {
                         cont.resumeWith(Result.success(Result.failure(t)))
                     }
                 }
-            } ?: Result.failure(java.util.concurrent.TimeoutException("Timed out waiting for FirebaseMessaging token (attempt $attempt)"))
+            } ?: java.util.concurrent.TimeoutException("Token fetch timed out after ${timeoutMs / 1000}s (attempt $attempt)").let {
+                Result.failure<String>(it)
+            }
 
             val token = result.getOrNull()
             if (!token.isNullOrBlank()) {
@@ -5290,7 +5384,7 @@ object SupabaseClient {
             lastError = result.exceptionOrNull() ?: RuntimeException("Empty FCM token (attempt $attempt)")
             Log.e(
                 "PUSH_REG",
-                "FirebaseMessaging.token failed on attempt $attempt/$maxAttempts (${lastError::class.java.name}): ${lastError.message}",
+                "FirebaseMessaging.token failed on attempt $attempt/$maxAttempts (${lastError::class.java.simpleName}): ${lastError.message}",
                 lastError
             )
             if (attempt < maxAttempts) {
@@ -5300,42 +5394,113 @@ object SupabaseClient {
         return Result.failure(lastError ?: RuntimeException("Unable to obtain FCM token"))
     }
 
+    fun launchPushTokenRegistration(
+        context: android.content.Context? = null,
+        overrideUserId: String? = null,
+        source: String = "unspecified",
+        force: Boolean = false
+    ): kotlinx.coroutines.Job = pushRegistrationScope.launch {
+        registerPushTokenForCurrentUser(
+            context = context?.applicationContext ?: appContextRef,
+            overrideUserId = overrideUserId,
+            source = source,
+            force = force
+        )
+    }
+
+    fun registerPushTokenOnAppResumeIfSessionExists(context: android.content.Context?) {
+        val appCtx = context?.applicationContext ?: appContextRef ?: return
+        pushRegistrationScope.launch {
+            initSessionContext(appCtx)
+            val uid = auth.currentSessionOrNull()?.user?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: auth.currentUserOrNull()?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: lastSignedInUser?.id?.trim()?.takeIf { it.isNotBlank() }
+                ?: EncryptedPrefs(appCtx).get("current_uid")?.trim()?.takeIf { it.isNotBlank() }
+                ?: extractJwtSub(currentAccessToken)?.trim()?.takeIf { it.isNotBlank() }
+            if (uid.isNullOrBlank()) {
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val lastMs = lastResumeRegTimeByUser[uid] ?: 0L
+            if (now - lastMs < APP_RESUME_THROTTLE_MS) {
+                return@launch
+            }
+            lastResumeRegTimeByUser[uid] = now
+            registerPushTokenForCurrentUser(
+                context = appCtx,
+                overrideUserId = uid,
+                source = "app_resume",
+                force = false
+            )
+        }
+    }
+
     suspend fun registerPushTokenForCurrentUser(
         context: android.content.Context? = null,
         overrideUserId: String? = null,
         explicitToken: String? = null,
-        source: String = "unspecified"
+        source: String = "unspecified",
+        force: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         val normalizedSource = when (source) {
             "wire_login", "login", "email_login" -> "email_login"
             "phone_login", "complete_phone_auth" -> "phone_login"
             "wire_signup", "signup" -> "signup"
-            "startup_session_restore", "startup_session_fallback", "main_activity_auth_effect", "foreground_resume" -> "session_restore"
+            "startup_session_restore", "startup_session_fallback", "main_activity_auth_effect" -> "session_restore"
+            "foreground_resume", "app_resume" -> "app_resume"
             "switch_account", "account_switch" -> "account_switch"
             else -> source
         }
+        val appCtx = context?.applicationContext ?: appContextRef
+        val attemptTimeMs = System.currentTimeMillis()
         Log.i(
             "PUSH_REG",
-            "called source=$normalizedSource overrideUserId=${overrideUserId ?: "null"} hasExplicitToken=${!explicitToken.isNullOrBlank()}"
+            "called source=$normalizedSource overrideUserId=${overrideUserId ?: "null"} hasExplicitToken=${!explicitToken.isNullOrBlank()} force=$force"
         )
-
-        if (!isPushRegistrationInProgress.compareAndSet(false, true)) {
-            Log.i("PUSH_REG", "deduped concurrent call (source=$normalizedSource, in-flight)")
-            return@withContext true
+        updatePushDebugState(appCtx) {
+            it.copy(
+                lastSource = normalizedSource,
+                stageReached = "called",
+                lastAttemptTimeMs = attemptTimeMs,
+                isRunning = true
+            )
         }
+
+        val targetHint = overrideUserId?.trim()?.takeIf { it.isNotBlank() }
+        if (!force && !isPushRegistrationInProgress.compareAndSet(false, true)) {
+            val activeTarget = inFlightPushUserId
+            if (targetHint == null || targetHint == activeTarget) {
+                Log.i("PUSH_REG", "deduped concurrent call (source=$normalizedSource, in-flight for $activeTarget)")
+                return@withContext true
+            }
+            Log.i("PUSH_REG", "concurrent call for different user (active=$activeTarget, new=$targetHint); waiting on mutex")
+        }
+        isPushRegistrationInProgress.set(true)
+        inFlightPushUserId = targetHint
 
         try {
             pushTokenMutex.withLock {
                 if (!isConfigured()) {
                     lastPushRegistrationError = "Supabase client is not configured"
                     Log.e("PUSH_REG", "aborted: $lastPushRegistrationError")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = "aborted_not_configured",
+                            upsertMessage = lastPushRegistrationError ?: "not configured"
+                        )
+                    }
                     return@withLock false
                 }
 
-                val appCtx = context?.applicationContext ?: appContextRef
                 if (appCtx != null) {
                     initSessionContext(appCtx)
-                    ensureFirebaseAppInitialized(appCtx)
+                }
+                val (fbOk, fbStatus) = ensureFirebaseAppInitialized(appCtx)
+                updatePushDebugState(appCtx) {
+                    it.copy(
+                        stageReached = if (fbOk) "firebase_init_ok" else "firebase_init_failed",
+                        firebaseInitStatus = fbStatus
+                    )
                 }
 
                 try {
@@ -5347,7 +5512,7 @@ object SupabaseClient {
                         ensureValidAccessToken(forceRefresh = false)
                     }
                 } catch (ex: Throwable) {
-                    Log.w("PUSH_REG", "token refresh/restore warning (${ex::class.java.name}): ${ex.message}")
+                    Log.w("PUSH_REG", "token refresh/restore warning (${ex::class.java.simpleName}): ${ex.message}")
                 }
 
                 val sessionUserId = auth.currentSessionOrNull()?.user?.id?.trim()?.takeIf { it.isNotBlank() }
@@ -5362,6 +5527,13 @@ object SupabaseClient {
                 if (candidateUserId.isNullOrBlank()) {
                     lastPushRegistrationError = "No authenticated user_id available yet"
                     Log.w("PUSH_REG", "session user missing (source=$normalizedSource): $lastPushRegistrationError")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = "session_absent",
+                            sessionStatus = "absent",
+                            upsertMessage = lastPushRegistrationError ?: "no session"
+                        )
+                    }
                     return@withLock false
                 }
 
@@ -5374,18 +5546,35 @@ object SupabaseClient {
                 if (userId.isBlank()) {
                     lastPushRegistrationError = "Resolved user_id is blank for candidate=$trimmedCandidate"
                     Log.e("PUSH_REG", "session user invalid: $lastPushRegistrationError")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = "session_invalid",
+                            sessionStatus = "invalid",
+                            upsertMessage = lastPushRegistrationError ?: "invalid user_id"
+                        )
+                    }
                     return@withLock false
                 }
+                inFlightPushUserId = userId
 
                 val hasJwt = !currentAccessToken.isNullOrBlank()
                 Log.i(
                     "PUSH_REG",
                     "session user present (userId=$userId, hasSession=${sessionUserId != null}, hasJwt=$hasJwt)"
                 )
+                updatePushDebugState(appCtx) {
+                    it.copy(
+                        stageReached = "session_present",
+                        sessionStatus = "present (uid=${userId.take(8)}..., jwt=$hasJwt)"
+                    )
+                }
                 if (!hasJwt) {
                     Log.w("PUSH_REG", "access_token missing in memory for userId=$userId; continuing PostgREST upsert without blocking")
                 }
 
+                updatePushDebugState(appCtx) {
+                    it.copy(stageReached = "token_fetch_start")
+                }
                 val tokenResult = if (explicitToken != null) {
                     val trimmed = explicitToken.trim()
                     if (trimmed.isBlank()) {
@@ -5394,63 +5583,147 @@ object SupabaseClient {
                         Result.success(trimmed)
                     }
                 } else {
-                    fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 3)
+                    fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1, timeoutMs = 15_000L)
                 }
-                val initialToken = tokenResult.getOrNull()?.trim()
-                var token = initialToken
-                if (!isRealFcmToken(token)) {
-                    val invalidLen = token?.length ?: 0
-                    Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen for user_id=$userId; retrying token fetch once after 2 seconds")
-                    delay(2000L)
-                    val retryResult = if (explicitToken != null) {
-                        val trimmed = explicitToken.trim()
-                        if (trimmed.isBlank()) Result.failure(IllegalArgumentException("Explicit FCM token is blank")) else Result.success(trimmed)
-                    } else {
-                        fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 2)
+                var token = tokenResult.getOrNull()?.trim()
+                var fetchError = tokenResult.exceptionOrNull()
+                if (token.isNullOrBlank() && fetchError != null) {
+                    val errDesc = "${fetchError::class.java.simpleName}: ${fetchError.message ?: "unknown"}"
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = "token_fetch_error",
+                            tokenLength = null,
+                            validationResult = "skipped (fetch failed)",
+                            upsertMessage = errDesc
+                        )
                     }
-                    token = retryResult.getOrNull()?.trim()
                 }
 
-                if (!isRealFcmToken(token)) {
+                var (isValid, validationReason) = isRealFcmTokenWithReason(token)
+                if (!isValid) {
+                    val invalidLen = token?.length ?: 0
+                    Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen reason=$validationReason for user_id=$userId; retrying token fetch once after 2 seconds")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = if (token.isNullOrBlank() && fetchError != null) "token_fetch_error_retrying" else "validation_fail_retrying",
+                            tokenLength = token?.length,
+                            validationResult = "FAIL: $validationReason"
+                        )
+                    }
+                    if (explicitToken == null) {
+                        delay(2000L)
+                        val retryResult = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1, timeoutMs = 15_000L)
+                        token = retryResult.getOrNull()?.trim()
+                        fetchError = retryResult.exceptionOrNull()
+                        val recheck = isRealFcmTokenWithReason(token)
+                        isValid = recheck.first
+                        validationReason = recheck.second
+                    }
+                }
+
+                if (!isValid) {
                     val finalLen = token?.length ?: 0
-                    lastPushRegistrationError = "Invalid or fake FCM token (length=$finalLen)"
-                    Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen; token fetch failure inserts nothing for user_id=$userId")
+                    val failErr = if (token.isNullOrBlank() && fetchError != null) {
+                        "${fetchError::class.java.simpleName}: ${fetchError.message ?: "token fetch failed"}"
+                    } else {
+                        "Invalid FCM token (length=$finalLen, reason=$validationReason)"
+                    }
+                    lastPushRegistrationError = failErr
+                    Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen reason=$validationReason; token fetch failure inserts nothing for user_id=$userId")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = if (token.isNullOrBlank() && fetchError != null) "token_fetch_error" else "validation_fail",
+                            tokenLength = token?.length,
+                            validationResult = "FAIL: $validationReason",
+                            upsertHttpCode = null,
+                            upsertMessage = failErr
+                        )
+                    }
                     return@withLock false
                 }
 
                 val validToken: String = token!!
                 Log.i("PUSH_REG", "token success length=${validToken.length}")
+                updatePushDebugState(appCtx) {
+                    it.copy(
+                        stageReached = "validation_pass",
+                        tokenLength = validToken.length,
+                        validationResult = "PASS (len=${validToken.length})"
+                    )
+                }
 
                 val payload = buildPushSubscriptionPayload(userId = userId, token = validToken)
+                lastPushHttpCode = null
+                lastPushHttpMessage = null
                 Log.i(
                     "PUSH_REG",
                     "upsert start table=push_subscriptions onConflict=fcm_token user_id=$userId device_type=android"
                 )
+                updatePushDebugState(appCtx) {
+                    it.copy(
+                        stageReached = "upsert_start",
+                        upsertHttpCode = null,
+                        upsertMessage = "sending POST /rest/v1/push_subscriptions..."
+                    )
+                }
                 val (success, errorDetail) = from("push_subscriptions").insertWithError(payload, onConflict = "fcm_token")
+                val httpCode = lastPushHttpCode
                 if (success) {
                     lastPushRegistrationError = null
-                    Log.i("PUSH_REG", "upsert success user_id=$userId")
+                    val okMsg = lastPushHttpMessage ?: "OK"
+                    Log.i("PUSH_REG", "upsert success user_id=$userId http=${httpCode ?: 200}")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = "upsert_success",
+                            upsertHttpCode = httpCode,
+                            upsertMessage = "HTTP ${httpCode ?: 200}: $okMsg"
+                        )
+                    }
                     true
                 } else {
-                    val errText = errorDetail ?: lastInsertError ?: "Unknown PostgREST upsert error"
+                    val errText = errorDetail ?: lastInsertError ?: lastPushHttpMessage ?: "Unknown PostgREST upsert error"
                     lastPushRegistrationError = errText
-                    Log.e("PUSH_REG", "upsert error user_id=$userId $errText")
+                    Log.e("PUSH_REG", "upsert error user_id=$userId http=${httpCode ?: -1} $errText")
+                    updatePushDebugState(appCtx) {
+                        it.copy(
+                            stageReached = "upsert_error",
+                            upsertHttpCode = httpCode,
+                            upsertMessage = errText
+                        )
+                    }
                     false
                 }
             }
+        } catch (t: Throwable) {
+            val exDesc = "${t::class.java.simpleName}: ${t.message ?: "unexpected error"}"
+            lastPushRegistrationError = exDesc
+            Log.e("PUSH_REG", "registerPushTokenForCurrentUser exception ($exDesc)", t)
+            updatePushDebugState(appCtx) {
+                it.copy(
+                    stageReached = "exception",
+                    upsertMessage = exDesc
+                )
+            }
+            false
         } finally {
+            inFlightPushUserId = null
             isPushRegistrationInProgress.set(false)
+            updatePushDebugState(appCtx) { it.copy(isRunning = false) }
         }
     }
 
     fun savePushToken(
         context: android.content.Context? = null,
         overrideUserId: String? = null,
-        source: String = "savePushToken"
+        source: String = "savePushToken",
+        force: Boolean = false
     ) {
-        CoroutineScope(Dispatchers.IO).launch {
-            registerPushTokenForCurrentUser(context = context, overrideUserId = overrideUserId, source = source)
-        }
+        launchPushTokenRegistration(
+            context = context,
+            overrideUserId = overrideUserId,
+            source = source,
+            force = force
+        )
     }
 
     suspend fun deletePushTokenForAccountSwitch(
@@ -7464,9 +7737,18 @@ object SupabaseClient {
                                 }
                             }
                         }
+                        if (table == "push_subscriptions") {
+                            lastPushHttpCode = respCode
+                            lastPushHttpMessage = directErr
+                            Log.e("PUSH_REG", "upsert HTTP $respCode error: $respBody")
+                        }
                         lastInsertError = directErr
                         false to directErr
                     } else {
+                        if (table == "push_subscriptions") {
+                            lastPushHttpCode = respCode
+                            lastPushHttpMessage = "OK"
+                        }
                         Log.d("MEGA_POSTGREST", "$table created successfully! ($respBody)")
                         lastInsertError = null
                         true to null
@@ -7477,6 +7759,8 @@ object SupabaseClient {
                 lastInsertError = exMsg
                 Log.e("MEGA_POSTGREST", "$table insert exception: $exMsg", e)
                 if (table == "push_subscriptions") {
+                    lastPushHttpCode = null
+                    lastPushHttpMessage = exMsg
                     Log.e("PUSH_REG", "upsert http exception: $exMsg", e)
                 }
                 false to exMsg

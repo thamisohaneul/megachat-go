@@ -351,6 +351,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         megaViewModel.refreshModerationState()
+        com.example.network.SupabaseClient.registerPushTokenOnAppResumeIfSessionExists(applicationContext)
         lifecycleScope.launch {
             megaViewModel.evaluateMaintenanceOnEntry(allowBypassForOwnerLogin = true)
         }
