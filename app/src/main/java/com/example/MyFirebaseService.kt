@@ -149,6 +149,13 @@ class MyFirebaseService : FirebaseMessagingService() {
             return
         }
 
+        val isScheduledPush = fcmData["is_scheduled"]?.trim()?.equals("true", ignoreCase = true) == true
+        if (isScheduledPush) {
+            Log.d("FCM", "Suppressing scheduled message push notification prior to release")
+            return
+        }
+        val isViewOncePush = fcmData["is_view_once"]?.trim()?.equals("true", ignoreCase = true) == true
+
         val msgType = (fcmData["msg_type"] ?: fcmData["message_type"])?.trim().orEmpty()
         val action1 = fcmData["action_1"]?.trim().orEmpty()
         val action2 = fcmData["action_2"]?.trim().orEmpty()
@@ -163,11 +170,15 @@ class MyFirebaseService : FirebaseMessagingService() {
         val isVerificationTypeEarly = type.equals("verified", ignoreCase = true) ||
             type.equals("verification", ignoreCase = true) ||
             type.equals("verify_reminder", ignoreCase = true)
-        val thumbUrl = if (!isVerificationTypeEarly) cleanAvatarValue(fcmData["image"]).orEmpty() else ""
-        val mediaUrl = (fcmData["media_url"]
-            ?: fcmData["video_url"]
-            ?: fcmData["audio_url"]
-            ?: thumbUrl.takeIf { it.isNotBlank() })?.trim().orEmpty()
+        val thumbUrl = if (!isVerificationTypeEarly && !isViewOncePush) cleanAvatarValue(fcmData["image"]).orEmpty() else ""
+        val mediaUrl = if (isViewOncePush) {
+            ""
+        } else {
+            (fcmData["media_url"]
+                ?: fcmData["video_url"]
+                ?: fcmData["audio_url"]
+                ?: thumbUrl.takeIf { it.isNotBlank() })?.trim().orEmpty()
+        }
 
         val rawBody = (fcmData["body"]
             ?: fcmData["message"]
@@ -203,7 +214,9 @@ class MyFirebaseService : FirebaseMessagingService() {
             return
         }
         val lowerMsgType = msgType.trim().lowercase()
-        val body = if (rawBody == "New message" || rawBody == "New activity" || rawBody.isBlank()) {
+        val body = if (isViewOncePush) {
+            com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT
+        } else if (rawBody == "New message" || rawBody == "New activity" || rawBody.isBlank()) {
             when {
                 lowerMsgType == "photo" || lowerMsgType == "image" -> "📷 Photo"
                 lowerMsgType == "video_note" -> "Video note"

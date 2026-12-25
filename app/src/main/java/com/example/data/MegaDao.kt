@@ -76,11 +76,11 @@ interface MegaDao {
     @Query("DELETE FROM chat_threads WHERE id = :chatId")
     suspend fun deleteChat(chatId: String)
 
-    // Messages
-    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId ORDER BY createdAt ASC")
+    // Messages (exclude pending scheduled messages from main chat timelines)
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isScheduled = 0 ORDER BY createdAt ASC")
     fun observeMessagesForChat(chatId: String): Flow<List<ChatMessageEntity>>
 
-    @Query("SELECT * FROM chat_messages WHERE ownerUserId = :ownerUserId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM chat_messages WHERE ownerUserId = :ownerUserId AND isScheduled = 0 ORDER BY createdAt ASC")
     fun observeMessagesForOwner(ownerUserId: String): Flow<List<ChatMessageEntity>>
 
     @Query("""
@@ -88,42 +88,51 @@ interface MegaDao {
         INNER JOIN (
             SELECT chatId, isFromMe, MAX(createdAt) AS maxCreatedAt
             FROM chat_messages
-            WHERE ownerUserId = :ownerUserId AND isDeleted = 0
+            WHERE ownerUserId = :ownerUserId AND isDeleted = 0 AND isScheduled = 0
             GROUP BY chatId, isFromMe
         ) latest ON m.chatId = latest.chatId AND m.isFromMe = latest.isFromMe AND m.createdAt = latest.maxCreatedAt
-        WHERE m.ownerUserId = :ownerUserId AND m.isDeleted = 0
+        WHERE m.ownerUserId = :ownerUserId AND m.isDeleted = 0 AND m.isScheduled = 0
     """)
     fun observeLatestMessagesForOwner(ownerUserId: String): Flow<List<ChatMessageEntity>>
 
     @Query("""
         SELECT * FROM (
             SELECT * FROM chat_messages
-            WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId
+            WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId AND isScheduled = 0
             ORDER BY createdAt DESC
             LIMIT :limit
         ) ORDER BY createdAt ASC
     """)
     fun observeMessagesForChatIdsPaged(chatIds: List<String>, ownerUserId: String, limit: Int): Flow<List<ChatMessageEntity>>
 
-    @Query("SELECT COUNT(*) FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId")
+    @Query("SELECT COUNT(*) FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId AND isScheduled = 0")
     fun observeMessageCountForChatIds(chatIds: List<String>, ownerUserId: String): Flow<Int>
 
-    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId AND isScheduled = 1 AND isFromMe = 1 AND isDeleted = 0 ORDER BY scheduledFor ASC, createdAt ASC")
+    fun observePendingScheduledMessagesForChatIds(chatIds: List<String>, ownerUserId: String): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE ownerUserId = :ownerUserId AND isScheduled = 1 AND isFromMe = 1 AND isDeleted = 0 ORDER BY scheduledFor ASC, createdAt ASC")
+    fun observeAllPendingScheduledMessagesForOwner(ownerUserId: String): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId AND isScheduled = 1 AND isFromMe = 1 AND isDeleted = 0 ORDER BY scheduledFor ASC, createdAt ASC")
+    suspend fun getPendingScheduledMessagesForChatIdsSync(chatIds: List<String>, ownerUserId: String): List<ChatMessageEntity>
+
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId AND isScheduled = 0 ORDER BY createdAt ASC")
     suspend fun getMessagesForChatSync(chatId: String): List<ChatMessageEntity>
 
-    @Query("SELECT * FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId AND isScheduled = 0 ORDER BY createdAt ASC")
     suspend fun getMessagesForChatIdsSync(chatIds: List<String>, ownerUserId: String): List<ChatMessageEntity>
 
-    @Query("SELECT MAX(createdAt) FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId")
+    @Query("SELECT MAX(createdAt) FROM chat_messages WHERE chatId IN (:chatIds) AND ownerUserId = :ownerUserId AND isScheduled = 0")
     suspend fun getMaxCreatedAtForChatIds(chatIds: List<String>, ownerUserId: String): Long?
 
     @Query("SELECT * FROM chat_messages WHERE id = :messageId LIMIT 1")
     suspend fun getMessageById(messageId: String): ChatMessageEntity?
 
-    @Query("SELECT * FROM chat_messages WHERE (status = 'QUEUED' OR status = 'PENDING') ORDER BY createdAt ASC")
+    @Query("SELECT * FROM chat_messages WHERE (status = 'QUEUED' OR status = 'PENDING') AND isScheduled = 0 ORDER BY createdAt ASC")
     suspend fun getPendingOutgoingMessages(): List<ChatMessageEntity>
 
-    @Query("SELECT * FROM chat_messages WHERE (status = 'QUEUED' OR status = 'PENDING') AND (ownerUserId = :ownerUserId OR ownerUserId = '') ORDER BY createdAt ASC")
+    @Query("SELECT * FROM chat_messages WHERE (status = 'QUEUED' OR status = 'PENDING') AND isScheduled = 0 AND (ownerUserId = :ownerUserId OR ownerUserId = '') ORDER BY createdAt ASC")
     suspend fun getPendingOutgoingMessagesForOwner(ownerUserId: String): List<ChatMessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -135,19 +144,19 @@ interface MegaDao {
     @Query("UPDATE chat_messages SET status = :status WHERE id = :messageId")
     suspend fun updateMessageStatus(messageId: String, status: String)
 
-    @Query("UPDATE chat_messages SET status = 'READ' WHERE chatId = :chatId AND isFromMe = 0 AND status != 'READ'")
+    @Query("UPDATE chat_messages SET status = 'READ' WHERE chatId = :chatId AND isFromMe = 0 AND status != 'READ' AND isScheduled = 0")
     suspend fun markIncomingMessagesAsReadInChat(chatId: String)
 
-    @Query("UPDATE chat_messages SET status = 'READ', readAt = COALESCE(readAt, :readAt) WHERE chatId = :chatId AND isFromMe = 0 AND (status != 'READ' OR readAt IS NULL)")
+    @Query("UPDATE chat_messages SET status = 'READ', readAt = COALESCE(readAt, :readAt) WHERE chatId = :chatId AND isFromMe = 0 AND isScheduled = 0 AND (status != 'READ' OR readAt IS NULL)")
     suspend fun markIncomingMessagesAsReadWithTimestamp(chatId: String, readAt: String)
 
-    @Query("UPDATE chat_messages SET status = 'READ' WHERE chatId = :chatId AND isFromMe = 1 AND status != 'READ'")
+    @Query("UPDATE chat_messages SET status = 'READ' WHERE chatId = :chatId AND isFromMe = 1 AND status != 'READ' AND isScheduled = 0")
     suspend fun markOutgoingMessagesAsReadInChat(chatId: String)
 
-    @Query("UPDATE chat_messages SET status = 'DELIVERED', deliveredAt = COALESCE(deliveredAt, :deliveredAt) WHERE chatId = :chatId AND isFromMe = 1 AND status = 'SENT'")
+    @Query("UPDATE chat_messages SET status = 'DELIVERED', deliveredAt = COALESCE(deliveredAt, :deliveredAt) WHERE chatId = :chatId AND isFromMe = 1 AND status = 'SENT' AND isScheduled = 0")
     suspend fun markOutgoingMessagesAsDeliveredInChat(chatId: String, deliveredAt: String)
 
-    @Query("UPDATE chat_messages SET status = 'READ', readAt = COALESCE(readAt, :readAt) WHERE chatId = :chatId AND isFromMe = 1 AND status IN ('SENT', 'DELIVERED')")
+    @Query("UPDATE chat_messages SET status = 'READ', readAt = COALESCE(readAt, :readAt) WHERE chatId = :chatId AND isFromMe = 1 AND status IN ('SENT', 'DELIVERED') AND isScheduled = 0")
     suspend fun markOutgoingMessagesAsReadWithTimestampInChat(chatId: String, readAt: String)
 
     @Query("UPDATE chat_messages SET reactionEmoji = :emoji WHERE id = :messageId")
@@ -161,6 +170,15 @@ interface MegaDao {
 
     @Query("UPDATE chat_messages SET text = :tombstoneText, isDeleted = 1 WHERE id = :messageId")
     suspend fun markMessageDeleted(messageId: String, tombstoneText: String)
+
+    @Query("UPDATE chat_messages SET viewOnceOpenedAt = :openedAt, viewOnceOpenedBy = :openedBy WHERE id = :messageId")
+    suspend fun markMessageViewOnceOpened(messageId: String, openedAt: String, openedBy: String)
+
+    @Query("UPDATE chat_messages SET text = '', mediaDrawableName = '', providerFileIdsCsv = '', viewOnceOpenedAt = COALESCE(viewOnceOpenedAt, :openedAt), viewOnceOpenedBy = COALESCE(viewOnceOpenedBy, :openedBy) WHERE id = :messageId")
+    suspend fun clearViewOnceContentLocally(messageId: String, openedAt: String, openedBy: String)
+
+    @Query("UPDATE chat_messages SET isScheduled = 0, scheduledSentAt = :releasedAtIso, createdAt = :newCreatedAt WHERE id = :messageId")
+    suspend fun markScheduledMessageReleased(messageId: String, releasedAtIso: String, newCreatedAt: Long)
 
     @Query("DELETE FROM chat_messages WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)

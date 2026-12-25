@@ -54,6 +54,7 @@ fun ChristmasSeasonalLiveFrameOverlay(
     isActive: Boolean,
     sparklesEnabled: Boolean,
     isDarkMode: Boolean,
+    avoidBottomRightComposerZone: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (!isActive) return
@@ -338,7 +339,12 @@ fun ChristmasSeasonalLiveFrameOverlay(
             xEdge = w,
             maxWidthPx = sideGarlandMaxW,
             topY = topBaseY + 18.dp.toPx(),
-            bottomY = if (isKeyboardVisible) h else bottomBaseY - 10.dp.toPx(),
+            bottomY = when {
+                avoidBottomRightComposerZone && !isKeyboardVisible ->
+                    (bottomBaseY - 140.dp.toPx()).coerceAtLeast(topBaseY + 80.dp.toPx())
+                isKeyboardVisible -> h
+                else -> bottomBaseY - 10.dp.toPx()
+            },
             pineShadow = pineShadow,
             pineMid = pineMid,
             pineHighlight = pineHighlight,
@@ -376,6 +382,7 @@ fun ChristmasSeasonalLiveFrameOverlay(
                 w = w,
                 bottomY = bottomBaseY,
                 navBarBottomPx = navBarBottomPx,
+                avoidBottomRightCorner = avoidBottomRightComposerZone,
                 pineShadow = pineShadow,
                 pineMid = pineMid,
                 pineHighlight = pineHighlight,
@@ -740,6 +747,7 @@ private fun DrawScope.drawBottomTreeGarland(
     w: Float,
     bottomY: Float,
     navBarBottomPx: Float,
+    avoidBottomRightCorner: Boolean = false,
     pineShadow: Color,
     pineMid: Color,
     pineHighlight: Color,
@@ -757,6 +765,7 @@ private fun DrawScope.drawBottomTreeGarland(
     val botSegs = 8
     val segW = w / botSegs
     for (i in 0 until botSegs) {
+        if (avoidBottomRightCorner && i >= botSegs - 2) continue
         val sx = i * segW
         val ex = sx + segW
         val midX = (sx + ex) / 2f
@@ -794,23 +803,26 @@ private fun DrawScope.drawBottomTreeGarland(
     )
     leftCornerSprays.forEach { (start, end, nLen) ->
         drawPineBranch(start, end, nLen, needlePairs = 9, pineShadow, pineMid, pineHighlight, frostTip, alpha = 0.90f)
-        drawPineBranch(
-            Offset(w - start.x, start.y),
-            Offset(w - end.x, end.y),
-            nLen,
-            needlePairs = 9,
-            pineShadow,
-            pineMid,
-            pineHighlight,
-            frostTip,
-            alpha = 0.90f
-        )
+        if (!avoidBottomRightCorner) {
+            drawPineBranch(
+                Offset(w - start.x, start.y),
+                Offset(w - end.x, end.y),
+                nLen,
+                needlePairs = 9,
+                pineShadow,
+                pineMid,
+                pineHighlight,
+                frostTip,
+                alpha = 0.90f
+            )
+        }
     }
 
     // 3. Bottom fairy lights twinkling gently along bottom rim
     val bottomLights = 10
     for (i in 0..bottomLights) {
         val t = (i + 0.5f) / (bottomLights + 1)
+        if (avoidBottomRightCorner && t > 0.72f) continue
         val x = t * w
         val distFromCenter = abs(t - 0.5f) * 2f
         val y = anchorY - (3.dp.toPx() + distFromCenter * 6.dp.toPx())
@@ -831,14 +843,16 @@ private fun DrawScope.drawBottomTreeGarland(
     )
     drawRedBauble(Offset(32.dp.toPx(), anchorY - 8.dp.toPx()), radiusPx = 3.8.dp.toPx(), isDarkMode = isDarkMode)
 
-    drawGoldBall(
-        center = Offset(w - 19.dp.toPx(), anchorY - 14.dp.toPx()),
-        radiusPx = 4.8.dp.toPx(),
-        sparkleIntensity = (0.45f + 0.55f * abs(sin(rightGoldPhase * PI.toFloat()))) * effectiveTwinkle,
-        sparkleRotation = -currentTransit * 2f * PI.toFloat(),
-        isDarkMode = isDarkMode
-    )
-    drawRedBauble(Offset(w - 32.dp.toPx(), anchorY - 8.dp.toPx()), radiusPx = 3.8.dp.toPx(), isDarkMode = isDarkMode)
+    if (!avoidBottomRightCorner) {
+        drawGoldBall(
+            center = Offset(w - 19.dp.toPx(), anchorY - 14.dp.toPx()),
+            radiusPx = 4.8.dp.toPx(),
+            sparkleIntensity = (0.45f + 0.55f * abs(sin(rightGoldPhase * PI.toFloat()))) * effectiveTwinkle,
+            sparkleRotation = -currentTransit * 2f * PI.toFloat(),
+            isDarkMode = isDarkMode
+        )
+        drawRedBauble(Offset(w - 32.dp.toPx(), anchorY - 8.dp.toPx()), radiusPx = 3.8.dp.toPx(), isDarkMode = isDarkMode)
+    }
 
     // Delicate golden cord line tracing the bottom rim
     drawLine(

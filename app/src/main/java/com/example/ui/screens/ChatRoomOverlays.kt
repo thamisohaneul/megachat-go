@@ -20,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -117,8 +118,11 @@ import com.example.data.allMedia
 import com.example.data.getChatMediaUrls
 import com.example.data.isVideoUrlString
 import com.example.ui.components.FullScreenMediaViewerModal
+import com.example.ui.components.HoldSendFloatingMenu
+import com.example.ui.components.ScheduleMessageBottomSheet
 import com.example.ui.components.ViewableMediaItem
 import com.example.ui.components.VideoPlayer
+import com.example.ui.components.triggerStrongHoldSendHaptic
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -1410,13 +1414,18 @@ fun applyEditsAndExportBitmap(
  * - Multi-photo thumbnail carousel with per-item delete & reorder
  * - Caption input bar sits flush atop the keyboard (single outer imePadding)
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatPhotoEditorScreen(
     initialPhotos: List<GalleryPhotoOption>,
     isDataSaverEnabled: Boolean,
     initialCaption: String = "",
+    themeButtonColor: Color = DeepPurplePrimary,
+    isDarkMode: Boolean = true,
     onDismiss: () -> Unit,
-    onSendEditedPhotos: (List<Pair<GalleryPhotoOption, String>>) -> Unit
+    onSendEditedPhotos: (List<Pair<GalleryPhotoOption, String>>) -> Unit,
+    onSendViewOncePhotos: ((List<Pair<GalleryPhotoOption, String>>) -> Unit)? = null,
+    onSchedulePhotos: ((List<Pair<GalleryPhotoOption, String>>, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val editorScope = rememberCoroutineScope()
@@ -1458,6 +1467,53 @@ fun ChatPhotoEditorScreen(
     val currentCaption = captionsByPhoto[currentPhoto.id].orEmpty()
     val hasAnyEditOnCurrent = currentFilter > 0 || currentRotation != 0f || currentCropMode != "Original" || currentOverlayText.isNotBlank() || currentDoodle
     var hasSentPhotos by remember { mutableStateOf(false) }
+    var showHoldSendMenu by remember { mutableStateOf(false) }
+    var showScheduleBottomSheet by remember { mutableStateOf(false) }
+    val supportsHoldSendMenu = onSendViewOncePhotos != null || onSchedulePhotos != null
+
+    fun processAndDeliverPhotos(deliver: (List<Pair<GalleryPhotoOption, String>>) -> Unit) {
+        if (hasSentPhotos) return
+        hasSentPhotos = true
+        val snapshot = orderedPhotos.toList()
+        val needsBitmapProcessing = snapshot.any { photo ->
+            (rotationsByPhoto[photo.id] ?: 0f) != 0f ||
+                (filtersByPhoto[photo.id] ?: 0) != 0 ||
+                overlayTextByPhoto[photo.id].orEmpty().isNotBlank() ||
+                (doodleEnabledByPhoto[photo.id] ?: false) ||
+                (cropModesByPhoto[photo.id] ?: "Original") != "Original"
+        }
+        if (!needsBitmapProcessing) {
+            val finalPairs = snapshot.map { photo ->
+                photo to captionsByPhoto[photo.id]?.trim().orEmpty()
+            }
+            deliver(finalPairs)
+        } else {
+            editorScope.launch {
+                val finalPairs = withContext(Dispatchers.IO) {
+                    snapshot.map { photo ->
+                        val rot = rotationsByPhoto[photo.id] ?: 0f
+                        val cropMode = cropModesByPhoto[photo.id] ?: "Original"
+                        val filter = filtersByPhoto[photo.id] ?: 0
+                        val overlay = overlayTextByPhoto[photo.id].orEmpty()
+                        val doodle = doodleEnabledByPhoto[photo.id] ?: false
+                        val processedPhoto = if (rot != 0f || filter != 0 || overlay.isNotBlank() || doodle || cropMode != "Original") {
+                            applyEditsAndExportBitmap(context, photo, rot, filter, overlay, doodle, cropMode)
+                        } else {
+                            photo
+                        }
+                        val cap = captionsByPhoto[photo.id]?.trim().orEmpty()
+                        val combinedCaption = when {
+                            cap.isNotBlank() && overlay.isNotBlank() -> "$cap • \"$overlay\""
+                            overlay.isNotBlank() -> "\"$overlay\""
+                            else -> cap
+                        }
+                        processedPhoto to combinedCaption
+                    }
+                }
+                deliver(finalPairs)
+            }
+        }
+    }
 
     Surface(
         color = Color(0xFF0A0614),
@@ -2202,76 +2258,77 @@ fun ChatPhotoEditorScreen(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Surface(
-                    onClick = {
-                        if (!hasSentPhotos) {
-                            hasSentPhotos = true
-                            val snapshot = orderedPhotos.toList()
-                            val needsBitmapProcessing = snapshot.any { photo ->
-                                (rotationsByPhoto[photo.id] ?: 0f) != 0f ||
-                                    (filtersByPhoto[photo.id] ?: 0) != 0 ||
-                                    overlayTextByPhoto[photo.id].orEmpty().isNotBlank() ||
-                                    (doodleEnabledByPhoto[photo.id] ?: false) ||
-                                    (cropModesByPhoto[photo.id] ?: "Original") != "Original"
-                            }
-                            if (!needsBitmapProcessing) {
-                                val finalPairs = snapshot.map { photo ->
-                                    photo to captionsByPhoto[photo.id]?.trim().orEmpty()
-                                }
-                                onSendEditedPhotos(finalPairs)
-                            } else {
-                                editorScope.launch {
-                                    val finalPairs = withContext(Dispatchers.IO) {
-                                        snapshot.map { photo ->
-                                            val rot = rotationsByPhoto[photo.id] ?: 0f
-                                            val cropMode = cropModesByPhoto[photo.id] ?: "Original"
-                                            val filter = filtersByPhoto[photo.id] ?: 0
-                                            val overlay = overlayTextByPhoto[photo.id].orEmpty()
-                                            val doodle = doodleEnabledByPhoto[photo.id] ?: false
-                                            val processedPhoto = if (rot != 0f || filter != 0 || overlay.isNotBlank() || doodle || cropMode != "Original") {
-                                                applyEditsAndExportBitmap(context, photo, rot, filter, overlay, doodle, cropMode)
-                                            } else {
-                                                photo
-                                            }
-                                            val cap = captionsByPhoto[photo.id]?.trim().orEmpty()
-                                            val combinedCaption = when {
-                                                cap.isNotBlank() && overlay.isNotBlank() -> "$cap • \"$overlay\""
-                                                overlay.isNotBlank() -> "\"$overlay\""
-                                                else -> cap
-                                            }
-                                            processedPhoto to combinedCaption
+                Box {
+                    Surface(
+                        color = themeButtonColor,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                enabled = !hasSentPhotos,
+                                onClick = { processAndDeliverPhotos(onSendEditedPhotos) },
+                                onLongClick = if (supportsHoldSendMenu) {
+                                    {
+                                        if (!hasSentPhotos) {
+                                            triggerStrongHoldSendHaptic(context)
+                                            showHoldSendMenu = true
                                         }
                                     }
-                                    onSendEditedPhotos(finalPairs)
-                                }
+                                } else null
+                            )
+                            .testTag("chat_photo_editor_send_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (hasSentPhotos) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send Edited Photos",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
                             }
                         }
-                    },
-                    color = DeepPurplePrimary,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .testTag("chat_photo_editor_send_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (hasSentPhotos) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "Send Edited Photos",
-                                tint = Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
                     }
+
+                    HoldSendFloatingMenu(
+                        visible = showHoldSendMenu && supportsHoldSendMenu,
+                        isDarkMode = isDarkMode,
+                        accentColor = themeButtonColor,
+                        onDismiss = { showHoldSendMenu = false },
+                        onSelectViewOnce = {
+                            onSendViewOncePhotos?.let { cb ->
+                                processAndDeliverPhotos(cb)
+                            }
+                        },
+                        onSelectSchedule = {
+                            showScheduleBottomSheet = true
+                        }
+                    )
                 }
             }
         }
+
+        ScheduleMessageBottomSheet(
+            visible = showScheduleBottomSheet && supportsHoldSendMenu,
+            isDarkMode = isDarkMode,
+            themeButtonColor = themeButtonColor,
+            onDismiss = { showScheduleBottomSheet = false },
+            onConfirmSchedule = { scheduledIso, _ ->
+                showScheduleBottomSheet = false
+                onSchedulePhotos?.let { cb ->
+                    processAndDeliverPhotos { pairs ->
+                        cb(pairs, scheduledIso)
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -2281,16 +2338,21 @@ fun ChatPhotoEditorScreen(
  * - Multi-video strip with per-item delete if multiple videos are selected
  * - Caption input field docked cleanly atop the keyboard with Purple send FAB
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatVideoEditorScreen(
     initialVideos: List<GalleryPhotoOption>,
     isDataSaverEnabled: Boolean,
     initialCaption: String = "",
+    themeButtonColor: Color = DeepPurplePrimary,
+    isDarkMode: Boolean = true,
     onDismiss: () -> Unit,
-    onSendEditedVideos: (List<Pair<GalleryPhotoOption, String>>) -> Unit
+    onSendEditedVideos: (List<Pair<GalleryPhotoOption, String>>) -> Unit,
+    onSendViewOnceVideos: ((List<Pair<GalleryPhotoOption, String>>) -> Unit)? = null,
+    onScheduleVideos: ((List<Pair<GalleryPhotoOption, String>>, String) -> Unit)? = null
 ) {
     BackHandler(onBack = onDismiss)
+    val context = LocalContext.current
 
     val orderedVideos = remember(initialVideos) {
         mutableStateListOf<GalleryPhotoOption>().apply { addAll(initialVideos) }
@@ -2312,6 +2374,9 @@ fun ChatVideoEditorScreen(
     }
     val currentCaption = captionsByVideo[currentVideo.id].orEmpty()
     var hasSentVideos by remember { mutableStateOf(false) }
+    var showHoldSendMenu by remember { mutableStateOf(false) }
+    var showScheduleBottomSheet by remember { mutableStateOf(false) }
+    val supportsHoldSendMenu = onSendViewOnceVideos != null || onScheduleVideos != null
 
     Surface(
         color = Color(0xFF0A0614),
@@ -2536,33 +2601,83 @@ fun ChatVideoEditorScreen(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Surface(
-                    onClick = {
-                        if (!hasSentVideos) {
-                            hasSentVideos = true
-                            val finalPairs = orderedVideos.toList().map { vid ->
-                                vid to captionsByVideo[vid.id].orEmpty().trim()
-                            }
-                            onSendEditedVideos(finalPairs)
+                Box {
+                    Surface(
+                        color = themeButtonColor,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                enabled = !hasSentVideos,
+                                onClick = {
+                                    if (!hasSentVideos) {
+                                        hasSentVideos = true
+                                        val finalPairs = orderedVideos.toList().map { vid ->
+                                            vid to captionsByVideo[vid.id].orEmpty().trim()
+                                        }
+                                        onSendEditedVideos(finalPairs)
+                                    }
+                                },
+                                onLongClick = if (supportsHoldSendMenu) {
+                                    {
+                                        if (!hasSentVideos) {
+                                            triggerStrongHoldSendHaptic(context)
+                                            showHoldSendMenu = true
+                                        }
+                                    }
+                                } else null
+                            )
+                            .testTag("chat_video_editor_send_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp)
+                            )
                         }
-                    },
-                    color = DeepPurplePrimary,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(50.dp)
-                        .testTag("chat_video_editor_send_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send Video",
-                            tint = Color.White,
-                            modifier = Modifier.size(21.dp)
-                        )
                     }
+
+                    HoldSendFloatingMenu(
+                        visible = showHoldSendMenu && supportsHoldSendMenu,
+                        isDarkMode = isDarkMode,
+                        accentColor = themeButtonColor,
+                        onDismiss = { showHoldSendMenu = false },
+                        onSelectViewOnce = {
+                            if (!hasSentVideos) {
+                                hasSentVideos = true
+                                val finalPairs = orderedVideos.toList().map { vid ->
+                                    vid to captionsByVideo[vid.id].orEmpty().trim()
+                                }
+                                onSendViewOnceVideos?.invoke(finalPairs)
+                            }
+                        },
+                        onSelectSchedule = {
+                            showScheduleBottomSheet = true
+                        }
+                    )
                 }
             }
         }
+
+        ScheduleMessageBottomSheet(
+            visible = showScheduleBottomSheet && supportsHoldSendMenu,
+            isDarkMode = isDarkMode,
+            themeButtonColor = themeButtonColor,
+            onDismiss = { showScheduleBottomSheet = false },
+            onConfirmSchedule = { scheduledIso, _ ->
+                showScheduleBottomSheet = false
+                if (!hasSentVideos) {
+                    hasSentVideos = true
+                    val finalPairs = orderedVideos.toList().map { vid ->
+                        vid to captionsByVideo[vid.id].orEmpty().trim()
+                    }
+                    onScheduleVideos?.invoke(finalPairs, scheduledIso)
+                }
+            }
+        )
     }
 }
 
@@ -2976,7 +3091,7 @@ fun FullScreenChatPhotoViewer(
     val context = LocalContext.current
     val allPhotosList = remember(allChatMessages, message, initialPhotoUri) {
         val targetMessages = (if (allChatMessages.isNotEmpty()) allChatMessages else listOf(message))
-            .filter { msg -> isSharedPhotoOrVideoMessage(msg) || msg.id == message.id }
+            .filter { msg -> !msg.isViewOnce && !msg.isScheduled && (isSharedPhotoOrVideoMessage(msg) || msg.id == message.id) }
         val items = mutableListOf<FullScreenChatPhotoItem>()
         targetMessages.forEach { msg ->
             if (isSharedPhotoOrVideoMessage(msg)) {
@@ -3807,7 +3922,7 @@ fun FullScreenConversationMediaScreen(
     BackHandler(onBack = onClose)
 
     val sharedPhotoMessages = remember(messages) {
-        messages.filter { isSharedPhotoOrVideoMessage(it) }
+        messages.filter { !it.isViewOnce && !it.isScheduled && isSharedPhotoOrVideoMessage(it) }
     }
 
     val bgColor = if (isDarkMode) Color(0xFF0F0A1E) else Color.White

@@ -36,7 +36,7 @@ class MegaTypeConverters {
         UserAppearanceEntity::class,
         PostCommentEntity::class
     ],
-    version = 36,
+    version = 37,
     exportSchema = false
 )
 @TypeConverters(MegaTypeConverters::class)
@@ -247,6 +247,18 @@ abstract class MegaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_36_37 = object : Migration(36, 37) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN isViewOnce INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN viewOnceOpenedAt TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN viewOnceOpenedBy TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN isScheduled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN scheduledFor TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN scheduledSentAt TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN providerFileIdsCsv TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): MegaDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -272,7 +284,8 @@ abstract class MegaDatabase : RoomDatabase() {
                         MIGRATION_31_32,
                         MIGRATION_32_33,
                         MIGRATION_33_34,
-                        MIGRATION_35_36
+                        MIGRATION_35_36,
+                        MIGRATION_36_37
                     )
                     .fallbackToDestructiveMigration()
                     .build()

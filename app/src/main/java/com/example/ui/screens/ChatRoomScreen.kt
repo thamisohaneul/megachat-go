@@ -174,6 +174,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -205,16 +206,26 @@ import com.example.data.getChatMediaUrls
 import com.example.data.isVideoUrlString
 import com.example.network.SupabaseClient
 import com.example.ui.components.ChatWallpaperBackground
+import com.example.ui.components.DottedCircleOneIcon
 import com.example.ui.components.ForwardedWavePreviewCard
 import com.example.ui.components.FullScreenCameraOverlay
+import com.example.ui.components.FullScreenViewOnceViewer
 import com.example.ui.components.GroupFourAvatarCluster
+import com.example.ui.components.HoldSendFloatingMenu
 import com.example.ui.components.MegaAvatar
 import com.example.ui.components.MegaBouncingDots
 import com.example.ui.components.MessageTicks
+import com.example.ui.components.SCHEDULE_DEEP_PURPLE
+import com.example.ui.components.ScheduleMessageBottomSheet
+import com.example.ui.components.ScheduleOnlyFloatingMenu
+import com.example.ui.components.ScheduledBannerPill
 import com.example.ui.components.VideoNoteBubbleRow
 import com.example.ui.components.VideoNoteRecordingOverlay
+import com.example.ui.components.ViewOnceSendingCircle
+import com.example.ui.components.ViewOnceToggleCircle
 import com.example.ui.components.megaStyledChatBubble
 import com.example.ui.components.toGalleryPhotoOption
+import com.example.ui.components.triggerStrongHoldSendHaptic
 import com.example.ui.theme.DeepPurplePrimary
 import com.example.ui.theme.DeepPurpleSecondary
 import com.example.ui.theme.LightPurpleAccent
@@ -280,9 +291,13 @@ fun ChatRoomScreen(
     onMuteGroup: (String) -> Unit = {},
     onUnmuteGroup: () -> Unit = {},
     onSendVoiceNote: (filePath: String, durationSeconds: Int, waveformCsv: String) -> Unit = { _, _, _ -> },
+    onSendVoiceNoteWithOptions: ((filePath: String, durationSeconds: Int, waveformCsv: String, isViewOnce: Boolean, scheduledForIso: String?) -> Unit)? = null,
     onSendVideoNote: (filePath: String, durationSeconds: Int) -> Unit = { _, _ -> },
+    onSendVideoNoteWithOptions: ((filePath: String, durationSeconds: Int, isViewOnce: Boolean, scheduledForIso: String?) -> Unit)? = null,
     onOpenStoryById: ((String) -> Unit)? = null,
-    onOpenBenefits: () -> Unit = {}
+    onOpenBenefits: () -> Unit = {},
+    onSendViewOnceMessage: ((String, MessageMediaType, String, String, String) -> Unit)? = null,
+    onScheduleMessage: ((String, MessageMediaType, String, String, String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -592,6 +607,91 @@ fun ChatRoomScreen(
     var reactionSheetMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var fullReactionEmojiTargetMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
 
+    val pendingScheduledMessages by remember(chat.id, viewModel) {
+        viewModel?.observePendingScheduledMessagesForChat(chat.id)
+            ?: kotlinx.coroutines.flow.flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeViewOnceVoiceId by (viewModel?.activeViewOnceVoiceId?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<String?>(null) })
+    val pausedViewOnceVoiceId by (viewModel?.pausedViewOnceVoiceId?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<String?>(null) })
+    val activeViewOnceVideoNoteId by (viewModel?.activeViewOnceVideoNoteId?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<String?>(null) })
+    var showHoldSendMenu by remember(chat.id) { mutableStateOf(false) }
+    var showScheduleBottomSheet by remember(chat.id) { mutableStateOf(false) }
+    var showScheduledMessagesScreen by remember(chat.id) { mutableStateOf(false) }
+    var activeViewOnceMessage by remember(chat.id) { mutableStateOf<ChatMessageEntity?>(null) }
+    var isVoiceNoteViewOnceSelected by remember(chat.id) { mutableStateOf(false) }
+    var showLockedVoiceScheduleMenu by remember(chat.id) { mutableStateOf(false) }
+    var pendingScheduledVoiceNote by remember(chat.id) { mutableStateOf<PendingScheduledVoiceNote?>(null) }
+    var pendingScheduledVideoNote by remember(chat.id) { mutableStateOf<PendingScheduledVideoNote?>(null) }
+    val supportsHoldSendFeature = !chat.isGroup && !isAiBotRoom
+
+    fun dispatchViewOnceOrScheduled(
+        text: String,
+        mediaType: MessageMediaType,
+        mediaTitle: String,
+        mediaSubtitle: String,
+        drawable: String,
+        isViewOnce: Boolean,
+        scheduledForIso: String? = null
+    ) {
+        val isMedia = mediaType == MessageMediaType.IMAGE ||
+            mediaType == MessageMediaType.VIDEO ||
+            mediaType == MessageMediaType.CAROUSEL
+        if (isViewOnce) {
+            if (onSendViewOnceMessage != null) {
+                onSendViewOnceMessage(text, mediaType, mediaTitle, mediaSubtitle, drawable)
+            } else if (isMedia) {
+                val uris = drawable.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { Uri.parse(it) }
+                val targetReceiverId = roomPeerUuid.ifBlank { chat.id.removePrefix("chat_") }
+                viewModel?.sendChatMedia(
+                    context = context,
+                    receiverId = targetReceiverId,
+                    caption = text,
+                    fileUris = uris,
+                    chatId = chat.id,
+                    isViewOnce = true
+                )
+            } else {
+                viewModel?.sendMessage(
+                    chatId = chat.id,
+                    text = text,
+                    mediaType = mediaType,
+                    mediaTitle = mediaTitle,
+                    mediaSubtitle = mediaSubtitle,
+                    mediaDrawableName = drawable,
+                    isViewOnce = true
+                )
+            }
+        } else if (!scheduledForIso.isNullOrBlank()) {
+            if (onScheduleMessage != null) {
+                onScheduleMessage(text, mediaType, mediaTitle, mediaSubtitle, drawable, scheduledForIso)
+            } else if (isMedia) {
+                val uris = drawable.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { Uri.parse(it) }
+                val targetReceiverId = roomPeerUuid.ifBlank { chat.id.removePrefix("chat_") }
+                viewModel?.sendChatMedia(
+                    context = context,
+                    receiverId = targetReceiverId,
+                    caption = text,
+                    fileUris = uris,
+                    chatId = chat.id,
+                    scheduledForIso = scheduledForIso
+                )
+            } else {
+                viewModel?.sendMessage(
+                    chatId = chat.id,
+                    text = text,
+                    mediaType = mediaType,
+                    mediaTitle = mediaTitle,
+                    mediaSubtitle = mediaSubtitle,
+                    mediaDrawableName = drawable,
+                    scheduledForIso = scheduledForIso
+                )
+            }
+        }
+    }
+
     val voiceRecorder = remember(chat.id) { VoiceNoteRecorder(context) }
     var isRecordingVoiceNote by remember(chat.id) { mutableStateOf(false) }
     var isVoiceRecordingLocked by remember(chat.id) { mutableStateOf(false) }
@@ -681,12 +781,16 @@ fun ChatRoomScreen(
             playingVideoNoteId = null
         }
     }
+    LaunchedEffect(playingVideoNoteId) {
+        viewModel?.finalizeActiveWatchOnceIfDifferent(playingVideoNoteId)
+    }
 
     val latestDraftText by androidx.compose.runtime.rememberUpdatedState(messageText)
     val latestEditingMsg by androidx.compose.runtime.rememberUpdatedState(editingMessage)
     DisposableEffect(chat.id) {
         onDispose {
             voiceRecorder.cancelAndDelete()
+            viewModel?.finalizeActiveWatchOnceIfDifferent(null)
             viewModel?.sendVoiceNotingStatus(chat.id, false)
             viewModel?.sendVideoNotingStatus(chat.id, false)
             if (latestDraftText.trim().isEmpty() || latestEditingMsg != null) {
@@ -828,11 +932,15 @@ fun ChatRoomScreen(
     }
 
     val filteredMessages = remember(messages, inChatSearchQuery) {
-        val deduped = messages.distinctBy { it.id }
+        val deduped = messages.asSequence()
+            .filter { !it.isScheduled }
+            .distinctBy { it.id }
+            .toList()
         val q = inChatSearchQuery.trim().lowercase()
         if (q.isBlank()) deduped
         else deduped.filter {
-            it.text.lowercase().contains(q) || it.senderName.lowercase().contains(q)
+            !it.isViewOnce &&
+                (it.text.lowercase().contains(q) || it.senderName.lowercase().contains(q))
         }
     }
 
@@ -1917,7 +2025,9 @@ fun ChatRoomScreen(
                                         isDarkMode = isDarkMode,
                                         showTail = showTail,
                                         isPlaying = playingVoiceNoteId == msg.id,
-                                        playbackProgress = if (playingVoiceNoteId == msg.id) voiceNoteProgress else 0f,
+                                        isPausedViewOnce = pausedViewOnceVoiceId == msg.id,
+                                        isActiveViewOnceSession = activeViewOnceVoiceId == msg.id,
+                                        playbackProgress = if (playingVoiceNoteId == msg.id || pausedViewOnceVoiceId == msg.id) voiceNoteProgress else 0f,
                                         uploadProgress = chatUploadProgress[msg.id],
                                         isUploadFailed = msg.id in chatUploadFailed || msg.status == "FAILED",
                                         allMessagesInChat = messages,
@@ -1960,22 +2070,49 @@ fun ChatRoomScreen(
                                         isDarkMode = isDarkMode,
                                         receiverIsOnline = chat.isOnline,
                                         isActivePlaying = playingVideoNoteId == msg.id,
+                                        isActiveViewOnceSession = activeViewOnceVideoNoteId == msg.id,
                                         uploadProgress = chatUploadProgress[msg.id],
                                         isUploadFailed = msg.id in chatUploadFailed || msg.status == "FAILED",
                                         reactionDetails = messageReactionsMap[msg.id].orEmpty(),
                                         peerName = chat.name,
                                         userReactedMessageIds = userReactedMessageIds,
                                         onTogglePlay = {
-                                            if (playingVideoNoteId == msg.id) {
-                                                playingVideoNoteId = null
+                                            if (msg.isViewOnce) {
+                                                if (msg.isFromMe) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (msg.isViewOnceOpened) "Opened" else "Only receiver can view this",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                } else if (playingVideoNoteId == msg.id) {
+                                                    playingVideoNoteId = null
+                                                    viewModel?.finishWatchOnceVideoNote(msg.id)
+                                                } else if (msg.isViewOnceOpened && activeViewOnceVideoNoteId != msg.id) {
+                                                    Toast.makeText(context, "Opened", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    viewModel?.stopVoiceNotePlayback()
+                                                    coroutineScope.launch {
+                                                        val allowed = viewModel?.startWatchOnceVideoNote(msg.id) ?: false
+                                                        if (allowed) {
+                                                            playingVideoNoteId = msg.id
+                                                        }
+                                                    }
+                                                }
                                             } else {
-                                                viewModel?.stopVoiceNotePlayback()
-                                                playingVideoNoteId = msg.id
+                                                if (playingVideoNoteId == msg.id) {
+                                                    playingVideoNoteId = null
+                                                } else {
+                                                    viewModel?.stopVoiceNotePlayback()
+                                                    playingVideoNoteId = msg.id
+                                                }
                                             }
                                         },
                                         onPlaybackEnded = {
                                             if (playingVideoNoteId == msg.id) {
                                                 playingVideoNoteId = null
+                                            }
+                                            if (msg.isViewOnce) {
+                                                viewModel?.finishWatchOnceVideoNote(msg.id)
                                             }
                                         },
                                         onRetryUpload = { viewModel?.retryChatMediaUpload(context, msg.id) },
@@ -2080,11 +2217,35 @@ fun ChatRoomScreen(
                                             },
                                             isSelfChat = isSelfChat,
                                             isOwnerOverride = isMsgOwner,
-                                            onReplyQuoteClick = onReplyClick
+                                            onReplyQuoteClick = onReplyClick,
+                                            onViewOnceClick = {
+                                                when {
+                                                    msg.isFromMe -> {
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (msg.isViewOnceOpened) "Opened" else "Only receiver can view this",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                    msg.isViewOnceOpened -> {
+                                                        Toast.makeText(context, "Opened", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                    else -> {
+                                                        coroutineScope.launch {
+                                                            val openedSnapshot = viewModel?.openViewOnceMessage(msg.id)
+                                                            if (openedSnapshot != null) {
+                                                                activeViewOnceMessage = openedSnapshot
+                                                            } else {
+                                                                Toast.makeText(context, "Opened", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         )
                                     }
                                 }
-                                if (!msg.isDeleted && msg.text.isNotBlank()) {
+                                if (!msg.isDeleted && !msg.isViewOnce && msg.text.isNotBlank()) {
                                     com.example.ui.components.SharedPostLinkPreviewsColumn(
                                         text = msg.text,
                                         isDarkMode = isDarkMode,
@@ -2135,6 +2296,7 @@ fun ChatRoomScreen(
                                 bottom = when {
                                     showEmojiPicker || showGalleryPanel -> 356.dp
                                     replyingToMessage != null || editingMessage != null -> 134.dp
+                                    supportsHoldSendFeature && pendingScheduledMessages.isNotEmpty() -> 112.dp
                                     else -> 76.dp
                                 }
                             )
@@ -2171,7 +2333,7 @@ fun ChatRoomScreen(
                         }
                     }
 
-                    // Floating Bottom Area: Reply Banner + Transparent Input Bar + Drawers (messages scroll clearly underneath!)
+                    // Floating Bottom Area: Scheduled Pill + Reply Banner + Transparent Input Bar + Drawers (messages scroll clearly underneath!)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -2186,6 +2348,18 @@ fun ChatRoomScreen(
                                 .fillMaxWidth()
                                 .background(Color.Transparent)
                         ) {
+                            if (supportsHoldSendFeature &&
+                                pendingScheduledMessages.isNotEmpty() &&
+                                !isPeerDeleted &&
+                                !isPeerSuspended &&
+                                !isBlocked
+                            ) {
+                                ScheduledBannerPill(
+                                    isDarkMode = isDarkMode,
+                                    accentColor = SCHEDULE_DEEP_PURPLE,
+                                    onViewClick = { showScheduledMessagesScreen = true }
+                                )
+                            }
                             // Reply or Edit Context Banner
                             if (replyingToMessage != null || editingMessage != null) {
                                 Surface(
@@ -2238,7 +2412,8 @@ fun ChatRoomScreen(
                                                     )
                                                 }
                                             }
-                                            val replyBarMedia = editingMessage == null && replyingToMessage != null
+                                            val isReplyTargetViewOnce = editingMessage == null && replyingToMessage?.isViewOnce == true
+                                            val replyBarMedia = editingMessage == null && replyingToMessage != null && !isReplyTargetViewOnce
                                             val replyBarIsVideo = replyBarMedia && (
                                                 replyingToMessage?.mediaType == MessageMediaType.VIDEO_NOTE.name ||
                                                     replyingToMessage?.mediaType == MessageMediaType.VIDEO.name
@@ -2248,12 +2423,16 @@ fun ChatRoomScreen(
                                                     replyingToMessage?.mediaType == MessageMediaType.CAROUSEL.name
                                                 )
                                             val previewLabel = editingMessage?.text ?: replyingToMessage?.let { r ->
-                                                when (r.mediaType) {
-                                                    MessageMediaType.VOICE_NOTE.name -> "Voice note (${r.mediaSubtitle.ifBlank { "0:05" }})"
-                                                    MessageMediaType.VIDEO_NOTE.name -> "Video note (${r.mediaSubtitle.ifBlank { "00:05" }})"
-                                                    MessageMediaType.VIDEO.name -> r.text.trim().ifBlank { "Video" }
-                                                    MessageMediaType.IMAGE.name, MessageMediaType.CAROUSEL.name -> r.text.trim().ifBlank { "Photo" }
-                                                    else -> r.text
+                                                if (r.isViewOnce) {
+                                                    "View once"
+                                                } else {
+                                                    when (r.mediaType) {
+                                                        MessageMediaType.VOICE_NOTE.name -> "Voice note (${r.mediaSubtitle.ifBlank { "0:05" }})"
+                                                        MessageMediaType.VIDEO_NOTE.name -> "Video note (${r.mediaSubtitle.ifBlank { "00:05" }})"
+                                                        MessageMediaType.VIDEO.name -> r.text.trim().ifBlank { "Video" }
+                                                        MessageMediaType.IMAGE.name, MessageMediaType.CAROUSEL.name -> r.text.trim().ifBlank { "Photo" }
+                                                        else -> r.text
+                                                    }
                                                 }
                                             }.orEmpty().replace("🎥", "").replace("📷", "").replace("📸", "").trim()
                                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2509,6 +2688,8 @@ fun ChatRoomScreen(
                                                 isRecordingVoiceNote = false
                                                 isVoiceRecordingLocked = false
                                                 isVoiceRecordingPaused = false
+                                                isVoiceNoteViewOnceSelected = false
+                                                showLockedVoiceScheduleMenu = false
                                                 recordingDragX = 0f
                                                 recordingDragY = 0f
                                                 liveAmplitudes.clear()
@@ -2529,89 +2710,162 @@ fun ChatRoomScreen(
                                                 )
                                             }
                                         }
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Surface(
+                                            onClick = {
+                                                if (!isVoiceRecordingPaused && voiceRecorder.pause()) {
+                                                    isVoiceRecordingPaused = true
+                                                }
+                                            },
+                                            color = if (!isVoiceRecordingPaused) {
+                                                inputThemeColors.iconAccent.copy(alpha = 0.16f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            },
+                                            shape = CircleShape,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("chat_room_voice_pause_button")
                                         ) {
-                                            Surface(
-                                                onClick = {
-                                                    if (!isVoiceRecordingPaused && voiceRecorder.pause()) {
-                                                        isVoiceRecordingPaused = true
-                                                    }
-                                                },
-                                                color = if (!isVoiceRecordingPaused) {
-                                                    inputThemeColors.iconAccent.copy(alpha = 0.16f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                                },
-                                                shape = CircleShape,
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .testTag("chat_room_voice_pause_button")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Pause,
-                                                        contentDescription = "Pause recording",
-                                                        tint = if (!isVoiceRecordingPaused) inputThemeColors.iconAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                }
-                                            }
-                                            Surface(
-                                                onClick = {
-                                                    if (isVoiceRecordingPaused && voiceRecorder.resume()) {
-                                                        isVoiceRecordingPaused = false
-                                                    }
-                                                },
-                                                color = if (isVoiceRecordingPaused) {
-                                                    inputThemeColors.iconAccent.copy(alpha = 0.16f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                                },
-                                                shape = CircleShape,
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .testTag("chat_room_voice_resume_button")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.PlayArrow,
-                                                        contentDescription = "Resume recording",
-                                                        tint = if (isVoiceRecordingPaused) inputThemeColors.iconAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                                        modifier = Modifier.size(22.dp)
-                                                    )
-                                                }
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Pause,
+                                                    contentDescription = "Pause recording",
+                                                    tint = if (!isVoiceRecordingPaused) inputThemeColors.iconAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
                                             }
                                         }
                                         Surface(
                                             onClick = {
-                                                val result = voiceRecorder.stopAndFinalize()
-                                                isRecordingVoiceNote = false
-                                                isVoiceRecordingLocked = false
-                                                isVoiceRecordingPaused = false
-                                                recordingDragX = 0f
-                                                recordingDragY = 0f
-                                                liveAmplitudes.clear()
-                                                if (result != null) {
-                                                    stickToBottom = true
-                                                    onSendVoiceNote(result.file.absolutePath, result.durationSeconds, result.waveformCsv)
+                                                if (isVoiceRecordingPaused && voiceRecorder.resume()) {
+                                                    isVoiceRecordingPaused = false
                                                 }
                                             },
-                                            color = Color.Transparent,
+                                            color = if (isVoiceRecordingPaused) {
+                                                inputThemeColors.iconAccent.copy(alpha = 0.16f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            },
                                             shape = CircleShape,
-                                            shadowElevation = 0.dp,
                                             modifier = Modifier
                                                 .size(48.dp)
-                                                .background(inputThemeColors.micSendBrush, CircleShape)
-                                                .testTag("chat_room_send_or_mic_button")
+                                                .testTag("chat_room_voice_resume_button")
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                                    contentDescription = "Send voice message",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(21.dp)
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = "Resume recording",
+                                                    tint = if (isVoiceRecordingPaused) inputThemeColors.iconAccent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+                                        if (supportsHoldSendFeature) {
+                                            ViewOnceToggleCircle(
+                                                isSelected = isVoiceNoteViewOnceSelected,
+                                                isDarkMode = isDarkMode,
+                                                accentColor = inputThemeColors.iconAccent,
+                                                visualSize = 44.dp,
+                                                iconSize = 20.dp,
+                                                contentDescriptionText = "Hear once voice note",
+                                                testTagName = "chat_room_voice_view_once_toggle",
+                                                onToggle = {
+                                                    triggerStrongHoldSendHaptic(context)
+                                                    val next = !isVoiceNoteViewOnceSelected
+                                                    isVoiceNoteViewOnceSelected = next
+                                                    if (next) {
+                                                        Toast.makeText(context, "Hear once on", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        Box {
+                                            Surface(
+                                                color = Color.Transparent,
+                                                shape = CircleShape,
+                                                shadowElevation = 0.dp,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .background(inputThemeColors.micSendBrush, CircleShape)
+                                                    .clip(CircleShape)
+                                                    .combinedClickable(
+                                                        onClick = {
+                                                            val result = voiceRecorder.stopAndFinalize()
+                                                            val sendViewOnce = supportsHoldSendFeature && isVoiceNoteViewOnceSelected
+                                                            isRecordingVoiceNote = false
+                                                            isVoiceRecordingLocked = false
+                                                            isVoiceRecordingPaused = false
+                                                            isVoiceNoteViewOnceSelected = false
+                                                            showLockedVoiceScheduleMenu = false
+                                                            recordingDragX = 0f
+                                                            recordingDragY = 0f
+                                                            liveAmplitudes.clear()
+                                                            if (result != null) {
+                                                                stickToBottom = true
+                                                                if (sendViewOnce) {
+                                                                    if (onSendVoiceNoteWithOptions != null) {
+                                                                        onSendVoiceNoteWithOptions(result.file.absolutePath, result.durationSeconds, result.waveformCsv, true, null)
+                                                                    } else {
+                                                                        viewModel?.sendVoiceNoteMessage(
+                                                                            context = context,
+                                                                            chatId = chat.id,
+                                                                            filePath = result.file.absolutePath,
+                                                                            durationSeconds = result.durationSeconds,
+                                                                            waveformCsv = result.waveformCsv,
+                                                                            isViewOnce = true
+                                                                        ) ?: onSendVoiceNote(result.file.absolutePath, result.durationSeconds, result.waveformCsv)
+                                                                    }
+                                                                } else {
+                                                                    onSendVoiceNote(result.file.absolutePath, result.durationSeconds, result.waveformCsv)
+                                                                }
+                                                            }
+                                                        },
+                                                        onLongClick = if (supportsHoldSendFeature) {
+                                                            {
+                                                                triggerStrongHoldSendHaptic(context)
+                                                                showLockedVoiceScheduleMenu = true
+                                                            }
+                                                        } else null
+                                                    )
+                                                    .testTag("chat_room_send_or_mic_button")
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = "Send voice message",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(21.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (supportsHoldSendFeature) {
+                                                ScheduleOnlyFloatingMenu(
+                                                    visible = showLockedVoiceScheduleMenu,
+                                                    isDarkMode = isDarkMode,
+                                                    accentColor = inputThemeColors.iconAccent,
+                                                    yOffsetDp = (-62).dp,
+                                                    onDismiss = { showLockedVoiceScheduleMenu = false },
+                                                    onSelectSchedule = {
+                                                        val result = voiceRecorder.stopAndFinalize()
+                                                        val keepViewOnce = isVoiceNoteViewOnceSelected
+                                                        isRecordingVoiceNote = false
+                                                        isVoiceRecordingLocked = false
+                                                        isVoiceRecordingPaused = false
+                                                        isVoiceNoteViewOnceSelected = false
+                                                        showLockedVoiceScheduleMenu = false
+                                                        recordingDragX = 0f
+                                                        recordingDragY = 0f
+                                                        liveAmplitudes.clear()
+                                                        if (result != null) {
+                                                            pendingScheduledVoiceNote = PendingScheduledVoiceNote(
+                                                                filePath = result.file.absolutePath,
+                                                                durationSeconds = result.durationSeconds,
+                                                                waveformCsv = result.waveformCsv,
+                                                                isViewOnce = keepViewOnce
+                                                            )
+                                                            showScheduleBottomSheet = true
+                                                        }
+                                                    }
                                                 )
                                             }
                                         }
@@ -3027,17 +3281,99 @@ fun ChatRoomScreen(
 
                                     val hasSendableContent = messageText.isNotBlank() || selectedGalleryPhotos.isNotEmpty()
                                     if (hasSendableContent || isAiBotRoom) {
-                                        Surface(
-                                            onClick = {
-                                                if (isAiQuotaBlocked) return@Surface
-                                                when {
-                                                    editingMessage != null && messageText.isNotBlank() -> {
-                                                        onEditMessage(editingMessage!!.id, messageText.trim())
-                                                        editingMessage = null
-                                                        messageText = ""
-                                                        viewModel?.clearChatDraft(chat.id)
-                                                    }
-                                                    selectedGalleryPhotos.isNotEmpty() -> {
+                                        val canHoldSendHere = supportsHoldSendFeature &&
+                                            hasSendableContent &&
+                                            editingMessage == null &&
+                                            !isAiQuotaBlocked
+                                        Box {
+                                            Surface(
+                                                color = if (isAiQuotaBlocked) {
+                                                    if (isDarkMode) Color(0xFF4B5563) else Color(0xFF9CA3AF)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                                shape = CircleShape,
+                                                shadowElevation = 0.dp,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .then(
+                                                        if (!isAiQuotaBlocked) {
+                                                            Modifier.background(inputThemeColors.micSendBrush, CircleShape)
+                                                        } else Modifier
+                                                    )
+                                                    .clip(CircleShape)
+                                                    .combinedClickable(
+                                                        enabled = !isAiQuotaBlocked,
+                                                        onClick = {
+                                                            if (isAiQuotaBlocked) return@combinedClickable
+                                                            when {
+                                                                editingMessage != null && messageText.isNotBlank() -> {
+                                                                    onEditMessage(editingMessage!!.id, messageText.trim())
+                                                                    editingMessage = null
+                                                                    messageText = ""
+                                                                    viewModel?.clearChatDraft(chat.id)
+                                                                }
+                                                                selectedGalleryPhotos.isNotEmpty() -> {
+                                                                    val mediaCsv = selectedGalleryPhotos.joinToString(",") { it.drawableName }
+                                                                    val mediaType = if (selectedGalleryPhotos.size > 1) {
+                                                                        MessageMediaType.CAROUSEL
+                                                                    } else {
+                                                                        MessageMediaType.IMAGE
+                                                                    }
+                                                                    val caption = messageText.trim()
+                                                                    stickToBottom = true
+                                                                    onSendMessage(
+                                                                        caption,
+                                                                        mediaType,
+                                                                        selectedGalleryPhotos.firstOrNull()?.title ?: "Photo",
+                                                                        "",
+                                                                        mediaCsv
+                                                                    )
+                                                                    selectedGalleryPhotos.clear()
+                                                                    showGalleryPanel = false
+                                                                    messageText = ""
+                                                                    viewModel?.clearChatDraft(chat.id)
+                                                                }
+                                                                messageText.isNotBlank() -> {
+                                                                    stickToBottom = true
+                                                                    onSendMessage(
+                                                                        messageText.trim(),
+                                                                        MessageMediaType.NONE,
+                                                                        "",
+                                                                        "",
+                                                                        ""
+                                                                    )
+                                                                    messageText = ""
+                                                                    viewModel?.clearChatDraft(chat.id)
+                                                                }
+                                                            }
+                                                        },
+                                                        onLongClick = if (canHoldSendHere) {
+                                                            {
+                                                                triggerStrongHoldSendHaptic(context)
+                                                                showHoldSendMenu = true
+                                                            }
+                                                        } else null
+                                                    )
+                                                    .testTag("chat_room_send_or_mic_button")
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                                        contentDescription = "Send",
+                                                        tint = if (isAiQuotaBlocked) Color.White.copy(alpha = 0.65f) else Color.White,
+                                                        modifier = Modifier.size(21.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            HoldSendFloatingMenu(
+                                                visible = showHoldSendMenu && canHoldSendHere,
+                                                isDarkMode = isDarkMode,
+                                                accentColor = inputThemeColors.iconAccent,
+                                                onDismiss = { showHoldSendMenu = false },
+                                                onSelectViewOnce = {
+                                                    if (selectedGalleryPhotos.isNotEmpty()) {
                                                         val mediaCsv = selectedGalleryPhotos.joinToString(",") { it.drawableName }
                                                         val mediaType = if (selectedGalleryPhotos.size > 1) {
                                                             MessageMediaType.CAROUSEL
@@ -3046,57 +3382,36 @@ fun ChatRoomScreen(
                                                         }
                                                         val caption = messageText.trim()
                                                         stickToBottom = true
-                                                        onSendMessage(
-                                                            caption,
-                                                            mediaType,
-                                                            selectedGalleryPhotos.firstOrNull()?.title ?: "Photo",
-                                                            "",
-                                                            mediaCsv
+                                                        dispatchViewOnceOrScheduled(
+                                                            text = caption,
+                                                            mediaType = mediaType,
+                                                            mediaTitle = selectedGalleryPhotos.firstOrNull()?.title ?: "Photo",
+                                                            mediaSubtitle = "",
+                                                            drawable = mediaCsv,
+                                                            isViewOnce = true
                                                         )
                                                         selectedGalleryPhotos.clear()
                                                         showGalleryPanel = false
                                                         messageText = ""
                                                         viewModel?.clearChatDraft(chat.id)
-                                                    }
-                                                    messageText.isNotBlank() -> {
+                                                    } else if (messageText.isNotBlank()) {
                                                         stickToBottom = true
-                                                        onSendMessage(
-                                                            messageText.trim(),
-                                                            MessageMediaType.NONE,
-                                                            "",
-                                                            "",
-                                                            ""
+                                                        dispatchViewOnceOrScheduled(
+                                                            text = messageText.trim(),
+                                                            mediaType = MessageMediaType.NONE,
+                                                            mediaTitle = "",
+                                                            mediaSubtitle = "",
+                                                            drawable = "",
+                                                            isViewOnce = true
                                                         )
                                                         messageText = ""
                                                         viewModel?.clearChatDraft(chat.id)
                                                     }
+                                                },
+                                                onSelectSchedule = {
+                                                    showScheduleBottomSheet = true
                                                 }
-                                            },
-                                            enabled = !isAiQuotaBlocked,
-                                            color = if (isAiQuotaBlocked) {
-                                                if (isDarkMode) Color(0xFF4B5563) else Color(0xFF9CA3AF)
-                                            } else {
-                                                Color.Transparent
-                                            },
-                                            shape = CircleShape,
-                                            shadowElevation = 0.dp,
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .then(
-                                                    if (!isAiQuotaBlocked) {
-                                                        Modifier.background(inputThemeColors.micSendBrush, CircleShape)
-                                                    } else Modifier
-                                                )
-                                                .testTag("chat_room_send_or_mic_button")
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                                    contentDescription = "Send",
-                                                    tint = if (isAiQuotaBlocked) Color.White.copy(alpha = 0.65f) else Color.White,
-                                                    modifier = Modifier.size(21.dp)
-                                                )
-                                            }
+                                            )
                                         }
                                     } else {
                                         Surface(
@@ -3143,6 +3458,8 @@ fun ChatRoomScreen(
                                                         isRecordingVoiceNote = true
                                                         isVoiceRecordingLocked = false
                                                         isVoiceRecordingPaused = false
+                                                        isVoiceNoteViewOnceSelected = false
+                                                        showLockedVoiceScheduleMenu = false
                                                         recordingSeconds = 0
                                                         recordingDragX = 0f
                                                         recordingDragY = 0f
@@ -3164,6 +3481,8 @@ fun ChatRoomScreen(
                                                                 isRecordingVoiceNote = false
                                                                 isVoiceRecordingLocked = false
                                                                 isVoiceRecordingPaused = false
+                                                                isVoiceNoteViewOnceSelected = false
+                                                                showLockedVoiceScheduleMenu = false
                                                                 recordingDragX = 0f
                                                                 recordingDragY = 0f
                                                                 liveAmplitudes.clear()
@@ -3175,6 +3494,8 @@ fun ChatRoomScreen(
                                                                 isRecordingVoiceNote = false
                                                                 isVoiceRecordingLocked = false
                                                                 isVoiceRecordingPaused = false
+                                                                isVoiceNoteViewOnceSelected = false
+                                                                showLockedVoiceScheduleMenu = false
                                                                 recordingDragX = 0f
                                                                 recordingDragY = 0f
                                                                 liveAmplitudes.clear()
@@ -3370,6 +3691,45 @@ fun ChatRoomScreen(
                     stickToBottom = true
                     onSendVideoNote(filePath, durationSeconds)
                 },
+                supportsViewOnceAndSchedule = supportsHoldSendFeature,
+                onSendWithViewOnce = { filePath, durationSeconds, isViewOnce ->
+                    isRecordingVideoNote = false
+                    isVideoRecordingLocked = false
+                    videoRecordingDragX = 0f
+                    videoRecordingDragY = 0f
+                    videoNoteStopTrigger = 0
+                    videoNoteCancelTrigger = 0
+                    stickToBottom = true
+                    if (isViewOnce) {
+                        if (onSendVideoNoteWithOptions != null) {
+                            onSendVideoNoteWithOptions(filePath, durationSeconds, true, null)
+                        } else {
+                            viewModel?.sendVideoNoteMessage(
+                                context = context,
+                                chatId = chat.id,
+                                filePath = filePath,
+                                durationSeconds = durationSeconds,
+                                isViewOnce = true
+                            ) ?: onSendVideoNote(filePath, durationSeconds)
+                        }
+                    } else {
+                        onSendVideoNote(filePath, durationSeconds)
+                    }
+                },
+                onScheduleVideoNote = { filePath, durationSeconds, isViewOnce ->
+                    isRecordingVideoNote = false
+                    isVideoRecordingLocked = false
+                    videoRecordingDragX = 0f
+                    videoRecordingDragY = 0f
+                    videoNoteStopTrigger = 0
+                    videoNoteCancelTrigger = 0
+                    pendingScheduledVideoNote = PendingScheduledVideoNote(
+                        filePath = filePath,
+                        durationSeconds = durationSeconds,
+                        isViewOnce = isViewOnce
+                    )
+                    showScheduleBottomSheet = true
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(10f),
@@ -3530,8 +3890,9 @@ fun ChatRoomScreen(
                 }
                 val isAudioOrVideoNote = targetMsg.mediaType == MessageMediaType.VOICE_NOTE.name ||
                     targetMsg.mediaType == MessageMediaType.VIDEO_NOTE.name
+                val isViewOnceMsg = targetMsg.isViewOnce
                 val chatSheetStrings = com.example.data.LocalAppLanguage.current.localizedStrings
-                if (!isAudioOrVideoNote && targetMsg.text.isNotBlank()) {
+                if (!isViewOnceMsg && !isAudioOrVideoNote && targetMsg.text.isNotBlank()) {
                     ActionSheetRow(icon = Icons.Filled.ContentCopy, label = chatSheetStrings.copyTextLabel) {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("Message", targetMsg.text))
@@ -3539,18 +3900,20 @@ fun ChatRoomScreen(
                         actionSheetMessage = null
                     }
                 }
-                if (targetMsg.isFromMe && !targetMsg.isDeleted && targetMsg.text.isNotBlank() && !isAudioOrVideoNote) {
+                if (!isViewOnceMsg && targetMsg.isFromMe && !targetMsg.isDeleted && targetMsg.text.isNotBlank() && !isAudioOrVideoNote) {
                     ActionSheetRow(icon = Icons.Filled.Edit, label = chatSheetStrings.editLabel) {
                         editingMessage = targetMsg
                         messageText = targetMsg.text
                         actionSheetMessage = null
                     }
                 }
-                ActionSheetRow(icon = Icons.AutoMirrored.Filled.Send, label = "Forward") {
-                    forwardTargetMessage = targetMsg
-                    actionSheetMessage = null
+                if (!isViewOnceMsg) {
+                    ActionSheetRow(icon = Icons.AutoMirrored.Filled.Send, label = "Forward") {
+                        forwardTargetMessage = targetMsg
+                        actionSheetMessage = null
+                    }
                 }
-                if (targetMsg.mediaDrawableName.isNotBlank() && targetMsg.mediaDrawableName != "NONE" && targetMsg.mediaType != MessageMediaType.VOICE_NOTE.name) {
+                if (!isViewOnceMsg && targetMsg.mediaDrawableName.isNotBlank() && targetMsg.mediaDrawableName != "NONE" && targetMsg.mediaType != MessageMediaType.VOICE_NOTE.name) {
                     ActionSheetRow(icon = Icons.Filled.Download, label = "Save to gallery") {
                         val firstUri = targetMsg.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
                         val isVideo = targetMsg.mediaType == MessageMediaType.VIDEO.name ||
@@ -3864,6 +4227,8 @@ fun ChatRoomScreen(
         ChatPhotoEditorScreen(
             initialPhotos = itemsToEdit,
             isDataSaverEnabled = isDataSaverEnabled,
+            themeButtonColor = inputThemeColors.iconAccent,
+            isDarkMode = isDarkMode,
             onDismiss = { photoEditorItems = null },
             onSendEditedPhotos = { pairs ->
                 val mediaCsv = pairs.joinToString(",") { it.first.drawableName }
@@ -3880,7 +4245,46 @@ fun ChatRoomScreen(
                 )
                 selectedGalleryPhotos.clear()
                 photoEditorItems = null
-            }
+            },
+            onSendViewOncePhotos = if (supportsHoldSendFeature) {
+                { pairs ->
+                    val mediaCsv = pairs.joinToString(",") { it.first.drawableName }
+                    val combinedCaption = pairs.mapNotNull { it.second.trim().takeIf { s -> s.isNotEmpty() } }
+                        .distinct()
+                        .joinToString(" • ")
+                    val mediaType = if (pairs.size > 1) MessageMediaType.CAROUSEL else MessageMediaType.IMAGE
+                    dispatchViewOnceOrScheduled(
+                        text = combinedCaption,
+                        mediaType = mediaType,
+                        mediaTitle = pairs.firstOrNull()?.first?.title ?: "Photo",
+                        mediaSubtitle = "",
+                        drawable = mediaCsv,
+                        isViewOnce = true
+                    )
+                    selectedGalleryPhotos.clear()
+                    photoEditorItems = null
+                }
+            } else null,
+            onSchedulePhotos = if (supportsHoldSendFeature) {
+                { pairs, scheduledIso ->
+                    val mediaCsv = pairs.joinToString(",") { it.first.drawableName }
+                    val combinedCaption = pairs.mapNotNull { it.second.trim().takeIf { s -> s.isNotEmpty() } }
+                        .distinct()
+                        .joinToString(" • ")
+                    val mediaType = if (pairs.size > 1) MessageMediaType.CAROUSEL else MessageMediaType.IMAGE
+                    dispatchViewOnceOrScheduled(
+                        text = combinedCaption,
+                        mediaType = mediaType,
+                        mediaTitle = pairs.firstOrNull()?.first?.title ?: "Photo",
+                        mediaSubtitle = "",
+                        drawable = mediaCsv,
+                        isViewOnce = false,
+                        scheduledForIso = scheduledIso
+                    )
+                    selectedGalleryPhotos.clear()
+                    photoEditorItems = null
+                }
+            } else null
         )
     }
 
@@ -3889,6 +4293,8 @@ fun ChatRoomScreen(
         ChatVideoEditorScreen(
             initialVideos = vidsToEdit,
             isDataSaverEnabled = isDataSaverEnabled,
+            themeButtonColor = inputThemeColors.iconAccent,
+            isDarkMode = isDarkMode,
             onDismiss = { videoEditorItems = null },
             onSendEditedVideos = { pairs ->
                 val mediaCsv = pairs.joinToString(",") { it.first.drawableName }
@@ -3903,6 +4309,172 @@ fun ChatRoomScreen(
                     mediaCsv
                 )
                 videoEditorItems = null
+            },
+            onSendViewOnceVideos = if (supportsHoldSendFeature) {
+                { pairs ->
+                    val mediaCsv = pairs.joinToString(",") { it.first.drawableName }
+                    val combinedCaption = pairs.mapNotNull { it.second.trim().takeIf { s -> s.isNotEmpty() } }
+                        .distinct()
+                        .joinToString(" • ")
+                    dispatchViewOnceOrScheduled(
+                        text = combinedCaption,
+                        mediaType = MessageMediaType.VIDEO,
+                        mediaTitle = pairs.firstOrNull()?.first?.title ?: "Video",
+                        mediaSubtitle = "",
+                        drawable = mediaCsv,
+                        isViewOnce = true
+                    )
+                    videoEditorItems = null
+                }
+            } else null,
+            onScheduleVideos = if (supportsHoldSendFeature) {
+                { pairs, scheduledIso ->
+                    val mediaCsv = pairs.joinToString(",") { it.first.drawableName }
+                    val combinedCaption = pairs.mapNotNull { it.second.trim().takeIf { s -> s.isNotEmpty() } }
+                        .distinct()
+                        .joinToString(" • ")
+                    dispatchViewOnceOrScheduled(
+                        text = combinedCaption,
+                        mediaType = MessageMediaType.VIDEO,
+                        mediaTitle = pairs.firstOrNull()?.first?.title ?: "Video",
+                        mediaSubtitle = "",
+                        drawable = mediaCsv,
+                        isViewOnce = false,
+                        scheduledForIso = scheduledIso
+                    )
+                    videoEditorItems = null
+                }
+            } else null
+        )
+    }
+
+    ScheduleMessageBottomSheet(
+        visible = showScheduleBottomSheet && supportsHoldSendFeature,
+        isDarkMode = isDarkMode,
+        themeButtonColor = inputThemeColors.iconAccent,
+        onDismiss = {
+            showScheduleBottomSheet = false
+            pendingScheduledVoiceNote?.let { runCatching { File(it.filePath).delete() } }
+            pendingScheduledVideoNote?.let { runCatching { File(it.filePath).delete() } }
+            pendingScheduledVoiceNote = null
+            pendingScheduledVideoNote = null
+        },
+        onConfirmSchedule = { scheduledIso, _ ->
+            showScheduleBottomSheet = false
+            val voicePending = pendingScheduledVoiceNote
+            val videoPending = pendingScheduledVideoNote
+            if (voicePending != null) {
+                pendingScheduledVoiceNote = null
+                stickToBottom = true
+                if (onSendVoiceNoteWithOptions != null) {
+                    onSendVoiceNoteWithOptions(
+                        voicePending.filePath,
+                        voicePending.durationSeconds,
+                        voicePending.waveformCsv,
+                        voicePending.isViewOnce,
+                        scheduledIso
+                    )
+                } else {
+                    viewModel?.sendVoiceNoteMessage(
+                        context = context,
+                        chatId = chat.id,
+                        filePath = voicePending.filePath,
+                        durationSeconds = voicePending.durationSeconds,
+                        waveformCsv = voicePending.waveformCsv,
+                        isViewOnce = voicePending.isViewOnce,
+                        scheduledForIso = scheduledIso
+                    )
+                }
+            } else if (videoPending != null) {
+                pendingScheduledVideoNote = null
+                stickToBottom = true
+                if (onSendVideoNoteWithOptions != null) {
+                    onSendVideoNoteWithOptions(
+                        videoPending.filePath,
+                        videoPending.durationSeconds,
+                        videoPending.isViewOnce,
+                        scheduledIso
+                    )
+                } else {
+                    viewModel?.sendVideoNoteMessage(
+                        context = context,
+                        chatId = chat.id,
+                        filePath = videoPending.filePath,
+                        durationSeconds = videoPending.durationSeconds,
+                        isViewOnce = videoPending.isViewOnce,
+                        scheduledForIso = scheduledIso
+                    )
+                }
+            } else if (selectedGalleryPhotos.isNotEmpty()) {
+                val mediaCsv = selectedGalleryPhotos.joinToString(",") { it.drawableName }
+                val mediaType = if (selectedGalleryPhotos.size > 1) {
+                    MessageMediaType.CAROUSEL
+                } else {
+                    MessageMediaType.IMAGE
+                }
+                val caption = messageText.trim()
+                stickToBottom = true
+                dispatchViewOnceOrScheduled(
+                    text = caption,
+                    mediaType = mediaType,
+                    mediaTitle = selectedGalleryPhotos.firstOrNull()?.title ?: "Photo",
+                    mediaSubtitle = "",
+                    drawable = mediaCsv,
+                    isViewOnce = false,
+                    scheduledForIso = scheduledIso
+                )
+                selectedGalleryPhotos.clear()
+                showGalleryPanel = false
+                messageText = ""
+                viewModel?.clearChatDraft(chat.id)
+            } else if (messageText.isNotBlank()) {
+                stickToBottom = true
+                dispatchViewOnceOrScheduled(
+                    text = messageText.trim(),
+                    mediaType = MessageMediaType.NONE,
+                    mediaTitle = "",
+                    mediaSubtitle = "",
+                    drawable = "",
+                    isViewOnce = false,
+                    scheduledForIso = scheduledIso
+                )
+                messageText = ""
+                viewModel?.clearChatDraft(chat.id)
+            }
+        }
+    )
+
+    if (showScheduledMessagesScreen) {
+        val currentOutgoingBubbleId = currentUserProfile.peepChatBubbles[chat.id]?.takeIf { it.isNotBlank() }
+            ?: currentUserProfile.chatBubble.takeIf { it.isNotBlank() }
+            ?: com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID
+        val outgoingFill = if (currentUserProfile.isOwner) Color(0xFF4A0E8A) else Color(0xFF5B21B6)
+        ScheduledMessagesScreen(
+            messages = pendingScheduledMessages,
+            chatBackgroundId = effectiveChatThemeSpec.id,
+            isDarkMode = isDarkMode,
+            outgoingBubbleId = currentOutgoingBubbleId,
+            outgoingBubbleFillColor = outgoingFill,
+            outgoingTextColor = Color.White,
+            onBack = { showScheduledMessagesScreen = false },
+            onDeleteScheduledMessage = { messageId ->
+                viewModel?.deleteScheduledMessage(messageId)
+            }
+        )
+    }
+
+    activeViewOnceMessage?.let { viewOnceMsg ->
+        val incomingBubbleFill = if (isDarkMode) Color(0xFF262D31) else Color(0xFFE5E5EA)
+        val incomingTextCol = if (isDarkMode) Color.White else Color(0xFF1C1B1F)
+        FullScreenViewOnceViewer(
+            message = viewOnceMsg,
+            isDarkMode = isDarkMode,
+            incomingBubbleColor = incomingBubbleFill,
+            incomingTextColor = incomingTextCol,
+            onCloseForever = {
+                val closingId = viewOnceMsg.id
+                activeViewOnceMessage = null
+                viewModel?.finalizeViewOnceClosed(closingId)
             }
         )
     }
@@ -4373,6 +4945,19 @@ private fun SwipeToReplyMessageContainer(
     }
 }
 
+private data class PendingScheduledVoiceNote(
+    val filePath: String,
+    val durationSeconds: Int,
+    val waveformCsv: String,
+    val isViewOnce: Boolean
+)
+
+private data class PendingScheduledVideoNote(
+    val filePath: String,
+    val durationSeconds: Int,
+    val isViewOnce: Boolean
+)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun VoiceNoteBubbleRow(
@@ -4381,6 +4966,8 @@ internal fun VoiceNoteBubbleRow(
     isDarkMode: Boolean,
     showTail: Boolean = true,
     isPlaying: Boolean,
+    isPausedViewOnce: Boolean = false,
+    isActiveViewOnceSession: Boolean = false,
     playbackProgress: Float,
     uploadProgress: Int? = null,
     isUploadFailed: Boolean = false,
@@ -4400,6 +4987,7 @@ internal fun VoiceNoteBubbleRow(
     onReplyQuoteClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val isVoiceOpenedAndClosed = message.isViewOnce && message.isViewOnceOpened && !isActiveViewOnceSession
     val haptic = LocalHapticFeedback.current
     val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
     val resolvedOwnerBubble = !message.isDeleted && (
@@ -4666,24 +5254,29 @@ internal fun VoiceNoteBubbleRow(
                         val replySenderDisplay = message.replyToSender?.takeIf { it.isNotBlank() }
                             ?: repliedTargetMsg?.senderName?.takeIf { it.isNotBlank() }
                             ?: "Reply"
-                        val rawReplyPreview = message.replyToPreview?.takeIf { it.isNotBlank() }
-                            ?: repliedTargetMsg?.let { t ->
+                        val rawReplyPreview = when {
+                            repliedTargetMsg?.isViewOnce == true -> "View once"
+                            !message.replyToPreview.isNullOrBlank() -> message.replyToPreview
+                            else -> repliedTargetMsg?.let { t ->
                                 val isVid = t.mediaType == "VIDEO" || repliedMedia.any { it.type == "video" }
                                 val isAud = t.mediaType == "VOICE_NOTE"
                                 val isVidNote = t.mediaType == "VIDEO_NOTE"
                                 val isImg = !isVid && !isVidNote && (t.mediaType == "IMAGE" || t.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty())
                                 when {
+                                    t.isViewOnce -> "View once"
                                     isAud -> "Voice note (${t.mediaSubtitle.ifBlank { "0:05" }})"
                                     isVidNote -> "Video note (${t.mediaSubtitle.ifBlank { "00:05" }})"
                                     isVid -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
                                     isImg -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Photo", true) } ?: "Photo"
                                     else -> t.text
                                 }
-                            }
-                            ?: ""
-                        val quoteHasVideoIcon = rawReplyPreview.contains("🎥") || rawReplyPreview.contains("📹") ||
-                            repliedTargetMsg?.let { it.mediaType == "VIDEO_NOTE" || it.mediaType == "VIDEO" || repliedMedia.any { m -> m.type == "video" } } == true
-                        val quoteHasPhotoIcon = !quoteHasVideoIcon && (
+                            } ?: ""
+                        }
+                        val quoteHasVideoIcon = repliedTargetMsg?.isViewOnce != true && (
+                            rawReplyPreview.contains("🎥") || rawReplyPreview.contains("📹") ||
+                                repliedTargetMsg?.let { it.mediaType == "VIDEO_NOTE" || it.mediaType == "VIDEO" || repliedMedia.any { m -> m.type == "video" } } == true
+                            )
+                        val quoteHasPhotoIcon = repliedTargetMsg?.isViewOnce != true && !quoteHasVideoIcon && (
                             rawReplyPreview.contains("📷") || rawReplyPreview.contains("📸") ||
                                 repliedTargetMsg?.let { it.mediaType == "IMAGE" || it.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty() } == true
                             )
@@ -4783,179 +5376,260 @@ internal fun VoiceNoteBubbleRow(
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Surface(
-                                onClick = {
-                                    if (isUploadFailed) onRetryUpload() else onTogglePlay()
-                                },
-                                color = if (isUploadFailed) Color(0xFFEF4444) else playBtnBg,
-                                shape = CircleShape,
-                                shadowElevation = 2.dp,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .minimumInteractiveComponentSize()
+                    if (isVoiceOpenedAndClosed) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onTogglePlay() }
+                                .padding(vertical = 4.dp)
+                                .testTag("voice_note_opened_row_${message.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    when {
-                                        isUploadFailed -> {
-                                            Icon(
-                                                imageVector = Icons.Filled.Refresh,
-                                                contentDescription = "Retry voice message upload",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(21.dp)
-                                            )
-                                        }
-                                        uploadProgress != null && uploadProgress < 100 -> {
-                                            CircularProgressIndicator(
-                                                progress = { (uploadProgress / 100f).coerceIn(0.08f, 1f) },
-                                                color = playBtnIconTint,
-                                                strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                        else -> {
-                                            Icon(
-                                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
-                                                tint = playBtnIconTint,
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(bubbleBg)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Mic,
-                                    contentDescription = null,
-                                    tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else if (isMine) Color(0xFFD6C7FF) else DeepPurplePrimary,
-                                    modifier = Modifier.size(11.dp)
+                                DottedCircleOneIcon(
+                                    tint = fgColor.copy(alpha = 0.52f),
+                                    opened = true,
+                                    size = 20.dp
+                                )
+                                Text(
+                                    text = "Opened",
+                                    color = fgColor.copy(alpha = 0.72f),
+                                    fontSize = 14.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                        }
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            var isDraggingWaveform by remember(message.id) { mutableStateOf(false) }
-                            var dragProgress by remember(message.id) { mutableFloatStateOf(0f) }
-                            var waveformWidthPx by remember(message.id) { mutableFloatStateOf(1f) }
-                            val safeProgress = when {
-                                isDraggingWaveform -> dragProgress.coerceIn(0f, 1f)
-                                isPlaying -> playbackProgress.coerceIn(0f, 1f)
-                                else -> 0f
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = formatBubbleTimeOnly(message.timestampText, message.createdAt),
+                                    color = if (isGiftVoiceApplied) Color(0xFFFFE082).copy(alpha = 0.92f) else fgColor.copy(alpha = 0.78f),
+                                    fontSize = 10.5.sp
+                                )
+                                if (isMine) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    MessageTicks(
+                                        status = if (isSelfChat) MessageStatus.READ.name else message.status,
+                                        isRead = isSelfChat || !message.readAt.isNullOrBlank() || message.status.equals("READ", true),
+                                        tintOverride = fgColor.copy(alpha = 0.85f),
+                                        isDelivered = isSelfChat || !message.deliveredAt.isNullOrBlank() || message.status.equals("DELIVERED", true),
+                                        readAt = message.readAt,
+                                        deliveredAt = message.deliveredAt,
+                                        isTemp = !isSelfChat && (message.status == "SENDING" || message.status == "PENDING" || message.status == "QUEUED"),
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(28.dp)
-                                    .onSizeChanged { sz ->
-                                        if (sz.width > 0) waveformWidthPx = sz.width.toFloat()
-                                    }
-                                    .pointerInput(message.id, isUploadFailed) {
-                                        if (!isUploadFailed) {
-                                            detectHorizontalDragGestures(
-                                                onDragStart = { offset ->
-                                                    isDraggingWaveform = true
-                                                    dragProgress = (offset.x / waveformWidthPx).coerceIn(0f, 1f)
-                                                },
-                                                onHorizontalDrag = { change, _ ->
-                                                    change.consume()
-                                                    dragProgress = (change.position.x / waveformWidthPx).coerceIn(0f, 1f)
-                                                },
-                                                onDragEnd = {
-                                                    val targetFraction = dragProgress.coerceIn(0f, 1f)
-                                                    isDraggingWaveform = false
-                                                    onSeek(targetFraction)
-                                                },
-                                                onDragCancel = {
-                                                    isDraggingWaveform = false
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Surface(
+                                    onClick = {
+                                        if (isUploadFailed) onRetryUpload() else onTogglePlay()
+                                    },
+                                    color = if (isUploadFailed) Color(0xFFEF4444) else playBtnBg,
+                                    shape = CircleShape,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .minimumInteractiveComponentSize()
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        when {
+                                            isUploadFailed -> {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Refresh,
+                                                    contentDescription = "Retry voice message upload",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                            uploadProgress != null && uploadProgress < 100 -> {
+                                                if (message.isViewOnce) {
+                                                    ViewOnceSendingCircle(
+                                                        progress = uploadProgress,
+                                                        tint = playBtnIconTint,
+                                                        size = 28.dp
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(
+                                                        progress = { (uploadProgress / 100f).coerceIn(0.08f, 1f) },
+                                                        color = playBtnIconTint,
+                                                        strokeWidth = 2.5.dp,
+                                                        modifier = Modifier.size(24.dp)
+                                                    )
                                                 }
-                                            )
-                                        }
-                                    }
-                                    .pointerInput(message.id, isUploadFailed) {
-                                        if (!isUploadFailed) {
-                                            detectTapGestures { offset ->
-                                                val targetFraction = (offset.x / waveformWidthPx).coerceIn(0f, 1f)
-                                                onSeek(targetFraction)
+                                            }
+                                            else -> {
+                                                Icon(
+                                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                    contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
+                                                    tint = playBtnIconTint,
+                                                    modifier = Modifier.size(24.dp)
+                                                )
                                             }
                                         }
                                     }
-                                    .testTag("voice_note_waveform_${message.id}")
-                            ) {
-                                waveformBars.forEachIndexed { idx, amp ->
-                                    val barFraction = (idx + 1).toFloat() / waveformBars.size.toFloat()
-                                    val isActive = (isDraggingWaveform || isPlaying) && barFraction <= safeProgress
+                                }
+                                if (message.isViewOnce) {
                                     Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .height((4f + amp * 18f).dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(if (isActive) activeWaveColor else inactiveWaveColor)
+                                            .align(Alignment.TopEnd)
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(bubbleBg)
+                                    ) {
+                                        DottedCircleOneIcon(
+                                            tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else if (isMine) Color.White else DeepPurplePrimary,
+                                            opened = false,
+                                            size = 12.dp
+                                        )
+                                    }
+                                }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(bubbleBg)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Mic,
+                                        contentDescription = null,
+                                        tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else if (isMine) Color(0xFFD6C7FF) else DeepPurplePrimary,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
 
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (!isMine) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Mic,
-                                            contentDescription = "Voice note",
-                                            tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else DeepPurplePrimary,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                    }
-                                    Text(
-                                        text = when {
-                                            isUploadFailed -> "Tap to retry"
-                                            uploadProgress != null && uploadProgress < 100 -> "Sending $uploadProgress%"
-                                            !isMine -> "Voice note (${message.mediaSubtitle.ifBlank { "0:05" }})"
-                                            else -> message.mediaSubtitle.ifBlank { "0:05" }
-                                        },
-                                        color = fgColor.copy(alpha = 0.88f),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                            Column(modifier = Modifier.weight(1f)) {
+                                var isDraggingWaveform by remember(message.id) { mutableStateOf(false) }
+                                var dragProgress by remember(message.id) { mutableFloatStateOf(0f) }
+                                var waveformWidthPx by remember(message.id) { mutableFloatStateOf(1f) }
+                                val allowWaveformSeek = !isUploadFailed && !message.isViewOnce
+                                val safeProgress = when {
+                                    isDraggingWaveform && allowWaveformSeek -> dragProgress.coerceIn(0f, 1f)
+                                    isPlaying || isPausedViewOnce -> playbackProgress.coerceIn(0f, 1f)
+                                    else -> 0f
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = formatBubbleTimeOnly(message.timestampText, message.createdAt),
-                                        color = if (isGiftVoiceApplied) Color(0xFFFFE082).copy(alpha = 0.92f) else fgColor.copy(alpha = 0.78f),
-                                        fontSize = 10.5.sp
-                                    )
-                                    if (isMine) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        MessageTicks(
-                                            status = if (isSelfChat) MessageStatus.READ.name else message.status,
-                                            isRead = isSelfChat || !message.readAt.isNullOrBlank() || message.status.equals("READ", true),
-                                            tintOverride = fgColor.copy(alpha = 0.85f),
-                                            isDelivered = isSelfChat || !message.deliveredAt.isNullOrBlank() || message.status.equals("DELIVERED", true),
-                                            readAt = message.readAt,
-                                            deliveredAt = message.deliveredAt,
-                                            isTemp = !isSelfChat && (message.status == "SENDING" || message.status == "PENDING" || message.status == "QUEUED"),
-                                            modifier = Modifier.size(13.dp)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp)
+                                        .onSizeChanged { sz ->
+                                            if (sz.width > 0) waveformWidthPx = sz.width.toFloat()
+                                        }
+                                        .pointerInput(message.id, allowWaveformSeek) {
+                                            if (allowWaveformSeek) {
+                                                detectHorizontalDragGestures(
+                                                    onDragStart = { offset ->
+                                                        isDraggingWaveform = true
+                                                        dragProgress = (offset.x / waveformWidthPx).coerceIn(0f, 1f)
+                                                    },
+                                                    onHorizontalDrag = { change, _ ->
+                                                        change.consume()
+                                                        dragProgress = (change.position.x / waveformWidthPx).coerceIn(0f, 1f)
+                                                    },
+                                                    onDragEnd = {
+                                                        val targetFraction = dragProgress.coerceIn(0f, 1f)
+                                                        isDraggingWaveform = false
+                                                        onSeek(targetFraction)
+                                                    },
+                                                    onDragCancel = {
+                                                        isDraggingWaveform = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        .pointerInput(message.id, allowWaveformSeek) {
+                                            if (allowWaveformSeek) {
+                                                detectTapGestures { offset ->
+                                                    val targetFraction = (offset.x / waveformWidthPx).coerceIn(0f, 1f)
+                                                    onSeek(targetFraction)
+                                                }
+                                            }
+                                        }
+                                        .testTag("voice_note_waveform_${message.id}")
+                                ) {
+                                    waveformBars.forEachIndexed { idx, amp ->
+                                        val barFraction = (idx + 1).toFloat() / waveformBars.size.toFloat()
+                                        val isActive = ((isDraggingWaveform && allowWaveformSeek) || isPlaying || isPausedViewOnce) && barFraction <= safeProgress
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height((4f + amp * 18f).dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(if (isActive) activeWaveColor else inactiveWaveColor)
                                         )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!isMine) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Mic,
+                                                contentDescription = "Voice note",
+                                                tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else DeepPurplePrimary,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
+                                        Text(
+                                            text = when {
+                                                isUploadFailed -> "Tap to retry"
+                                                uploadProgress != null && uploadProgress < 100 -> {
+                                                    if (message.isViewOnce) {
+                                                        message.mediaSubtitle.ifBlank { "0:05" }
+                                                    } else {
+                                                        "Sending $uploadProgress%"
+                                                    }
+                                                }
+                                                !isMine -> "Voice note (${message.mediaSubtitle.ifBlank { "0:05" }})"
+                                                else -> message.mediaSubtitle.ifBlank { "0:05" }
+                                            },
+                                            color = fgColor.copy(alpha = 0.88f),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = formatBubbleTimeOnly(message.timestampText, message.createdAt),
+                                            color = if (isGiftVoiceApplied) Color(0xFFFFE082).copy(alpha = 0.92f) else fgColor.copy(alpha = 0.78f),
+                                            fontSize = 10.5.sp
+                                        )
+                                        if (isMine) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            MessageTicks(
+                                                status = if (isSelfChat) MessageStatus.READ.name else message.status,
+                                                isRead = isSelfChat || !message.readAt.isNullOrBlank() || message.status.equals("READ", true),
+                                                tintOverride = fgColor.copy(alpha = 0.85f),
+                                                isDelivered = isSelfChat || !message.deliveredAt.isNullOrBlank() || message.status.equals("DELIVERED", true),
+                                                readAt = message.readAt,
+                                                deliveredAt = message.deliveredAt,
+                                                isTemp = !isSelfChat && (message.status == "SENDING" || message.status == "PENDING" || message.status == "QUEUED"),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

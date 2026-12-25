@@ -1,6 +1,13 @@
 package com.example.ui.screens
 
 import com.example.data.MessageStatus
+import com.example.ui.components.DottedCircleOneIcon
+import com.example.ui.components.SCHEDULE_DEEP_PURPLE
+import com.example.ui.components.SCHEDULE_PREVIEW_PREFIX
+import com.example.ui.components.SCHEDULE_VIEW_ONCE_MARKER
+import com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT
+import com.example.ui.components.VIEW_ONCE_PREVIEW_PREFIX
+import com.example.ui.components.viewOnceChatsPreviewLabel
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -907,10 +914,17 @@ internal fun filterAndSortChats(
     val searchFiltered = if (searchQuery.isBlank()) {
         sortedByLatest
     } else {
-        sortedByLatest.filter {
-            it.name.contains(searchQuery, ignoreCase = true) ||
-                it.lastMessagePreview.contains(searchQuery, ignoreCase = true) ||
-                it.handle.contains(searchQuery, ignoreCase = true)
+        sortedByLatest.filter { chat ->
+            val normalizedPreviewForSearch = chat.lastMessagePreview
+                .removePrefix(VIEW_ONCE_PREVIEW_PREFIX)
+                .replace(SCHEDULE_VIEW_ONCE_MARKER, "")
+                .trim()
+                .let { p ->
+                    if (p.equals(VIEW_ONCE_NOTIFICATION_TEXT, ignoreCase = true)) "" else p
+                }
+            chat.name.contains(searchQuery, ignoreCase = true) ||
+                normalizedPreviewForSearch.contains(searchQuery, ignoreCase = true) ||
+                chat.handle.contains(searchQuery, ignoreCase = true)
         }
     }
     return when (selectedFolder.lowercase()) {
@@ -3016,13 +3030,30 @@ private fun CompactChatRowItem(
     val context = LocalContext.current
     val previewType = runCatching { PreviewType.valueOf(chat.previewType) }.getOrDefault(PreviewType.TEXT)
 
+    val trimmedPreview = chat.lastMessagePreview.trim()
+    val isScheduledRowPreview = trimmedPreview.startsWith(SCHEDULE_PREVIEW_PREFIX)
+    val hasViewOnceToken = !isScheduledRowPreview &&
+        trimmedPreview.startsWith(VIEW_ONCE_PREVIEW_PREFIX, ignoreCase = true)
+    val hasLegacyViewOnceText = !isScheduledRowPreview &&
+        trimmedPreview.equals(VIEW_ONCE_NOTIFICATION_TEXT, ignoreCase = true)
+    val isViewOnceRow = !isScheduledRowPreview && (
+        latestMessage?.isViewOnce == true ||
+            (latestMessage == null && (hasViewOnceToken || hasLegacyViewOnceText))
+        )
+    val isViewOnceOpenedRow = when {
+        latestMessage?.isViewOnce == true -> latestMessage.isViewOnceOpened
+        hasViewOnceToken -> trimmedPreview.removePrefix(VIEW_ONCE_PREVIEW_PREFIX).trim()
+            .equals("Opened", ignoreCase = true)
+        else -> false
+    }
+
     val effectiveMsgForReaction = latestMessage ?: chat.lastMessage?.let { msg ->
         ChatMessageEntity(
             id = msg.id.ifBlank { chat.id },
             chatId = chat.id,
             senderName = if (chat.isLastFromMe) "You" else chat.name,
             isFromMe = chat.isLastFromMe,
-            text = msg.content?.ifBlank { chat.lastMessagePreview }.orEmpty(),
+            text = if (isViewOnceRow) "" else msg.content?.ifBlank { chat.lastMessagePreview }.orEmpty(),
             mediaType = when (chat.previewType) {
                 PreviewType.VIDEO_NOTE.name -> MessageMediaType.VIDEO_NOTE.name
                 PreviewType.VOICE_NOTE.name -> MessageMediaType.VOICE_NOTE.name
@@ -3030,28 +3061,37 @@ private fun CompactChatRowItem(
                 else -> MessageMediaType.NONE.name
             },
             timestampText = chat.timestampText,
-            createdAt = chat.sortOrder
+            createdAt = chat.sortOrder,
+            isViewOnce = isViewOnceRow,
+            viewOnceOpenedAt = if (isViewOnceOpenedRow) "opened" else null
         )
     }
 
     val reactionPreview = remember(
+        isScheduledRowPreview,
         effectiveMsgForReaction?.id,
         effectiveMsgForReaction?.text,
         effectiveMsgForReaction?.mediaType,
         effectiveMsgForReaction?.mediaSubtitle,
         effectiveMsgForReaction?.reactionEmoji,
+        effectiveMsgForReaction?.isViewOnce,
+        effectiveMsgForReaction?.isViewOnceOpened,
         reactionDetails,
         userReactedMessageIds,
         chat.name
     ) {
-        effectiveMsgForReaction?.let { msg ->
-            formatChatListReactionPreview(
-                message = msg,
-                reactionDetails = reactionDetails,
-                peerName = chat.name,
-                userReactedMessageIds = userReactedMessageIds,
-                chatName = chat.name
-            )
+        if (isScheduledRowPreview) {
+            null
+        } else {
+            effectiveMsgForReaction?.let { msg ->
+                formatChatListReactionPreview(
+                    message = msg,
+                    reactionDetails = reactionDetails,
+                    peerName = chat.name,
+                    userReactedMessageIds = userReactedMessageIds,
+                    chatName = chat.name
+                )
+            }
         }
     }
 
@@ -3345,7 +3385,7 @@ private fun CompactChatRowItem(
                             previewType == PreviewType.CALL_VIDEO ||
                             previewType == PreviewType.MISSED_VOICE_CALL ||
                             previewType == PreviewType.MISSED_VIDEO_CALL
-                        if (isLatestFromMe && !chat.isAiBot && !isCallPreviewRow) {
+                        if (isLatestFromMe && !chat.isAiBot && !isCallPreviewRow && !isScheduledRowPreview) {
                             val tickMsg = latestMyMessage ?: latestMessage
                             if (tickMsg != null) {
                                 val isTickRead = isSelfChat || !tickMsg.readAt.isNullOrBlank() || tickMsg.status.equals(MessageStatus.READ.name, ignoreCase = true)
@@ -3411,6 +3451,109 @@ private fun CompactChatRowItem(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.testTag("chat_list_reaction_preview_${chat.id}")
+                            )
+                        } else if (isScheduledRowPreview) {
+                            val rawAfterPrefix = chat.lastMessagePreview
+                                .trimStart()
+                                .removePrefix(SCHEDULE_PREVIEW_PREFIX)
+                                .trim()
+                            val isSchedViewOnce = rawAfterPrefix.startsWith(SCHEDULE_VIEW_ONCE_MARKER)
+                            val afterPrefix = rawAfterPrefix
+                                .removePrefix(SCHEDULE_VIEW_ONCE_MARKER)
+                                .trim()
+                            val isSchedVideoNote = afterPrefix.startsWith("Video note", ignoreCase = true)
+                            val isSchedVoiceNote = !isSchedVideoNote && afterPrefix.startsWith("Voice note", ignoreCase = true)
+                            val isSchedVideo = !isSchedVideoNote && !isSchedVoiceNote && (
+                                afterPrefix.equals("Video", ignoreCase = true) ||
+                                    afterPrefix.startsWith("Video •", ignoreCase = true)
+                                )
+                            val isSchedPhoto = !isSchedVideoNote && !isSchedVoiceNote && !isSchedVideo && (
+                                afterPrefix.equals("Photo", ignoreCase = true) ||
+                                    afterPrefix.startsWith("Photo •", ignoreCase = true)
+                                )
+                            Text(
+                                text = SCHEDULE_PREVIEW_PREFIX,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SCHEDULE_DEEP_PURPLE,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            if (isSchedViewOnce) {
+                                DottedCircleOneIcon(
+                                    tint = SCHEDULE_DEEP_PURPLE,
+                                    opened = false,
+                                    size = 16.dp
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            } else if (isSchedVoiceNote) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mic,
+                                    contentDescription = "Voice note",
+                                    tint = SCHEDULE_DEEP_PURPLE,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            } else if (isSchedVideoNote || isSchedVideo || isSchedPhoto) {
+                                Icon(
+                                    imageVector = if (isSchedVideoNote || isSchedVideo) Icons.Filled.Videocam else Icons.Filled.Image,
+                                    contentDescription = if (isSchedVideoNote) "Video note" else if (isSchedVideo) "Video" else "Photo",
+                                    tint = SCHEDULE_DEEP_PURPLE,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = afterPrefix.ifBlank { if (isSchedViewOnce) "Text" else "Message" },
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("chat_list_scheduled_preview_${chat.id}")
+                            )
+                        } else if (isViewOnceRow) {
+                            val viewOnceLabel = when {
+                                isViewOnceOpenedRow -> "Opened"
+                                latestMessage?.isViewOnce == true -> viewOnceChatsPreviewLabel(
+                                    mediaType = latestMessage.mediaType,
+                                    isOpened = false
+                                )
+                                hasViewOnceToken -> trimmedPreview
+                                    .removePrefix(VIEW_ONCE_PREVIEW_PREFIX)
+                                    .trim()
+                                    .ifBlank { "Text" }
+                                else -> when (previewType) {
+                                    PreviewType.VIDEO_NOTE -> "Video note"
+                                    PreviewType.VOICE_NOTE -> "Voice note"
+                                    PreviewType.IMAGE -> "Photo"
+                                    else -> "Text"
+                                }
+                            }
+                            val iconTint = if (isViewOnceOpenedRow) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            } else {
+                                SCHEDULE_DEEP_PURPLE
+                            }
+                            val labelColor = if (isViewOnceOpenedRow) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val isUnreadBold = !isLatestFromMe && !isViewOnceOpenedRow && chat.unreadCount > 0
+                            DottedCircleOneIcon(
+                                tint = iconTint,
+                                opened = isViewOnceOpenedRow,
+                                size = 16.dp
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = viewOnceLabel,
+                                fontSize = 14.sp,
+                                fontWeight = if (isUnreadBold) FontWeight.Bold else FontWeight.Normal,
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("chat_list_view_once_preview_${chat.id}")
                             )
                         } else {
                             val lastMsg = lastMsgObj?.content ?: latestMessage?.text.orEmpty()
@@ -3673,7 +3816,8 @@ private fun CompactChatRowItem(
                     }
                 }
 
-                if (chat.isPinned || chat.unreadCount > 0) {
+                val showUnreadBadge = chat.unreadCount > 0 && !isScheduledRowPreview
+                if (chat.isPinned || showUnreadBadge) {
                     Spacer(modifier = Modifier.width(8.dp))
 
                     // Right-side indicators on Row 2 (under timestamp): Pin + Unread Badge
@@ -3689,7 +3833,7 @@ private fun CompactChatRowItem(
                                 modifier = Modifier.size(14.dp)
                             )
                         }
-                        if (chat.unreadCount > 0) {
+                        if (showUnreadBadge) {
                             Box(
                                 modifier = Modifier
                                     .height(17.dp)

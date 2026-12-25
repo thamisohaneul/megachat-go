@@ -212,7 +212,13 @@ data class SupabaseMessageRow(
     val forwarded_wave_thumbnail: String? = null,
     val forwarded_wave_text: String? = null,
     val forwarded_wave_type: String? = null,
-    val bubble_style: String? = null
+    val bubble_style: String? = null,
+    val is_view_once: Boolean? = false,
+    val view_once_opened_at: String? = null,
+    val view_once_opened_by: String? = null,
+    val scheduled_for: String? = null,
+    val is_scheduled: Boolean? = false,
+    val scheduled_sent_at: String? = null
 )
 
 @Serializable
@@ -1206,6 +1212,15 @@ object SupabaseClient {
             rawUrl.trimEnd('/')
         } else {
             com.megachatgo.data.Supabase.DEFAULT_SUPABASE_URL.trimEnd('/')
+        }
+    }
+
+    internal fun effectiveAnonKey(): String {
+        val rawKey = Supabase.supabaseKey.trim()
+        return if (rawKey.isNotBlank() && rawKey != "MY_SUPABASE_ANON_KEY" && rawKey.length > 20) {
+            rawKey
+        } else {
+            com.megachatgo.data.Supabase.DEFAULT_SUPABASE_ANON_KEY
         }
     }
 
@@ -4196,7 +4211,13 @@ object SupabaseClient {
                 forwarded_wave_thumbnail = obj.optString("forwarded_wave_thumbnail")?.takeIf { it.isNotBlank() },
                 forwarded_wave_text = obj.optString("forwarded_wave_text")?.takeIf { it.isNotBlank() },
                 forwarded_wave_type = obj.optString("forwarded_wave_type")?.takeIf { it.isNotBlank() },
-                bubble_style = obj.optString("bubble_style")?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                bubble_style = obj.optString("bubble_style")?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                is_view_once = obj.optBool("is_view_once", false),
+                view_once_opened_at = obj.optString("view_once_opened_at")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                view_once_opened_by = obj.optString("view_once_opened_by")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                scheduled_for = obj.optString("scheduled_for")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                is_scheduled = obj.optBool("is_scheduled", false),
+                scheduled_sent_at = obj.optString("scheduled_sent_at")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             )
         } catch (e: Exception) {
             Log.w("MEGA_MESSAGES", "Skipping malformed message row: ${e.message}")
@@ -4252,7 +4273,10 @@ object SupabaseClient {
                     limit = limit
                 ).use { it.string() }
                 safeParseMessagesResponse(rawBody)
-                    .filter { it.is_deleted != true }
+                    .filter { row ->
+                        row.is_deleted != true &&
+                            (row.is_scheduled != true || row.sender_id.equals(cleanMyId, ignoreCase = true) || row.sender_id.equals(rawMyId, ignoreCase = true))
+                    }
                     .sortedBy { it.created_at.orEmpty() }
             }.getOrDefault(emptyList())
         } ?: emptyList()
@@ -4289,7 +4313,10 @@ object SupabaseClient {
                 ).use { it.string() }
                 val parsed = safeParseMessagesResponse(rawBody)
                 val deletedIds = parsed.filter { it.is_deleted == true }.map { it.id }.toSet()
-                val active = parsed.filter { it.is_deleted != true }.sortedBy { it.created_at.orEmpty() }
+                val active = parsed.filter { row ->
+                    row.is_deleted != true &&
+                        (row.is_scheduled != true || row.sender_id.equals(cleanMyId, ignoreCase = true) || row.sender_id.equals(rawMyId, ignoreCase = true))
+                }.sortedBy { it.created_at.orEmpty() }
                 ConversationMessagesPageResult(
                     rawCount = parsed.size,
                     activeMessages = active,
@@ -4319,7 +4346,10 @@ object SupabaseClient {
                     limit = limit
                 ).use { it.string() }
                 safeParseMessagesResponse(rawBody)
-                    .filter { it.is_deleted != true }
+                    .filter { row ->
+                        row.is_deleted != true &&
+                            (row.is_scheduled != true || row.sender_id.equals(cleanId, ignoreCase = true) || row.sender_id.equals(rawId, ignoreCase = true))
+                    }
                     .sortedBy { it.created_at.orEmpty() }
             }.getOrDefault(emptyList())
         } ?: emptyList()
@@ -4439,6 +4469,8 @@ object SupabaseClient {
         val latestByPeer = LinkedHashMap<String, Pair<Long, SupabaseMessageRow>>()
         for (row in messages) {
             if (row.is_deleted == true) continue
+            // Pending scheduled messages never appear as the main thread latest message for receivers (or replace normal preview directly here)
+            if (row.is_scheduled == true) continue
             val s = row.sender_id?.trim().orEmpty()
             val r = row.receiver_id?.trim().orEmpty()
             val peer = when {
@@ -4528,7 +4560,7 @@ object SupabaseClient {
             for (row in batchRows) {
                 if (row.id.isNotBlank() && !seenMessageIds.add(row.id)) continue
                 collectedRows.add(row)
-                if (row.is_deleted != true) {
+                if (row.is_deleted != true && row.is_scheduled != true) {
                     val s = row.sender_id?.trim().orEmpty()
                     val r = row.receiver_id?.trim().orEmpty()
                     val peer = when {
@@ -4556,7 +4588,7 @@ object SupabaseClient {
         val profilesMap = fetchProfilesBatch(peerIds)
         val unreadTimestampsMap = HashMap<String, MutableList<Long>>()
         for (row in collectedRows) {
-            if (row.is_deleted == true) continue
+            if (row.is_deleted == true || row.is_scheduled == true) continue
             val s = row.sender_id?.trim().orEmpty()
             val r = row.receiver_id?.trim().orEmpty()
             val isIncoming = r.equals(cleanId, ignoreCase = true) && !s.equals(cleanId, ignoreCase = true)
@@ -4569,7 +4601,7 @@ object SupabaseClient {
         runCatching {
             val unreadBody = withTimeoutOrNull(4_000L) {
                 service.fetchMessages(
-                    select = "id,sender_id,receiver_id,created_at,is_read,read_at",
+                    select = "id,sender_id,receiver_id,created_at,is_read,read_at,is_scheduled",
                     orFilter = "(receiver_id.eq.$cleanId)",
                     order = "created_at.desc",
                     limit = 400,
@@ -4580,7 +4612,7 @@ object SupabaseClient {
                 val extraRows = safeParseMessagesResponse(unreadBody)
                 val seenPerPeerIds = HashSet<String>()
                 for (row in extraRows) {
-                    if (row.is_deleted == true) continue
+                    if (row.is_deleted == true || row.is_scheduled == true) continue
                     val s = row.sender_id?.trim().orEmpty()
                     val r = row.receiver_id?.trim().orEmpty()
                     val isIncoming = r.equals(cleanId, ignoreCase = true) && !s.equals(cleanId, ignoreCase = true)
@@ -4603,6 +4635,233 @@ object SupabaseClient {
             hasMore = hasMore,
             unreadTimestampsByPeer = unreadTimestampsMap
         )
+    }
+
+    suspend fun fetchMessageById(messageId: String): SupabaseMessageRow? = withContext(Dispatchers.IO) {
+        val cleanMsgId = messageId.trim()
+        if (cleanMsgId.isBlank()) return@withContext null
+        val anonKey = effectiveAnonKey().ifBlank { return@withContext null }
+        val baseUrl = effectiveBaseUrl().trimEnd('/').ifBlank { return@withContext null }
+        var activeToken = ensureValidAccessToken(forceRefresh = false)
+            ?.takeIf { it.isNotBlank() }
+            ?: anonKey
+        val encodedId = java.net.URLEncoder.encode(cleanMsgId, "UTF-8")
+        val url = "$baseUrl/rest/v1/messages?select=*&id=eq.$encodedId&limit=1"
+        withTimeoutOrNull(8_000L) {
+            runCatching {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(6000, TimeUnit.MILLISECONDS)
+                    .readTimeout(6000, TimeUnit.MILLISECONDS)
+                    .build()
+
+                fun buildReq(tok: String): Request = Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey)
+                    .header("Authorization", "Bearer $tok")
+                    .get()
+                    .build()
+
+                client.newCall(buildReq(activeToken)).execute().use { resp ->
+                    var raw = resp.body?.string().orEmpty()
+                    var ok = resp.isSuccessful
+                    if (!ok && (resp.code == 401 || resp.code == 403 || raw.contains("jwt", ignoreCase = true))) {
+                        val refreshed = ensureValidAccessToken(forceRefresh = true)
+                        if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                            activeToken = refreshed
+                            client.newCall(buildReq(activeToken)).execute().use { retryResp ->
+                                raw = retryResp.body?.string().orEmpty()
+                                ok = retryResp.isSuccessful
+                            }
+                        }
+                    }
+                    if (!ok) null else safeParseMessagesResponse(raw).firstOrNull()
+                }
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * Atomically marks a view-once message as opened ONLY where `view_once_opened_at IS NULL`.
+     * Returns the updated [SupabaseMessageRow] if this caller won the race, or null if already opened / failed.
+     */
+    suspend fun markViewOnceOpenedAtomically(
+        messageId: String,
+        openedBy: String,
+        openedAtIso: String
+    ): SupabaseMessageRow? = withContext(Dispatchers.IO) {
+        val cleanMsgId = messageId.trim()
+        val cleanUserId = openedBy.trim()
+        if (cleanMsgId.isBlank() || cleanUserId.isBlank()) return@withContext null
+        val anonKey = effectiveAnonKey().ifBlank { return@withContext null }
+        val baseUrl = effectiveBaseUrl().trimEnd('/').ifBlank { return@withContext null }
+        var activeToken = ensureValidAccessToken(forceRefresh = false)
+            ?.takeIf { it.isNotBlank() }
+            ?: anonKey
+        val encodedId = java.net.URLEncoder.encode(cleanMsgId, "UTF-8")
+        val url = "$baseUrl/rest/v1/messages?id=eq.$encodedId&view_once_opened_at=is.null&is_view_once=eq.true"
+        val payload = JsonObject(
+            mapOf(
+                "view_once_opened_at" to JsonPrimitive(openedAtIso),
+                "view_once_opened_by" to JsonPrimitive(cleanUserId)
+            )
+        ).toString()
+
+        withTimeoutOrNull(10_000L) {
+            runCatching {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(8000, TimeUnit.MILLISECONDS)
+                    .writeTimeout(8000, TimeUnit.MILLISECONDS)
+                    .readTimeout(8000, TimeUnit.MILLISECONDS)
+                    .build()
+
+                fun buildReq(tok: String): Request = Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey)
+                    .header("Authorization", "Bearer $tok")
+                    .header("Content-Type", "application/json")
+                    .header("Prefer", "return=representation")
+                    .patch(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                client.newCall(buildReq(activeToken)).execute().use { resp ->
+                    var code = resp.code
+                    var raw = resp.body?.string().orEmpty()
+                    var ok = resp.isSuccessful
+                    if (!ok && (code == 401 || code == 403 || raw.contains("jwt", ignoreCase = true))) {
+                        val refreshed = ensureValidAccessToken(forceRefresh = true)
+                        if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                            activeToken = refreshed
+                            client.newCall(buildReq(activeToken)).execute().use { retryResp ->
+                                code = retryResp.code
+                                raw = retryResp.body?.string().orEmpty()
+                                ok = retryResp.isSuccessful
+                            }
+                        }
+                    }
+                    if (!ok) {
+                        Log.w("MEGA_VIEW_ONCE", "markViewOnceOpenedAtomically failed ($code): $raw")
+                        return@use null
+                    }
+                    safeParseMessagesResponse(raw).firstOrNull()
+                }
+            }.getOrNull()
+        }
+    }
+
+    /**
+     * Permanently clears content and media URLs of an opened view-once message in Supabase.
+     */
+    suspend fun clearViewOnceContentAndMedia(messageId: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanMsgId = messageId.trim()
+        if (cleanMsgId.isBlank()) return@withContext false
+        val payload = mapOf<String, Any?>(
+            "content" to "",
+            "media_url" to null,
+            "media_urls" to emptyList<String>(),
+            "video_url" to null,
+            "image_url" to null,
+            "thumbnail_url" to null,
+            "voice_note_url" to null,
+            "voice_note_waveform" to "",
+            "provider_file_id" to null,
+            "provider_file_ids" to emptyList<String>(),
+            "cloudinary_id" to null
+        )
+        runCatching {
+            from("messages").update(payload) {
+                filter { eq("id", cleanMsgId) }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Fetches pending scheduled messages created by [senderId] so the sender's pill & scheduled list stay synced.
+     */
+    suspend fun fetchPendingScheduledMessagesForSender(senderId: String): List<SupabaseMessageRow> = withContext(Dispatchers.IO) {
+        val cleanId = senderId.trim()
+        if (cleanId.isBlank()) return@withContext emptyList()
+        val anonKey = effectiveAnonKey().ifBlank { return@withContext emptyList() }
+        val baseUrl = effectiveBaseUrl().trimEnd('/').ifBlank { return@withContext emptyList() }
+        var activeToken = ensureValidAccessToken(forceRefresh = false)
+            ?.takeIf { it.isNotBlank() }
+            ?: anonKey
+        val encodedSender = java.net.URLEncoder.encode(cleanId, "UTF-8")
+        val url = "$baseUrl/rest/v1/messages?select=*&sender_id=eq.$encodedSender&is_scheduled=eq.true&is_deleted=neq.true&order=scheduled_for.asc"
+        withTimeoutOrNull(10_000L) {
+            runCatching {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(8000, TimeUnit.MILLISECONDS)
+                    .readTimeout(8000, TimeUnit.MILLISECONDS)
+                    .build()
+
+                fun buildReq(tok: String): Request = Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey)
+                    .header("Authorization", "Bearer $tok")
+                    .get()
+                    .build()
+
+                client.newCall(buildReq(activeToken)).execute().use { resp ->
+                    var raw = resp.body?.string().orEmpty()
+                    var ok = resp.isSuccessful
+                    if (!ok && (resp.code == 401 || resp.code == 403 || raw.contains("jwt", ignoreCase = true))) {
+                        val refreshed = ensureValidAccessToken(forceRefresh = true)
+                        if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                            activeToken = refreshed
+                            client.newCall(buildReq(activeToken)).execute().use { retryResp ->
+                                raw = retryResp.body?.string().orEmpty()
+                                ok = retryResp.isSuccessful
+                            }
+                        }
+                    }
+                    if (!ok) emptyList() else safeParseMessagesResponse(raw)
+                }
+            }.getOrDefault(emptyList())
+        } ?: emptyList()
+    }
+
+    /**
+     * Hard-deletes a pending scheduled message row from Supabase so it will never be released.
+     */
+    suspend fun deleteScheduledMessageRow(messageId: String): Boolean = withContext(Dispatchers.IO) {
+        val cleanMsgId = messageId.trim()
+        if (cleanMsgId.isBlank()) return@withContext false
+        val anonKey = effectiveAnonKey().ifBlank { return@withContext false }
+        val baseUrl = effectiveBaseUrl().trimEnd('/').ifBlank { return@withContext false }
+        var activeToken = ensureValidAccessToken(forceRefresh = false)
+            ?.takeIf { it.isNotBlank() }
+            ?: anonKey
+        val encodedId = java.net.URLEncoder.encode(cleanMsgId, "UTF-8")
+        val url = "$baseUrl/rest/v1/messages?id=eq.$encodedId&is_scheduled=eq.true"
+        withTimeoutOrNull(10_000L) {
+            runCatching {
+                val client = OkHttpClient.Builder()
+                    .connectTimeout(8000, TimeUnit.MILLISECONDS)
+                    .readTimeout(8000, TimeUnit.MILLISECONDS)
+                    .build()
+
+                fun buildReq(tok: String): Request = Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey)
+                    .header("Authorization", "Bearer $tok")
+                    .delete()
+                    .build()
+
+                client.newCall(buildReq(activeToken)).execute().use { resp ->
+                    if (!resp.isSuccessful && (resp.code == 401 || resp.code == 403)) {
+                        val refreshed = ensureValidAccessToken(forceRefresh = true)
+                        if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                            activeToken = refreshed
+                            client.newCall(buildReq(activeToken)).execute().use { retryResp ->
+                                return@use retryResp.isSuccessful
+                            }
+                        }
+                    }
+                    resp.isSuccessful
+                }
+            }.getOrDefault(false)
+        } ?: false
     }
 
     suspend fun fetchChatFoldersForUser(userId: String): Pair<List<String>, Map<String, String>>? = withContext(Dispatchers.IO) {

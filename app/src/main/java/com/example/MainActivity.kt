@@ -2485,6 +2485,9 @@ fun MegaChatGoApp(
                     isActive = true,
                     sparklesEnabled = seasonalSettings.isSparklesActive(),
                     isDarkMode = userProfile.isDarkMode,
+                    avoidBottomRightComposerZone = currentRoute == MegaNavRoutes.ROUTE_CHAT_ROOM ||
+                        currentRoute == MegaNavRoutes.ROUTE_CHAT ||
+                        currentRoute == MegaNavRoutes.ROUTE_OFFICIAL_CHAT,
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(5000f)
@@ -4748,6 +4751,56 @@ fun MegaChatGoApp(
                                             )
                                         }
                                     },
+                                    onSendViewOnceMessage = { text, mediaType, mediaTitle, mediaSub, drawable ->
+                                        if (mediaType == MessageMediaType.IMAGE || mediaType == MessageMediaType.VIDEO || mediaType == MessageMediaType.CAROUSEL) {
+                                            val uris = drawable.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { s: String -> Uri.parse(s) }
+                                            val matchedPeep = peeps.find { it.linkedChatId == resolvedChat.id || it.id == resolvedChat.id }
+                                            val targetReceiverId = matchedPeep?.id ?: resolvedChat.id.removePrefix("chat_")
+                                            megaViewModel.sendChatMedia(
+                                                context = context,
+                                                receiverId = targetReceiverId,
+                                                caption = text,
+                                                fileUris = uris,
+                                                chatId = resolvedChat.id,
+                                                isViewOnce = true
+                                            )
+                                        } else {
+                                            megaViewModel.sendMessage(
+                                                chatId = resolvedChat.id,
+                                                text = text,
+                                                mediaType = mediaType,
+                                                mediaTitle = mediaTitle,
+                                                mediaSubtitle = mediaSub,
+                                                mediaDrawableName = drawable,
+                                                isViewOnce = true
+                                            )
+                                        }
+                                    },
+                                    onScheduleMessage = { text, mediaType, mediaTitle, mediaSub, drawable, scheduledForIso ->
+                                        if (mediaType == MessageMediaType.IMAGE || mediaType == MessageMediaType.VIDEO || mediaType == MessageMediaType.CAROUSEL) {
+                                            val uris = drawable.split(",").map { it.trim() }.filter { it.isNotBlank() }.map { s: String -> Uri.parse(s) }
+                                            val matchedPeep = peeps.find { it.linkedChatId == resolvedChat.id || it.id == resolvedChat.id }
+                                            val targetReceiverId = matchedPeep?.id ?: resolvedChat.id.removePrefix("chat_")
+                                            megaViewModel.sendChatMedia(
+                                                context = context,
+                                                receiverId = targetReceiverId,
+                                                caption = text,
+                                                fileUris = uris,
+                                                chatId = resolvedChat.id,
+                                                scheduledForIso = scheduledForIso
+                                            )
+                                        } else {
+                                            megaViewModel.sendMessage(
+                                                chatId = resolvedChat.id,
+                                                text = text,
+                                                mediaType = mediaType,
+                                                mediaTitle = mediaTitle,
+                                                mediaSubtitle = mediaSub,
+                                                mediaDrawableName = drawable,
+                                                scheduledForIso = scheduledForIso
+                                            )
+                                        }
+                                    },
                                     onSelectReply = { megaViewModel.setReplyingTo(it) },
                                     onReactMessage = { msgId, emoji -> 
                                         if (emoji.isEmpty()) megaViewModel.unlikeMessage(msgId)
@@ -4788,12 +4841,33 @@ fun MegaChatGoApp(
                                             waveformCsv = waveformCsv
                                         )
                                     },
+                                    onSendVoiceNoteWithOptions = { filePath, durationSec, waveformCsv, isViewOnce, scheduledForIso ->
+                                        megaViewModel.sendVoiceNoteMessage(
+                                            context = context,
+                                            chatId = resolvedChat.id,
+                                            filePath = filePath,
+                                            durationSeconds = durationSec,
+                                            waveformCsv = waveformCsv,
+                                            isViewOnce = isViewOnce,
+                                            scheduledForIso = scheduledForIso
+                                        )
+                                    },
                                     onSendVideoNote = { filePath, durationSec ->
                                         megaViewModel.sendVideoNoteMessage(
                                             context = context,
                                             chatId = resolvedChat.id,
                                             filePath = filePath,
                                             durationSeconds = durationSec
+                                        )
+                                    },
+                                    onSendVideoNoteWithOptions = { filePath, durationSec, isViewOnce, scheduledForIso ->
+                                        megaViewModel.sendVideoNoteMessage(
+                                            context = context,
+                                            chatId = resolvedChat.id,
+                                            filePath = filePath,
+                                            durationSeconds = durationSec,
+                                            isViewOnce = isViewOnce,
+                                            scheduledForIso = scheduledForIso
                                         )
                                     },
                                     onBlockUser = {

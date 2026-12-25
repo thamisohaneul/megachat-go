@@ -105,6 +105,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -139,6 +140,7 @@ private const val MAX_VIDEO_NOTE_MS = 60_000L
 private val DeepPurpleVideoNote = Color(0xFF5B21B6)
 
 @SuppressLint("MissingPermission")
+@kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoNoteRecordingOverlay(
     isDarkMode: Boolean,
@@ -153,7 +155,10 @@ fun VideoNoteRecordingOverlay(
     onCancel: () -> Unit,
     onSend: (filePath: String, durationSeconds: Int) -> Unit,
     modifier: Modifier = Modifier,
-    accentColor: Color = DeepPurpleVideoNote
+    accentColor: Color = DeepPurpleVideoNote,
+    supportsViewOnceAndSchedule: Boolean = false,
+    onSendWithViewOnce: ((filePath: String, durationSeconds: Int, isViewOnce: Boolean) -> Unit)? = null,
+    onScheduleVideoNote: ((filePath: String, durationSeconds: Int, isViewOnce: Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -184,10 +189,17 @@ fun VideoNoteRecordingOverlay(
     var hasStartedRecordingOnce by remember { mutableStateOf(false) }
     var retriedWithoutAudio by remember { mutableStateOf(false) }
     var pendingSendAfterFinalize by remember { mutableStateOf(false) }
+    var pendingScheduleAfterFinalize by remember { mutableStateOf(false) }
     var pendingCancelAfterFinalize by remember { mutableStateOf(false) }
     var finalizedFile by remember { mutableStateOf<File?>(null) }
     var finalizedDurationSec by remember { mutableIntStateOf(0) }
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
+    var isViewOnceSelected by remember { mutableStateOf(false) }
+    var showHoldScheduleMenu by remember { mutableStateOf(false) }
+    var wasLockedModeUsed by remember { mutableStateOf(isLocked) }
+    LaunchedEffect(isLocked) {
+        if (isLocked) wasLockedModeUsed = true
+    }
 
     var startTimeMs by remember { mutableLongStateOf(0L) }
     var pausedAccumulatedMs by remember { mutableLongStateOf(0L) }
@@ -262,6 +274,8 @@ fun VideoNoteRecordingOverlay(
                     if (pendingCancelAfterFinalize) {
                         runCatching { file.delete() }
                         pendingCancelAfterFinalize = false
+                        pendingSendAfterFinalize = false
+                        pendingScheduleAfterFinalize = false
                         onCancel()
                     } else if (event.hasError()) {
                         if (allowAudio && !retriedWithoutAudio && !isCompletedAt60s) {
@@ -271,14 +285,23 @@ fun VideoNoteRecordingOverlay(
                         } else if (file.exists() && file.length() > 1024L) {
                             finalizedFile = file
                             finalizedDurationSec = recordedSecs
-                            if (pendingSendAfterFinalize) {
+                            if (pendingSendAfterFinalize || pendingScheduleAfterFinalize) {
+                                val scheduleReq = pendingScheduleAfterFinalize
                                 pendingSendAfterFinalize = false
-                                onSend(file.absolutePath, recordedSecs)
+                                pendingScheduleAfterFinalize = false
+                                if (scheduleReq && onScheduleVideoNote != null) {
+                                    onScheduleVideoNote(file.absolutePath, recordedSecs, isViewOnceSelected)
+                                } else if (onSendWithViewOnce != null) {
+                                    onSendWithViewOnce(file.absolutePath, recordedSecs, isViewOnceSelected)
+                                } else {
+                                    onSend(file.absolutePath, recordedSecs)
+                                }
                             }
                         } else {
                             runCatching { file.delete() }
-                            if (pendingSendAfterFinalize) {
+                            if (pendingSendAfterFinalize || pendingScheduleAfterFinalize) {
                                 pendingSendAfterFinalize = false
+                                pendingScheduleAfterFinalize = false
                                 Toast.makeText(context, "Hold longer to record a video note", Toast.LENGTH_SHORT).show()
                                 onCancel()
                             } else {
@@ -288,14 +311,23 @@ fun VideoNoteRecordingOverlay(
                     } else if (file.exists() && file.length() > 0L) {
                         finalizedFile = file
                         finalizedDurationSec = recordedSecs
-                        if (pendingSendAfterFinalize) {
+                        if (pendingSendAfterFinalize || pendingScheduleAfterFinalize) {
+                            val scheduleReq = pendingScheduleAfterFinalize
                             pendingSendAfterFinalize = false
-                            onSend(file.absolutePath, recordedSecs)
+                            pendingScheduleAfterFinalize = false
+                            if (scheduleReq && onScheduleVideoNote != null) {
+                                onScheduleVideoNote(file.absolutePath, recordedSecs, isViewOnceSelected)
+                            } else if (onSendWithViewOnce != null) {
+                                onSendWithViewOnce(file.absolutePath, recordedSecs, isViewOnceSelected)
+                            } else {
+                                onSend(file.absolutePath, recordedSecs)
+                            }
                         }
                     } else {
                         runCatching { file.delete() }
-                        if (pendingSendAfterFinalize) {
+                        if (pendingSendAfterFinalize || pendingScheduleAfterFinalize) {
                             pendingSendAfterFinalize = false
+                            pendingScheduleAfterFinalize = false
                             Toast.makeText(context, "Hold longer to record a video note", Toast.LENGTH_SHORT).show()
                             onCancel()
                         }
@@ -390,11 +422,23 @@ fun VideoNoteRecordingOverlay(
         }
     }
 
+    fun dispatchVideoResult(filePath: String, durationSec: Int, scheduleRequested: Boolean) {
+        if (scheduleRequested && onScheduleVideoNote != null) {
+            onScheduleVideoNote(filePath, durationSec, isViewOnceSelected)
+        } else if (onSendWithViewOnce != null) {
+            onSendWithViewOnce(filePath, durationSec, isViewOnceSelected)
+        } else {
+            onSend(filePath, durationSec)
+        }
+    }
+
     fun triggerDeleteAndCancel() {
+        showHoldScheduleMenu = false
         val rec = activeRecording
         if (rec != null) {
             pendingCancelAfterFinalize = true
             pendingSendAfterFinalize = false
+            pendingScheduleAfterFinalize = false
             runCatching { rec.stop() }
         } else {
             runCatching { finalizedFile?.delete() }
@@ -403,10 +447,11 @@ fun VideoNoteRecordingOverlay(
         }
     }
 
-    fun triggerSend() {
+    fun triggerSend(scheduleRequested: Boolean = false) {
+        showHoldScheduleMenu = false
         val readyFile = finalizedFile
         if (readyFile != null && readyFile.exists() && readyFile.length() > 0L) {
-            onSend(readyFile.absolutePath, finalizedDurationSec.coerceIn(1, 60))
+            dispatchVideoResult(readyFile.absolutePath, finalizedDurationSec.coerceIn(1, 60), scheduleRequested)
             return
         }
         val effectiveElapsedMs = maxOf(elapsedMs, recordedStatsMs)
@@ -417,13 +462,17 @@ fun VideoNoteRecordingOverlay(
         }
         val rec = activeRecording
         if (rec != null) {
-            pendingSendAfterFinalize = true
+            if (scheduleRequested) {
+                pendingScheduleAfterFinalize = true
+            } else {
+                pendingSendAfterFinalize = true
+            }
             runCatching { rec.stop() }
         } else {
             val file = currentOutputFile
             if (file != null && file.exists() && file.length() > 0L) {
                 val secs = ((effectiveElapsedMs + 499L) / 1000L).toInt().coerceIn(1, 60)
-                onSend(file.absolutePath, secs)
+                dispatchVideoResult(file.absolutePath, secs, scheduleRequested)
             } else {
                 onCancel()
             }
@@ -613,6 +662,28 @@ fun VideoNoteRecordingOverlay(
                 }
             }
 
+            // Floating View Once toggle directly above bottom-right Send icon in locked mode only (never while unlocked holding)
+            if (supportsViewOnceAndSchedule && (isLocked || (isCompletedAt60s && wasLockedModeUsed))) {
+                ViewOnceToggleCircle(
+                    isSelected = isViewOnceSelected,
+                    isDarkMode = isDarkMode,
+                    accentColor = accentColor,
+                    visualSize = 40.dp,
+                    iconSize = 19.dp,
+                    contentDescriptionText = "Watch once video note",
+                    testTagName = "video_note_view_once_toggle",
+                    onToggle = {
+                        triggerStrongHoldSendHaptic(context)
+                        val next = !isViewOnceSelected
+                        isViewOnceSelected = next
+                        if (next) {
+                            Toast.makeText(context, "View once on", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.padding(end = 15.dp, bottom = 8.dp)
+                )
+            }
+
             Surface(
                 color = if (isDarkMode) Color(0xFF180E2E) else Color(0xFFF3F0FA),
                 tonalElevation = 4.dp,
@@ -673,21 +744,42 @@ fun VideoNoteRecordingOverlay(
                             }
                         }
 
-                        Surface(
-                            onClick = { triggerSend() },
-                            color = accentColor,
-                            shape = CircleShape,
-                            shadowElevation = 4.dp,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .testTag("video_note_send_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send video note",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
+                        Box {
+                            Surface(
+                                color = accentColor,
+                                shape = CircleShape,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = { triggerSend(scheduleRequested = false) },
+                                        onLongClick = if (supportsViewOnceAndSchedule && wasLockedModeUsed) {
+                                            {
+                                                triggerStrongHoldSendHaptic(context)
+                                                showHoldScheduleMenu = true
+                                            }
+                                        } else null
+                                    )
+                                    .testTag("video_note_send_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send video note",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            if (supportsViewOnceAndSchedule && wasLockedModeUsed) {
+                                ScheduleOnlyFloatingMenu(
+                                    visible = showHoldScheduleMenu,
+                                    isDarkMode = isDarkMode,
+                                    accentColor = accentColor,
+                                    yOffsetDp = (-116).dp,
+                                    onDismiss = { showHoldScheduleMenu = false },
+                                    onSelectSchedule = { triggerSend(scheduleRequested = true) }
                                 )
                             }
                         }
@@ -764,21 +856,42 @@ fun VideoNoteRecordingOverlay(
                             modifier = Modifier.weight(1f)
                         )
 
-                        Surface(
-                            onClick = { triggerSend() },
-                            color = accentColor,
-                            shape = CircleShape,
-                            shadowElevation = 4.dp,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .testTag("video_note_send_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send video note",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
+                        Box {
+                            Surface(
+                                color = accentColor,
+                                shape = CircleShape,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .combinedClickable(
+                                        onClick = { triggerSend(scheduleRequested = false) },
+                                        onLongClick = if (supportsViewOnceAndSchedule) {
+                                            {
+                                                triggerStrongHoldSendHaptic(context)
+                                                showHoldScheduleMenu = true
+                                            }
+                                        } else null
+                                    )
+                                    .testTag("video_note_send_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send video note",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            if (supportsViewOnceAndSchedule) {
+                                ScheduleOnlyFloatingMenu(
+                                    visible = showHoldScheduleMenu,
+                                    isDarkMode = isDarkMode,
+                                    accentColor = accentColor,
+                                    yOffsetDp = (-116).dp,
+                                    onDismiss = { showHoldScheduleMenu = false },
+                                    onSelectSchedule = { triggerSend(scheduleRequested = true) }
                                 )
                             }
                         }
@@ -964,12 +1077,22 @@ fun VideoNoteBubbleRow(
     onReactionPillClick: () -> Unit = {},
     onWaveOpen: (String) -> Unit = {},
     isSelfChat: Boolean = false,
-    fillFullWidth: Boolean = false
+    fillFullWidth: Boolean = false,
+    isActiveViewOnceSession: Boolean = false
 ) {
     val context = LocalContext.current
-    var isMuted by remember(message.id) { mutableStateOf(true) }
+    val isViewOnce = message.isViewOnce
+    val isOpenedAndClosed = isViewOnce && message.isViewOnceOpened && !isActiveViewOnceSession
+    var isMuted by remember(message.id, isViewOnce, isMine) { mutableStateOf(!(isViewOnce && !isMine)) }
     var playbackProgress by remember(message.id) { mutableFloatStateOf(0f) }
     var hasPlayerAttached by remember(message.id) { mutableStateOf(false) }
+
+    LaunchedEffect(isOpenedAndClosed) {
+        if (isOpenedAndClosed) {
+            hasPlayerAttached = false
+            playbackProgress = 0f
+        }
+    }
 
     val durationText = remember(message.mediaSubtitle, message.text) {
         val raw = message.mediaSubtitle.trim()
@@ -997,18 +1120,22 @@ fun VideoNoteBubbleRow(
         }
     }
 
-    val thumbnailUrl = remember(message.mediaDrawableName) {
-        val raw = message.mediaDrawableName.trim()
-        if (raw.startsWith("http://") || raw.startsWith("https://")) {
-            raw.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
-        } else {
+    val thumbnailUrl = remember(message.mediaDrawableName, isViewOnce) {
+        if (isViewOnce) {
             ""
+        } else {
+            val raw = message.mediaDrawableName.trim()
+            if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                raw.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+            } else {
+                ""
+            }
         }
     }
 
-    var localFrameBitmap by remember(mediaSource) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(mediaSource) {
-        if (mediaSource.isNotBlank() && !mediaSource.startsWith("http")) {
+    var localFrameBitmap by remember(mediaSource, isViewOnce) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(mediaSource, isViewOnce) {
+        if (!isViewOnce && mediaSource.isNotBlank() && !mediaSource.startsWith("http")) {
             localFrameBitmap = withContext(Dispatchers.IO) {
                 runCatching {
                     val retriever = MediaMetadataRetriever()
@@ -1026,20 +1153,22 @@ fun VideoNoteBubbleRow(
                     frame
                 }.getOrNull()
             }
+        } else {
+            localFrameBitmap = null
         }
     }
 
     // Create ExoPlayer only when needed (active playing or paused mid-playback)
     var exoPlayer by remember(message.id) { mutableStateOf<ExoPlayer?>(null) }
 
-    LaunchedEffect(isActivePlaying) {
-        if (isActivePlaying) {
+    LaunchedEffect(isActivePlaying, isOpenedAndClosed) {
+        if (isActivePlaying && !isOpenedAndClosed) {
             hasPlayerAttached = true
         }
     }
 
-    DisposableEffect(hasPlayerAttached, mediaSource) {
-        if (!hasPlayerAttached || mediaSource.isBlank()) {
+    DisposableEffect(hasPlayerAttached, mediaSource, isOpenedAndClosed) {
+        if (!hasPlayerAttached || isOpenedAndClosed || mediaSource.isBlank()) {
             onDispose { }
         } else {
             com.example.cache.SmartMediaCacheManager.recordVideoAccess(context, mediaSource)
@@ -1136,126 +1265,229 @@ fun VideoNoteBubbleRow(
                 )
         ) {
                 // Inner circular media surface
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(4.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black)
-                ) {
-                    if (localFrameBitmap != null) {
-                        Image(
-                            bitmap = localFrameBitmap!!.asImageBitmap(),
-                            contentDescription = "Video note",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else if (thumbnailUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = thumbnailUrl,
-                            contentDescription = "Video note",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    if (hasPlayerAttached && exoPlayer != null) {
-                        AndroidView(
-                            factory = { ctx ->
-                                (LayoutInflater.from(ctx).inflate(R.layout.exo_player_texture_view, null) as PlayerView).apply {
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    player = exoPlayer
-                                }
-                            },
-                            update = { view ->
-                                if (view.player !== exoPlayer) {
-                                    view.player = exoPlayer
-                                }
-                            },
-                            onRelease = { view ->
-                                view.player = null
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    // Upload / Retry status overlay when applicable
-                    if (uploadProgress != null && !isUploadFailed) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.4f))
-                        ) {
-                            CircularProgressIndicator(
-                                progress = { (uploadProgress / 100f).coerceIn(0.08f, 1f) },
-                                color = Color.White,
-                                trackColor = Color.White.copy(alpha = 0.25f),
-                                strokeWidth = 3.dp,
-                                modifier = Modifier.size(44.dp)
-                            )
-                        }
-                    } else if (isUploadFailed) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .clickable { onRetryUpload() }
-                        ) {
-                            Surface(
-                                color = Color(0xFFEF4444),
-                                shape = CircleShape,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Refresh,
-                                        contentDescription = "Retry upload",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Inside circle at bottom-left: [Unmute icon] "00:51" (NO timestamp inside circle!)
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.56f),
-                        shape = RoundedCornerShape(14.dp),
+                if (isOpenedAndClosed) {
+                    Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(
-                                start = if (fillFullWidth) 54.dp else 44.dp,
-                                bottom = if (fillFullWidth) 34.dp else 28.dp
-                            )
-                            .clickable { isMuted = !isMuted }
-                            .testTag("video_note_mute_pill_${message.id}")
+                            .fillMaxSize()
+                            .padding(4.dp)
+                            .clip(CircleShape)
+                            .background(if (isDarkMode) Color(0xFF1F242D) else Color(0xFFF3F4F6))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isMuted) {
-                                    Icons.AutoMirrored.Filled.VolumeOff
-                                } else {
-                                    Icons.AutoMirrored.Filled.VolumeUp
-                                },
-                                contentDescription = if (isMuted) "Unmute video note" else "Mute video note",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
+                            DottedCircleOneIcon(
+                                tint = (if (isDarkMode) Color.White else Color(0xFF4B5563)).copy(alpha = 0.55f),
+                                opened = true,
+                                size = 26.dp
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = durationText,
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.testTag("video_note_duration_${message.id}")
+                                text = "Opened",
+                                color = (if (isDarkMode) Color.White else Color(0xFF4B5563)).copy(alpha = 0.72f),
+                                fontSize = 16.sp,
+                                fontStyle = FontStyle.Italic,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.testTag("video_note_opened_label_${message.id}")
                             )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(4.dp)
+                            .clip(CircleShape)
+                            .background(if (isViewOnce) DeepPurpleVideoNote.copy(alpha = 0.92f) else Color.Black)
+                    ) {
+                        if (!isViewOnce) {
+                            if (localFrameBitmap != null) {
+                                Image(
+                                    bitmap = localFrameBitmap!!.asImageBitmap(),
+                                    contentDescription = "Video note",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (thumbnailUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = thumbnailUrl,
+                                    contentDescription = "Video note",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+
+                        if (hasPlayerAttached && exoPlayer != null) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    (LayoutInflater.from(ctx).inflate(R.layout.exo_player_texture_view, null) as PlayerView).apply {
+                                        useController = false
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                        player = exoPlayer
+                                    }
+                                },
+                                update = { view ->
+                                    if (view.player !== exoPlayer) {
+                                        view.player = exoPlayer
+                                    }
+                                },
+                                onRelease = { view ->
+                                    view.player = null
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        if (isViewOnce && !(hasPlayerAttached && exoPlayer != null) && uploadProgress == null && !isUploadFailed) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.align(Alignment.Center)
+                            ) {
+                                DottedCircleOneIcon(
+                                    tint = Color.White,
+                                    opened = false,
+                                    size = 46.dp
+                                )
+                                Text(
+                                    text = "Video note",
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else if (isViewOnce && hasPlayerAttached && exoPlayer != null) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 18.dp)
+                                    .size(28.dp)
+                                    .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                            ) {
+                                DottedCircleOneIcon(
+                                    tint = Color.White,
+                                    opened = false,
+                                    size = 18.dp
+                                )
+                            }
+                        }
+
+                        // Upload / Retry status overlay when applicable
+                        if (uploadProgress != null && !isUploadFailed) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.4f))
+                            ) {
+                                if (isViewOnce) {
+                                    ViewOnceSendingCircle(
+                                        progress = uploadProgress,
+                                        tint = Color.White,
+                                        size = 48.dp
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        progress = { (uploadProgress / 100f).coerceIn(0.08f, 1f) },
+                                        color = Color.White,
+                                        trackColor = Color.White.copy(alpha = 0.25f),
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                }
+                            }
+                        } else if (isUploadFailed) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                                    .clickable { onRetryUpload() }
+                            ) {
+                                Surface(
+                                    color = Color(0xFFEF4444),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = "Retry upload",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Inside circle at bottom-left: [Unmute icon] "00:51" (NO timestamp inside circle!)
+                        if (!isViewOnce || isActivePlaying) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.56f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(
+                                        start = if (fillFullWidth) 54.dp else 44.dp,
+                                        bottom = if (fillFullWidth) 34.dp else 28.dp
+                                    )
+                                    .clickable { isMuted = !isMuted }
+                                    .testTag("video_note_mute_pill_${message.id}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMuted) {
+                                            Icons.AutoMirrored.Filled.VolumeOff
+                                        } else {
+                                            Icons.AutoMirrored.Filled.VolumeUp
+                                        },
+                                        contentDescription = if (isMuted) "Unmute video note" else "Mute video note",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = durationText,
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("video_note_duration_${message.id}")
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.48f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(
+                                        start = if (fillFullWidth) 54.dp else 44.dp,
+                                        bottom = if (fillFullWidth) 34.dp else 28.dp
+                                    )
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    DottedCircleOneIcon(tint = Color.White, size = 12.dp)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = durationText,
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("video_note_duration_${message.id}")
+                                    )
+                                }
+                            }
                         }
                     }
                 }

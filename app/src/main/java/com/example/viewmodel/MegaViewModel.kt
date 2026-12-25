@@ -264,6 +264,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private val _isAuthSessionRestored = MutableStateFlow(false)
     private val pendingPushRetryAfterAuth = java.util.concurrent.atomic.AtomicBoolean(false)
     private var globalRealtimeSyncJob: Job? = null
+    private var scheduledReleaseWatcherJob: Job? = null
     @Volatile private var lastGlobalRealtimeSyncStartMs: Long = 0L
     private val _activeChatPageLimit = MutableStateFlow(50)
 
@@ -1489,6 +1490,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _voiceNoteProgress = MutableStateFlow(0f)
     val voiceNoteProgress: StateFlow<Float> = _voiceNoteProgress.asStateFlow()
+    private val _activeViewOnceVoiceId = MutableStateFlow<String?>(null)
+    val activeViewOnceVoiceId: StateFlow<String?> = _activeViewOnceVoiceId.asStateFlow()
+    private val _pausedViewOnceVoiceId = MutableStateFlow<String?>(null)
+    val pausedViewOnceVoiceId: StateFlow<String?> = _pausedViewOnceVoiceId.asStateFlow()
+    private val _activeViewOnceVideoNoteId = MutableStateFlow<String?>(null)
+    val activeViewOnceVideoNoteId: StateFlow<String?> = _activeViewOnceVideoNoteId.asStateFlow()
     private var voicePlaybackJob: Job? = null
     private var voiceMediaPlayer: android.media.MediaPlayer? = null
 
@@ -2505,6 +2512,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     // Room Flows
     val mainChats: StateFlow<List<ChatThreadEntity>>
+    val pendingScheduledMessagesByChat: StateFlow<Map<String, List<ChatMessageEntity>>>
     val chatsTabBadgeCount: StateFlow<Int>
     private val _chatsTabBadgeCleared = MutableStateFlow(false)
     @Volatile private var clearedUnreadBaseline: Int = 0
@@ -2925,6 +2933,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             syncUserReactionsFromSupabase()
             repository.syncTabFromSupabase(MegaBottomTab.UPDATES)
             refreshUpdatesFeedPosts()
+            syncPendingScheduledMessagesForSender()
+            startScheduledReleaseWatcher()
         }
 
         viewModelScope.launch {
@@ -3200,18 +3210,90 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 isAiBot = false
             )
         }
-        mainChats = combine(baseMainChatsFlow, officialChatRowFlow) { baseList, officialRow ->
-            if (officialRow == null) {
-                baseList.filterNot { it.id == com.example.network.OFFICIAL_CHAT_ID }
-            } else {
-                (listOf(officialRow) + baseList.filterNot { it.id == com.example.network.OFFICIAL_CHAT_ID }).sortedWith(
-                    compareByDescending<ChatThreadEntity> { it.isPinned }
-                        .thenByDescending { it.pinnedAt }
-                        .thenByDescending { it.id == "chat_self" }
-                        .thenByDescending { it.sortOrder }
-                        .thenByDescending { !it.name.equals("User", ignoreCase = true) }
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        val pendingScheduledOwnerFlow = _currentOwnerId.flatMapLatest { owner ->
+            if (owner == "logged_out" || owner.isBlank()) flowOf(emptyList())
+            else repository.observeAllPendingScheduledMessagesForOwner(owner)
+        }
+        pendingScheduledMessagesByChat = combine(
+            pendingScheduledOwnerFlow,
+            peeps,
+            _userProfile.map { it.id }.distinctUntilChanged()
+        ) { scheduledMsgs, peepsList, myId ->
+            val grouped = LinkedHashMap<String, MutableList<ChatMessageEntity>>()
+            for (msg in scheduledMsgs) {
+                if (msg.isDeleted || !msg.isScheduled) continue
+                val canonical = msg.chatId.trim()
+                if (canonical.isBlank()) continue
+                val list = grouped.getOrPut(canonical) { mutableListOf() }
+                if (list.none { it.id == msg.id }) list.add(msg)
+                val aliases = resolveChatIdAliases(canonical, peepsList, myId)
+                for (alias in aliases) {
+                    if (alias.isNotBlank() && alias != canonical) {
+                        val aliasList = grouped.getOrPut(alias) { mutableListOf() }
+                        if (aliasList.none { it.id == msg.id }) aliasList.add(msg)
+                    }
+                }
+            }
+            grouped.mapValues { (_, list) ->
+                list.sortedWith(
+                    compareBy<ChatMessageEntity> {
+                        com.example.ui.components.parseScheduledForMillis(it.scheduledFor).let { ts -> if (ts > 0L) ts else Long.MAX_VALUE }
+                    }.thenBy { it.createdAt }
                 )
             }
+        }.distinctUntilChanged().stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            emptyMap()
+        )
+        mainChats = combine(
+            baseMainChatsFlow,
+            officialChatRowFlow,
+            pendingScheduledMessagesByChat
+        ) { baseList, officialRow, scheduledMap ->
+            val mergedBase = if (officialRow == null) {
+                baseList.filterNot { it.id == com.example.network.OFFICIAL_CHAT_ID }
+            } else {
+                listOf(officialRow) + baseList.filterNot { it.id == com.example.network.OFFICIAL_CHAT_ID }
+            }
+            val updatedRows = mergedBase.map { chat ->
+                val pending = scheduledMap[chat.id].orEmpty()
+                if (pending.isNotEmpty() && !chat.isGroup && !chat.isAiBot) {
+                    val soonest = pending.minByOrNull {
+                        com.example.ui.components.parseScheduledForMillis(it.scheduledFor).let { ts -> if (ts > 0L) ts else it.createdAt }
+                    }!!
+                    val latestScheduledCreatedAt = pending.maxOfOrNull { it.createdAt } ?: soonest.createdAt
+                    val scheduledPreview = com.example.ui.components.buildScheduledThreadPreview(soonest)
+                    val scheduledPreviewType = when (soonest.mediaType) {
+                        MessageMediaType.VIDEO_NOTE.name -> PreviewType.VIDEO_NOTE.name
+                        MessageMediaType.VOICE_NOTE.name -> PreviewType.VOICE_NOTE.name
+                        MessageMediaType.VIDEO.name,
+                        MessageMediaType.IMAGE.name,
+                        MessageMediaType.CAROUSEL.name -> PreviewType.IMAGE.name
+                        else -> PreviewType.TEXT.name
+                    }
+                    val createdTsLabel = SupabaseClient.formatMegaChatListTimestamp(soonest.createdAt)
+                        .ifBlank { soonest.timestampText }
+                    chat.copy(
+                        lastMessagePreview = scheduledPreview,
+                        previewType = scheduledPreviewType,
+                        timestampText = createdTsLabel.ifBlank { chat.timestampText },
+                        sortOrder = maxOf(chat.sortOrder, latestScheduledCreatedAt),
+                        unreadCount = 0,
+                        isLastFromMe = true
+                    )
+                } else {
+                    chat
+                }
+            }
+            updatedRows.sortedWith(
+                compareByDescending<ChatThreadEntity> { it.isPinned }
+                    .thenByDescending { it.pinnedAt }
+                    .thenByDescending { it.id == "chat_self" }
+                    .thenByDescending { it.sortOrder }
+                    .thenByDescending { !it.name.equals("User", ignoreCase = true) }
+            )
         }.distinctUntilChanged().stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
@@ -4713,10 +4795,65 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             existingChat.timestampText
         }
+        val wasShowingScheduledFallback = existingChat.lastMessagePreview.trimStart()
+            .startsWith(com.example.ui.components.SCHEDULE_PREVIEW_PREFIX)
         val updatedSortOrder = if (newestMsg != null && newestMsg.createdAt > 0L) {
-            maxOf(existingChat.sortOrder, newestMsg.createdAt)
+            if (wasShowingScheduledFallback) newestMsg.createdAt else maxOf(existingChat.sortOrder, newestMsg.createdAt)
         } else {
             existingChat.sortOrder
+        }
+        val (updatedPreview, updatedPreviewType, updatedPreviewMeta) = if (newestMsg != null) {
+            val newestMediaUrls = newestMsg.mediaDrawableName
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() && it != "NONE" }
+            val newestIsCall = newestMsg.messageType == "call" ||
+                newestMsg.mediaType == MessageMediaType.CALL_VOICE.name ||
+                newestMsg.mediaType == MessageMediaType.CALL_VIDEO.name ||
+                newestMsg.mediaType == MessageMediaType.MISSED_VOICE_CALL.name ||
+                newestMsg.mediaType == MessageMediaType.MISSED_VIDEO_CALL.name
+            val newestIsVideoNote = newestMsg.mediaType == MessageMediaType.VIDEO_NOTE.name
+            val newestIsVoiceNote = !newestIsVideoNote && newestMsg.mediaType == MessageMediaType.VOICE_NOTE.name
+            val newestIsVideo = !newestIsVideoNote && !newestIsVoiceNote && !newestIsCall && (
+                newestMsg.mediaType == MessageMediaType.VIDEO.name ||
+                    newestMediaUrls.any { isVideoUrlString(it) }
+                )
+            val newestIsPhoto = !newestIsVideoNote && !newestIsVoiceNote && !newestIsVideo && !newestIsCall && (
+                newestMsg.mediaType == MessageMediaType.IMAGE.name ||
+                    newestMsg.mediaType == MessageMediaType.CAROUSEL.name ||
+                    newestMediaUrls.isNotEmpty()
+                )
+            val previewStr = when {
+                newestMsg.isViewOnce -> com.example.ui.components.buildViewOnceThreadPreview(
+                    isVideoNote = newestIsVideoNote,
+                    isVoiceNote = newestIsVoiceNote,
+                    isVideo = newestIsVideo,
+                    isPhoto = newestIsPhoto,
+                    isOpened = newestMsg.isViewOnceOpened
+                )
+                newestIsCall -> newestMsg.text.ifBlank { "Call" }
+                newestIsVideoNote -> "Video note (${newestMsg.mediaSubtitle.ifBlank { "00:05" }})"
+                newestIsVoiceNote -> "Voice note (${newestMsg.mediaSubtitle.ifBlank { "0:05" }})"
+                newestIsVideo -> newestMsg.text.trim()
+                    .takeIf { it.isNotBlank() && !it.equals("Video", ignoreCase = true) }
+                    ?: if (newestMediaUrls.size >= 2) "Sent videos" else "Video"
+                newestIsPhoto -> newestMsg.text.trim()
+                    .takeIf { it.isNotBlank() && !it.equals("Photo", ignoreCase = true) }
+                    ?: if (newestMediaUrls.size >= 2) "Sent photos" else "Sent a photo"
+                else -> newestMsg.text.ifBlank { "Message" }
+            }
+            val pType = when {
+                newestIsCall -> newestMsg.mediaType.ifBlank { PreviewType.CALL_VOICE.name }
+                newestIsVideoNote -> PreviewType.VIDEO_NOTE.name
+                newestIsVoiceNote -> PreviewType.VOICE_NOTE.name
+                newestIsVideo || newestIsPhoto -> PreviewType.IMAGE.name
+                else -> PreviewType.TEXT.name
+            }
+            Triple(previewStr, pType, newestMsg.mediaSubtitle)
+        } else if (wasShowingScheduledFallback) {
+            Triple("No messages yet", PreviewType.TEXT.name, "")
+        } else {
+            Triple(existingChat.lastMessagePreview, existingChat.previewType, existingChat.previewMeta)
         }
         val matchedPeepVer = peeps.value.find { p ->
             !existingChat.isGroup && (
@@ -4729,6 +4866,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val updatedVerified = matchedPeepVer ?: existingChat.isVerified
         val updatedChat = existingChat.copy(
             unreadCount = unread,
+            lastMessagePreview = updatedPreview,
+            previewType = updatedPreviewType,
+            previewMeta = updatedPreviewMeta,
             lastMessageStatus = updatedStatus,
             isLastFromMe = updatedIsLastFromMe,
             isVerified = updatedVerified,
@@ -4743,14 +4883,32 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (c.id == existingChat.id || c.id in allAliases) {
                     c.copy(
                         unreadCount = unread,
+                        lastMessagePreview = updatedPreview,
+                        previewType = updatedPreviewType,
+                        previewMeta = updatedPreviewMeta,
                         lastMessageStatus = updatedStatus,
                         isLastFromMe = updatedIsLastFromMe,
                         isVerified = updatedVerified,
                         timestampText = updatedThreadTimestamp,
-                        sortOrder = maxOf(c.sortOrder, updatedSortOrder)
+                        sortOrder = if (wasShowingScheduledFallback && newestMsg != null) updatedSortOrder else maxOf(c.sortOrder, updatedSortOrder)
                     )
                 } else c
             }
+        }
+        _remoteLatestMessagesByChat.update { current ->
+            val mutable = current.toMutableMap()
+            if (newestMsg != null) {
+                mutable[existingChat.id] = newestMsg
+                for (a in allAliases) {
+                    if (a != existingChat.id && mutable.containsKey(a)) {
+                        mutable[a] = newestMsg
+                    }
+                }
+            } else if (wasShowingScheduledFallback) {
+                mutable.remove(existingChat.id)
+                allAliases.forEach { mutable.remove(it) }
+            }
+            mutable
         }
     }
 
@@ -5055,8 +5213,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             val effectiveCallIsFromMe = if (callMediaTypeName != null) {
                                 resolveRemoteCallCallerOverride(remote, myId, isFromMe)
                             } else isFromMe
+                            val isViewOnceInitial = remote.is_view_once == true
+                            val isOpenedViewOnceInitial = isViewOnceInitial && !remote.view_once_opened_at.isNullOrBlank()
                             val formattedPreview = when {
                                 remote.is_deleted == true -> "🚫 This message was deleted"
+                                isViewOnceInitial -> com.example.ui.components.buildViewOnceThreadPreview(
+                                    isVideoNote = isVideoNoteMsg,
+                                    isVoiceNote = isVoiceNoteMsg,
+                                    isVideo = isVideoMsg,
+                                    isPhoto = isPhotoMsg,
+                                    isOpened = isOpenedViewOnceInitial
+                                )
                                 callMediaTypeName != null -> plainContent.ifBlank {
                                     when (callMediaTypeName) {
                                         MessageMediaType.MISSED_VIDEO_CALL.name -> "Missed video call"
@@ -5148,7 +5315,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     senderName = if (effectiveCallIsFromMe) _userProfile.value.name else (matchedPeep?.name ?: "User"),
                                     sender_id = senderId,
                                     isFromMe = effectiveCallIsFromMe,
-                                    text = if (remote.is_deleted == true) "🚫 This message was deleted" else plainContent,
+                                    text = if (isOpenedViewOnceInitial) "" else if (remote.is_deleted == true) "🚫 This message was deleted" else plainContent,
                                     mediaType = when {
                                         callMediaTypeName != null -> callMediaTypeName
                                         isVideoNoteMsg -> MessageMediaType.VIDEO_NOTE.name
@@ -5165,6 +5332,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                         else -> remote.media_subtitle.orEmpty()
                                     },
                                     mediaDrawableName = when {
+                                        isOpenedViewOnceInitial -> ""
                                         isVideoNoteMsg -> resolveRemoteVideoNoteUrl(remote)
                                         isVoiceNoteMsg -> resolveRemoteVoiceNoteUrl(remote)
                                         else -> ""
@@ -5191,7 +5359,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     bubbleStyle = remote.bubble_style?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                                         ?: repository.getMessageById(remote.id)?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                                         ?: _remoteLatestMessagesByChat.value[targetChatId]?.takeIf { it.id == remote.id }?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                                        ?: ""
+                                        ?: "",
+                                    isViewOnce = isViewOnceInitial,
+                                    viewOnceOpenedAt = remote.view_once_opened_at?.takeIf { it.isNotBlank() },
+                                    viewOnceOpenedBy = remote.view_once_opened_by?.takeIf { it.isNotBlank() },
+                                    scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() }
                                 )
                             )
                         } catch (e: Exception) {
@@ -6199,6 +6371,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val aliases = resolveChatIdAliases(chatId, peeps.value, resolvedUid ?: _userProfile.value.id)
             val allAliases = (aliases + chatId).distinct().filter { it.isNotBlank() }
+            launch(Dispatchers.IO) {
+                syncPendingScheduledMessagesForSender()
+            }
             _remoteChatsSnapshot.update { list ->
                 list.map { c -> if (c.id in allAliases) c.copy(unreadCount = 0) else c }
             }
@@ -6485,7 +6660,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private var officialReactionsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
 
     private fun shouldPostChatNotificationForRemote(remote: SupabaseMessageRow): Boolean {
-        if (remote.is_deleted == true || remote.is_edited == true) return false
+        if (remote.is_deleted == true || remote.is_edited == true || remote.is_scheduled == true) return false
         val t = remote.type?.trim()?.lowercase(Locale.US).orEmpty()
         val mt = remote.message_type?.trim()?.lowercase(Locale.US).orEmpty()
         if (t == "message_reaction" || mt == "message_reaction" || t.contains("reaction") || mt.contains("reaction")) {
@@ -6494,6 +6669,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         if (t == "call" || mt == "call" || t.contains("call_") || mt.contains("call_")) {
             return false
         }
+        if (remote.is_view_once == true) return true
         val hasMedia = !remote.media_url.isNullOrBlank() ||
             !remote.image_url.isNullOrBlank() ||
             !remote.video_url.isNullOrBlank() ||
@@ -7076,6 +7252,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             val targetChatId = if (otherUserId == "self" || otherUserId.equals(myId, ignoreCase = true)) "chat_self" else getChatId(myId, otherUserId)
             val aliases = (resolveChatIdAliases(targetChatId, peeps.value, myId) + targetChatId + "chat_$otherUserId").distinct()
             val existingMsg = repository.getMessageById(remote.id)
+            if (remote.is_scheduled == true && !isFromMe) {
+                if (existingMsg != null) {
+                    runCatching { repository.deleteMessage(remote.id) }
+                }
+                return
+            }
             if (remote.is_deleted == true) {
                 if (existingMsg != null) {
                     repository.markMessageDeleted(remote.id, "🚫 This message was deleted")
@@ -7084,11 +7266,28 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
+            val isScheduledNow = remote.is_scheduled == true
+            val isChatOpen = _activeChatId.value != null && (_activeChatId.value == targetChatId || _activeChatId.value in aliases)
+            val isRead = remote.is_read == true || !remote.read_at.isNullOrBlank()
+            val lastOpenedBeforeInsert = if (isChatOpen) {
+                System.currentTimeMillis()
+            } else {
+                aliases.maxOfOrNull { ChatReadPreferencesDataStore.getLastOpenedTime(getApplication(), ownerKey, it) } ?: 0L
+            }
+            val releaseCandidateEpoch = parseSupabaseTimestamp(
+                remote.scheduled_sent_at ?: remote.updated_at ?: remote.created_at
+            )
+            val isReceiverFreshScheduledRelease = !isScheduledNow &&
+                existingMsg == null &&
+                !remote.scheduled_sent_at.isNullOrBlank() &&
+                !isFromMe &&
+                (releaseCandidateEpoch > lastOpenedBeforeInsert || !isRead)
+            val wasScheduledReleased = !isScheduledNow && (
+                existingMsg?.isScheduled == true || isReceiverFreshScheduledRelease
+            )
             val matchedPeep = resolveOrFetchPeerPeep(otherUserId, myId, peeps.value, mutableMapOf())
             val isPeerOnline = isReceiverProfileOnline(matchedPeep?.isOnline, null)
-            val isRead = remote.is_read == true || !remote.read_at.isNullOrBlank()
             val isDelivered = remote.is_delivered == true || !remote.delivered_at.isNullOrBlank() || isPeerOnline
-            val isChatOpen = _activeChatId.value != null && (_activeChatId.value == targetChatId || _activeChatId.value in aliases)
             val computedStatus = when {
                 isFromMe -> when {
                     isRead -> MessageStatus.READ.name
@@ -7104,21 +7303,22 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 computedStatus
             }
 
-            val isNewMsg = existingMsg == null
-            val lastOpenedBeforeInsert = if (isChatOpen) {
-                System.currentTimeMillis()
-            } else {
-                aliases.maxOfOrNull { ChatReadPreferencesDataStore.getLastOpenedTime(getApplication(), ownerKey, it) } ?: 0L
-            }
-            val remoteCreatedEpoch = parseSupabaseTimestamp(remote.created_at)
+            val isNewMsg = existingMsg == null || wasScheduledReleased
+            val releaseEpoch = if (wasScheduledReleased) releaseCandidateEpoch else 0L
+            val remoteCreatedEpoch = if (releaseEpoch > 0L) releaseEpoch else parseSupabaseTimestamp(remote.created_at)
             val callMediaCheck = resolveRemoteCallMediaTypeName(remote)
             val preservedEpoch = when {
+                wasScheduledReleased -> if (!isFromMe && !isRead && !isChatOpen) {
+                    maxOf(remoteCreatedEpoch, lastOpenedBeforeInsert + 1L)
+                } else {
+                    remoteCreatedEpoch.takeIf { it > 0L } ?: System.currentTimeMillis()
+                }
                 existingMsg != null && existingMsg.createdAt > 0L -> existingMsg.createdAt
                 isInsertEvent && isNewMsg && !isFromMe && !isRead && !isChatOpen && callMediaCheck == null ->
                     maxOf(remoteCreatedEpoch, lastOpenedBeforeInsert + 1L)
                 else -> remoteCreatedEpoch
             }
-            val formattedTime = if (existingMsg != null && existingMsg.timestampText.isNotBlank()) {
+            val formattedTime = if (!wasScheduledReleased && existingMsg != null && existingMsg.timestampText.isNotBlank()) {
                 existingMsg.timestampText
             } else {
                 java.time.format.DateTimeFormatter.ofPattern("HH:mm")
@@ -7223,6 +7423,19 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 ?: remote.forwarded_wave_type?.takeIf { it.isNotBlank() }
                 ?: existingMsg?.forwardedWaveType
 
+            val remoteProviderIdsCsv = buildList {
+                remote.provider_file_id?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { add(it) }
+                remote.provider_file_ids?.forEach { fid -> fid.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { add(it) } }
+            }.distinct().joinToString(",").ifBlank { existingMsg?.providerFileIdsCsv.orEmpty() }
+
+            val isViewOnceMsg = remote.is_view_once == true || existingMsg?.isViewOnce == true
+            val resolvedOpenedAt = remote.view_once_opened_at?.takeIf { it.isNotBlank() } ?: existingMsg?.viewOnceOpenedAt
+            val resolvedOpenedBy = remote.view_once_opened_by?.takeIf { it.isNotBlank() } ?: existingMsg?.viewOnceOpenedBy
+            val isOpenedViewOnce = isViewOnceMsg && !resolvedOpenedAt.isNullOrBlank()
+            val isActiveViewOncePlayback = remote.id == _activeViewOnceVoiceId.value ||
+                remote.id == _activeViewOnceVideoNoteId.value
+            val shouldClearOpenedViewOnceNow = isOpenedViewOnce && !isActiveViewOncePlayback
+
             repository.insertMessage(
                 ChatMessageEntity(
                     id = remote.id,
@@ -7231,11 +7444,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     senderName = if (isFromMe) _userProfile.value.name else (matchedPeep?.name ?: "User"),
                     sender_id = senderId,
                     isFromMe = isFromMe,
-                    text = cleanedText,
+                    text = if (shouldClearOpenedViewOnceNow) "" else cleanedText,
                     mediaType = resolvedMediaType,
                     mediaTitle = remote.media_title.orEmpty().ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaTitle else "" },
                     mediaSubtitle = resolvedVoiceSubtitle,
-                    mediaDrawableName = resolvedMediaUrlString,
+                    mediaDrawableName = if (shouldClearOpenedViewOnceNow) "" else resolvedMediaUrlString,
                     replyToId = remote.reply_to_id?.takeIf { it.isNotBlank() } ?: remote.reply_to_message_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToId,
                     replyToSender = remote.reply_to_sender?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToSender,
                     replyToPreview = remote.reply_to_preview?.takeIf { it.isNotBlank() } ?: remote.reply_to_content?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToPreview,
@@ -7258,7 +7471,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     forwardedWaveType = resolvedWaveType1,
                     deliveredAt = remote.delivered_at ?: existingMsg?.deliveredAt,
                     readAt = remote.read_at ?: existingMsg?.readAt,
-                    voiceWaveform = resolvedVoiceWaveform,
+                    voiceWaveform = if (shouldClearOpenedViewOnceNow) "" else resolvedVoiceWaveform,
                     messageType = remote.type?.takeIf { it.isNotBlank() }
                         ?: remote.message_type?.takeIf { it.isNotBlank() && it != "user" }
                         ?: existingMsg?.messageType
@@ -7269,11 +7482,51 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     replyText = remote.reply_text?.takeIf { it.isNotBlank() } ?: existingMsg?.replyText,
                     bubbleStyle = remote.bubble_style?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                         ?: existingMsg?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                        ?: ""
+                        ?: "",
+                    isViewOnce = isViewOnceMsg,
+                    viewOnceOpenedAt = resolvedOpenedAt,
+                    viewOnceOpenedBy = resolvedOpenedBy,
+                    isScheduled = isScheduledNow,
+                    scheduledFor = remote.scheduled_for?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledFor,
+                    scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledSentAt,
+                    providerFileIdsCsv = if (shouldClearOpenedViewOnceNow) "" else remoteProviderIdsCsv
                 )
             )
 
+            if (isScheduledNow) {
+                val existingSchedChat = repository.getChatById(targetChatId) ?: repository.getChatByAliasesForOwner(aliases, ownerKey)
+                if (existingSchedChat == null) {
+                    repository.insertChat(
+                        ChatThreadEntity(
+                            id = targetChatId,
+                            ownerUserId = ownerKey,
+                            name = matchedPeep?.name ?: "User",
+                            handle = matchedPeep?.handle ?: "@user_${otherUserId.take(5)}",
+                            avatarResName = matchedPeep?.avatarResName ?: "MC",
+                            lastMessagePreview = "Scheduled: Message",
+                            previewType = PreviewType.TEXT.name,
+                            timestampText = formattedTime,
+                            sortOrder = preservedEpoch,
+                            unreadCount = 0,
+                            isLastFromMe = true,
+                            lastMessageStatus = MessageStatus.QUEUED.name,
+                            isOnline = isPeerOnline,
+                            isRequest = false,
+                            isVerified = matchedPeep?.isVerified ?: false
+                        )
+                    )
+                }
+                return
+            }
+
             val preview = when {
+                isViewOnceMsg -> com.example.ui.components.buildViewOnceThreadPreview(
+                    isVideoNote = isVideoNoteMsg,
+                    isVoiceNote = isVoiceNoteMsg,
+                    isVideo = isVideoMsg,
+                    isPhoto = isPhotoMsg,
+                    isOpened = isOpenedViewOnce
+                )
                 isVideoNoteMsg -> "Video note (${resolvedVoiceSubtitle.ifBlank { "00:05" }})"
                 isVoiceNoteMsg -> "Voice note (${resolvedVoiceSubtitle.ifBlank { "0:05" }})"
                 isVideoMsg && remoteMediaItems.size >= 2 -> "Sent videos"
@@ -7289,7 +7542,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 else -> PreviewType.TEXT.name
             }
             val existingChat = repository.getChatById(targetChatId) ?: repository.getChatByAliasesForOwner(aliases, ownerKey)
-            val isIncomingUnreadInsert = isInsertEvent && existingMsg == null && !isFromMe && !isRead && !isChatOpen && callMediaTypeName == null
+            val isIncomingUnreadInsert = (isInsertEvent || wasScheduledReleased) && (existingMsg == null || wasScheduledReleased) && !isFromMe && !isRead && !isChatOpen && callMediaTypeName == null
             val nextUnreadFloor = when {
                 isChatOpen || targetChatId == "chat_self" -> 0
                 isIncomingUnreadInsert && existingChat != null -> existingChat.unreadCount + 1
@@ -7340,15 +7593,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 lastOpenedBeforeInsert
             }
-            if (isInsertEvent && isNewMsg && !isFromMe && !isRead && !isChatOpen &&
-                preservedEpoch > lastOpened && _userProfile.value.notifMessages &&
+            if ((isInsertEvent || wasScheduledReleased) && isNewMsg && !isFromMe && !isRead && !isChatOpen &&
+                (wasScheduledReleased || preservedEpoch > lastOpened) && _userProfile.value.notifMessages &&
                 shouldPostChatNotificationForRemote(remote)
             ) {
                 val senderName = matchedPeep?.name ?: "User"
+                val notifText = if (isViewOnceMsg) com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT else plainContent.ifBlank { preview }
                 MegaNotificationHelper.postSampleNotification(
                     context = getApplication(),
                     senderName = senderName,
-                    messageText = plainContent.ifBlank { preview },
+                    messageText = notifText,
                     highPriority = _userProfile.value.messagesNotifications.highPriorityNotifications,
                     notificationId = targetChatId.hashCode(),
                     chatId = targetChatId,
@@ -7392,9 +7646,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             plainContent
         }
-        val remoteCreatedEpoch = parseSupabaseTimestamp(remote.created_at)
-        val preservedEpoch = if (existingMsg != null && existingMsg.createdAt > 0L) existingMsg.createdAt else remoteCreatedEpoch
-        val formattedTime = if (existingMsg != null && existingMsg.timestampText.isNotBlank()) {
+        val wasScheduledReleased = existingMsg?.isScheduled == true && remote.is_scheduled != true
+        val remoteCreatedEpoch = if (wasScheduledReleased) {
+            parseSupabaseTimestamp(remote.scheduled_sent_at ?: remote.updated_at ?: remote.created_at)
+        } else {
+            parseSupabaseTimestamp(remote.created_at)
+        }
+        val preservedEpoch = if (!wasScheduledReleased && existingMsg != null && existingMsg.createdAt > 0L) {
+            existingMsg.createdAt
+        } else {
+            remoteCreatedEpoch
+        }
+        val formattedTime = if (!wasScheduledReleased && existingMsg != null && existingMsg.timestampText.isNotBlank()) {
             existingMsg.timestampText
         } else {
             java.time.format.DateTimeFormatter.ofPattern("HH:mm")
@@ -7496,6 +7759,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val resolvedWaveType2 = decodedWaveMeta2?.mediaKind
             ?: remote.forwarded_wave_type?.takeIf { it.isNotBlank() }
             ?: existingMsg?.forwardedWaveType
+        val remoteProviderIdsCsv = buildList {
+            remote.provider_file_id?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { add(it) }
+            remote.provider_file_ids?.forEach { fid -> fid.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { add(it) } }
+        }.distinct().joinToString(",").ifBlank { existingMsg?.providerFileIdsCsv.orEmpty() }
+        val isViewOnceMsg = remote.is_view_once == true || existingMsg?.isViewOnce == true
+        val resolvedOpenedAt = remote.view_once_opened_at?.takeIf { it.isNotBlank() } ?: existingMsg?.viewOnceOpenedAt
+        val resolvedOpenedBy = remote.view_once_opened_by?.takeIf { it.isNotBlank() } ?: existingMsg?.viewOnceOpenedBy
+        val isOpenedViewOnce = isViewOnceMsg && !resolvedOpenedAt.isNullOrBlank()
+        val isActiveViewOncePlayback = remote.id == _activeViewOnceVoiceId.value ||
+            remote.id == _activeViewOnceVideoNoteId.value
+        val shouldClearOpenedViewOnceNow = isOpenedViewOnce && !isActiveViewOncePlayback
         return ChatMessageEntity(
             id = remote.id,
             chatId = existingMsg?.chatId ?: chatId,
@@ -7503,11 +7777,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             senderName = if (isFromMe) _userProfile.value.name else peerName,
             sender_id = senderId,
             isFromMe = isFromMe,
-            text = cleanedText,
+            text = if (shouldClearOpenedViewOnceNow) "" else cleanedText,
             mediaType = effectiveMediaType,
             mediaTitle = remote.media_title.orEmpty().ifBlank { remote.cloudinary_id.orEmpty() }.ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaTitle else "" },
             mediaSubtitle = resolvedVoiceSubtitle,
-            mediaDrawableName = effectiveMediaUrl,
+            mediaDrawableName = if (shouldClearOpenedViewOnceNow) "" else effectiveMediaUrl,
             replyToId = remote.reply_to_id?.takeIf { it.isNotBlank() } ?: remote.reply_to_message_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToId,
             replyToSender = remote.reply_to_sender?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToSender,
             replyToPreview = remote.reply_to_preview?.takeIf { it.isNotBlank() } ?: remote.reply_to_content?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToPreview,
@@ -7530,7 +7804,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             forwardedWaveType = resolvedWaveType2,
             deliveredAt = remote.delivered_at ?: existingMsg?.deliveredAt,
             readAt = remote.read_at ?: existingMsg?.readAt,
-            voiceWaveform = resolvedVoiceWaveform,
+            voiceWaveform = if (shouldClearOpenedViewOnceNow) "" else resolvedVoiceWaveform,
             messageType = remote.type?.takeIf { it.isNotBlank() }
                 ?: remote.message_type?.takeIf { it.isNotBlank() && it != "user" }
                 ?: existingMsg?.messageType
@@ -7541,7 +7815,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             replyText = remote.reply_text?.takeIf { it.isNotBlank() } ?: existingMsg?.replyText,
             bubbleStyle = remote.bubble_style?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                 ?: existingMsg?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                ?: ""
+                ?: "",
+            isViewOnce = isViewOnceMsg,
+            viewOnceOpenedAt = resolvedOpenedAt,
+            viewOnceOpenedBy = resolvedOpenedBy,
+            isScheduled = remote.is_scheduled == true,
+            scheduledFor = remote.scheduled_for?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledFor,
+            scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledSentAt,
+            providerFileIdsCsv = if (shouldClearOpenedViewOnceNow) "" else remoteProviderIdsCsv
         )
     }
 
@@ -7641,6 +7922,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             val senderId = remote.sender_id?.trim().orEmpty()
                             val isFromMe = senderId == myId
+                            if (remote.is_scheduled == true && !isFromMe) {
+                                continue
+                            }
                             val cleanSenderId = senderId.removePrefix("peep_").trim()
                             if (!isFromMe && (peerBannedByProfile || (cleanSenderId.isNotBlank() && cleanSenderId in _activelyBannedUserIds.value))) {
                                 continue
@@ -7680,7 +7964,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         syncReactionsForMessageIds(remoteMsgs.map { it.id })
                     }
 
-                    val latestRemote = remoteMsgs.filter { it.is_deleted != true }.maxByOrNull { parseSupabaseTimestamp(it.created_at) }
+                    val latestRemote = remoteMsgs.filter { it.is_deleted != true && it.is_scheduled != true }.maxByOrNull { parseSupabaseTimestamp(it.created_at) }
                     if (latestRemote != null) {
                         val isLatestFromMe = latestRemote.sender_id == myId
                         val latestRemoteEpoch = parseSupabaseTimestamp(latestRemote.created_at)
@@ -7708,8 +7992,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 ?: 0
                             val voiceDurText = if (voiceSec > 0) com.example.audio.formatVoiceDuration(voiceSec) else "0:05"
                             val videoNoteDurText = if (voiceSec > 0) formatVideoNoteDuration(voiceSec) else "00:05"
+                            val isLatestViewOnce = latestRemote.is_view_once == true
+                            val isLatestViewOnceOpened = isLatestViewOnce && !latestRemote.view_once_opened_at.isNullOrBlank()
                             val updatedPreview = when {
                                 latestRemote.is_deleted == true -> "🚫 This message was deleted"
+                                isLatestViewOnce -> com.example.ui.components.buildViewOnceThreadPreview(
+                                    isVideoNote = latestIsVideoNote,
+                                    isVoiceNote = latestIsVoiceNote,
+                                    isVideo = latestIsVideo,
+                                    isPhoto = latestIsPhoto,
+                                    isOpened = isLatestViewOnceOpened
+                                )
                                 latestIsVideoNote -> "Video note ($videoNoteDurText)"
                                 latestIsVoiceNote -> "Voice note ($voiceDurText)"
                                 latestIsVideo && latestMedia.size >= 2 -> "Sent videos"
@@ -7735,6 +8028,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                         previewType = when {
                                             latestIsVideoNote -> PreviewType.VIDEO_NOTE.name
                                             latestIsVoiceNote -> PreviewType.VOICE_NOTE.name
+                                            latestIsVideo || latestIsPhoto -> PreviewType.IMAGE.name
+                                            isLatestViewOnce -> PreviewType.TEXT.name
                                             else -> chat.previewType
                                         },
                                         timestampText = threadTimestamp,
@@ -7869,6 +8164,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 listenStoriesRealtime()
                 subscribeFeed()
                 startGlobalRealtimeSync()
+                launch(Dispatchers.IO) { syncPendingScheduledMessagesForSender() }
+                startScheduledReleaseWatcher()
                 refreshActiveLiveStreams()
                 checkAndEnforceVerificationExpiry()
                 if (_userProfile.value.isOwner) {
@@ -8198,6 +8495,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 val receiverId = remote.receiver_id?.trim().orEmpty()
                                 if (senderId.isBlank() && receiverId.isBlank()) continue
                                 val isFromMe = senderId == myId
+                                if (remote.is_scheduled == true && !isFromMe) {
+                                    continue
+                                }
                                 val otherUserId = if (isFromMe) receiverId else senderId
                                 if (otherUserId.isBlank()) continue
 
@@ -8233,7 +8533,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 val peerPublicKey = matchedPeep?.public_key.orEmpty()
                                 val aliases = (resolveChatIdAliases(targetChatId, peepsList, myId) + targetChatId + "chat_$otherUserId").distinct()
-                                touchedChats[targetChatId] = aliases
+                                val isScheduledPoll = remote.is_scheduled == true
+                                if (!isScheduledPoll) {
+                                    touchedChats[targetChatId] = aliases
+                                }
 
                                 if (remote.is_deleted == true) {
                                     repository.markMessageDeleted(remote.id, "🚫 This message was deleted")
@@ -8252,15 +8555,45 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 }
 
                                 val existingMsg = repository.getMessageById(remote.id)
-                                val isNewMsg = existingMsg == null
+                                val isChatOpen = activeChatId.value != null && (activeChatId.value == targetChatId || activeChatId.value in aliases)
+                                val lastOpened = if (isChatOpen) {
+                                    System.currentTimeMillis()
+                                } else {
+                                    aliases.maxOfOrNull { ChatReadPreferencesDataStore.getLastOpenedTime(getApplication(), ownerKey, it) } ?: 0L
+                                }
+                                val isRead = remote.is_read == true || !remote.read_at.isNullOrBlank()
+                                val releaseEpochPoll = parseSupabaseTimestamp(
+                                    remote.scheduled_sent_at ?: remote.updated_at ?: remote.created_at
+                                )
+                                val isReceiverFreshScheduledReleasePoll = !isScheduledPoll &&
+                                    existingMsg == null &&
+                                    !remote.scheduled_sent_at.isNullOrBlank() &&
+                                    !isFromMe &&
+                                    (releaseEpochPoll > lastOpened || !isRead)
+                                val wasScheduledReleasedPoll = !isScheduledPoll && (
+                                    existingMsg?.isScheduled == true || isReceiverFreshScheduledReleasePoll
+                                )
+                                val isNewMsg = existingMsg == null || wasScheduledReleasedPoll
                                 val effectiveText = if (existingMsg != null && existingMsg.isEdited && remote.is_edited != true && existingMsg.text.isNotBlank()) {
                                     existingMsg.text
                                 } else {
                                     plainContent
                                 }
-                                val remoteCreatedEpoch = parseSupabaseTimestamp(remote.created_at)
-                                val preservedEpoch = if (existingMsg != null && existingMsg.createdAt > 0L) existingMsg.createdAt else remoteCreatedEpoch
-                                val formattedTime = if (existingMsg != null && existingMsg.timestampText.isNotBlank()) {
+                                val remoteCreatedEpoch = if (wasScheduledReleasedPoll) {
+                                    releaseEpochPoll
+                                } else {
+                                    parseSupabaseTimestamp(remote.created_at)
+                                }
+                                val preservedEpoch = when {
+                                    wasScheduledReleasedPoll -> if (!isFromMe && !isRead && !isChatOpen) {
+                                        maxOf(remoteCreatedEpoch, lastOpened + 1L)
+                                    } else {
+                                        remoteCreatedEpoch.takeIf { it > 0L } ?: System.currentTimeMillis()
+                                    }
+                                    existingMsg != null && existingMsg.createdAt > 0L -> existingMsg.createdAt
+                                    else -> remoteCreatedEpoch
+                                }
+                                val formattedTime = if (!wasScheduledReleasedPoll && existingMsg != null && existingMsg.timestampText.isNotBlank()) {
                                     existingMsg.timestampText
                                 } else {
                                     java.time.format.DateTimeFormatter.ofPattern("HH:mm")
@@ -8271,13 +8604,6 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 val existingChat = chatsToUpsert[targetChatId] ?: repository.getChatById(targetChatId)
                                 val peerIsOnline = matchedPeep?.isOnline == true
                                 val isDelivered = remote.is_delivered == true || !remote.delivered_at.isNullOrBlank() || peerIsOnline
-                                val isRead = remote.is_read == true || !remote.read_at.isNullOrBlank()
-                                val isChatOpen = activeChatId.value != null && (activeChatId.value == targetChatId || activeChatId.value in aliases)
-                                val lastOpened = if (isChatOpen) {
-                                    System.currentTimeMillis()
-                                } else {
-                                    aliases.maxOfOrNull { ChatReadPreferencesDataStore.getLastOpenedTime(getApplication(), ownerKey, it) } ?: 0L
-                                }
                                 val computedStatus = when {
                                     isFromMe -> when {
                                         isRead -> MessageStatus.READ.name
@@ -8293,14 +8619,57 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     computedStatus
                                 }
 
-                                val remoteMediaItems = resolveRemoteMessageMedia(remote)
-                                val isVideoMsg = isRemoteMediaVideo(remote, remoteMediaItems)
-                                val isPhotoMsg = !isVideoMsg && remoteMediaItems.isNotEmpty()
+                                val isVideoNoteMsg = isRemoteMediaVideoNote(remote)
+                                val isVoiceNoteMsg = !isVideoNoteMsg && isRemoteMediaVoiceNote(remote)
+                                val remoteVideoNoteUrl = if (isVideoNoteMsg) resolveRemoteVideoNoteUrl(remote) else ""
+                                val remoteVoiceUrl = if (isVoiceNoteMsg) resolveRemoteVoiceNoteUrl(remote) else ""
+                                val remoteMediaItems = if (isVoiceNoteMsg || isVideoNoteMsg) emptyList() else resolveRemoteMessageMedia(remote)
+                                val isVideoMsg = !isVideoNoteMsg && !isVoiceNoteMsg && isRemoteMediaVideo(remote, remoteMediaItems)
+                                val isPhotoMsg = !isVideoNoteMsg && !isVoiceNoteMsg && !isVideoMsg && remoteMediaItems.isNotEmpty()
                                 val mediaCount = remoteMediaItems.size.coerceAtLeast(1)
+
+                                val voiceDurationSecPoll = remote.voice_note_duration?.takeIf { it > 0 }
+                                    ?: remote.duration?.takeIf { it > 0 }
+                                    ?: 0
+                                val resolvedVoiceSubtitlePoll = if (isVideoNoteMsg) {
+                                    remote.media_subtitle.orEmpty().ifBlank {
+                                        if (voiceDurationSecPoll > 0) formatVideoNoteDuration(voiceDurationSecPoll)
+                                        else existingMsg?.mediaSubtitle.orEmpty().ifBlank { "00:05" }
+                                    }
+                                } else if (isVoiceNoteMsg) {
+                                    remote.media_subtitle.orEmpty().ifBlank {
+                                        if (voiceDurationSecPoll > 0) com.example.audio.formatVoiceDuration(voiceDurationSecPoll)
+                                        else existingMsg?.mediaSubtitle.orEmpty().ifBlank { "0:05" }
+                                    }
+                                } else {
+                                    remote.media_subtitle.orEmpty().ifBlank { existingMsg?.mediaSubtitle.orEmpty() }
+                                }
+                                val resolvedVoiceWaveformPoll = if (isVoiceNoteMsg) {
+                                    remote.voice_note_waveform.orEmpty().ifBlank { existingMsg?.voiceWaveform.orEmpty() }
+                                } else {
+                                    existingMsg?.voiceWaveform.orEmpty()
+                                }
+
+                                val isViewOncePoll = remote.is_view_once == true || existingMsg?.isViewOnce == true
+                                val resolvedOpenedAtPoll = remote.view_once_opened_at?.takeIf { it.isNotBlank() } ?: existingMsg?.viewOnceOpenedAt
+                                val resolvedOpenedByPoll = remote.view_once_opened_by?.takeIf { it.isNotBlank() } ?: existingMsg?.viewOnceOpenedBy
+                                val isOpenedViewOncePoll = isViewOncePoll && !resolvedOpenedAtPoll.isNullOrBlank()
+                                val isActiveViewOncePoll = remote.id == _activeViewOnceVoiceId.value ||
+                                    remote.id == _activeViewOnceVideoNoteId.value
+                                val shouldClearOpenedViewOncePoll = isOpenedViewOncePoll && !isActiveViewOncePoll
 
                                 val callMediaTypeName = resolveRemoteCallMediaTypeName(remote)
                                 val previewTextForRealtime = when {
+                                    isViewOncePoll -> com.example.ui.components.buildViewOnceThreadPreview(
+                                        isVideoNote = isVideoNoteMsg,
+                                        isVoiceNote = isVoiceNoteMsg,
+                                        isVideo = isVideoMsg,
+                                        isPhoto = isPhotoMsg,
+                                        isOpened = isOpenedViewOncePoll
+                                    )
                                     callMediaTypeName != null -> effectiveText.ifBlank { "Call" }
+                                    isVideoNoteMsg -> "Video note ($resolvedVoiceSubtitlePoll)"
+                                    isVoiceNoteMsg -> "Voice note ($resolvedVoiceSubtitlePoll)"
                                     isVideoMsg && mediaCount >= 2 -> "Sent videos"
                                     isVideoMsg -> "Video"
                                     isPhotoMsg && mediaCount >= 2 -> "Sent photos"
@@ -8309,80 +8678,92 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 val resolvedPreviewType = when {
                                     callMediaTypeName != null -> callMediaTypeName
+                                    isVideoNoteMsg -> PreviewType.VIDEO_NOTE.name
+                                    isVoiceNoteMsg -> PreviewType.VOICE_NOTE.name
                                     isVideoMsg || isPhotoMsg -> PreviewType.IMAGE.name
                                     !remote.media_type.isNullOrBlank() && remote.media_type != "NONE" -> remote.media_type
                                     else -> PreviewType.TEXT.name
                                 }
 
                                 val threadTimeLabel = SupabaseClient.formatMegaChatListTimestamp(preservedEpoch).ifBlank { formattedTime }
-                                if (existingChat == null) {
-                                    chatsToUpsert[targetChatId] = ChatThreadEntity(
-                                        id = targetChatId,
-                                        ownerUserId = ownerKey,
-                                        name = matchedPeep?.name ?: "User",
-                                        handle = matchedPeep?.handle ?: "@user_${otherUserId.take(5)}",
-                                        avatarResName = matchedPeep?.avatarResName ?: "MC",
-                                        lastMessagePreview = previewTextForRealtime,
-                                        previewType = resolvedPreviewType,
-                                        timestampText = threadTimeLabel,
-                                        sortOrder = preservedEpoch,
-                                        unreadCount = if (!isFromMe && !isRead && !isChatOpen && callMediaTypeName == null && targetChatId != "chat_self" && preservedEpoch > lastOpened) 1 else 0,
-                                        isLastFromMe = isFromMe,
-                                        lastMessageStatus = msgStatus,
-                                        isOnline = peerIsOnline,
-                                        isRequest = false,
-                                        isVerified = matchedPeep?.isVerified ?: false
-                                    )
-                                } else {
-                                    val isNewer = preservedEpoch >= existingChat.sortOrder
-                                    val isEditedLatest = existingMsg != null && existingMsg.text != effectiveText && existingMsg.text.isNotBlank() && existingChat.lastMessagePreview == existingMsg.text
-                                    val nextUnread = when {
-                                        isChatOpen || targetChatId == "chat_self" -> 0
-                                        isNewMsg && !isFromMe && !isRead && callMediaTypeName == null && preservedEpoch > lastOpened ->
-                                            existingChat.unreadCount + 1
-                                        else -> existingChat.unreadCount
-                                    }
-                                    val updatedChat = existingChat.copy(
-                                        ownerUserId = ownerKey,
-                                        name = if (matchedPeep != null && (existingChat.name == "User" || existingChat.name.isBlank())) matchedPeep.name else existingChat.name,
-                                        handle = if (matchedPeep != null && (existingChat.handle.startsWith("@user_") || existingChat.handle == "@user")) matchedPeep.handle else existingChat.handle,
-                                        avatarResName = if (matchedPeep != null && existingChat.avatarResName == "MC") matchedPeep.avatarResName else existingChat.avatarResName,
-                                        lastMessagePreview = if (isNewer || isEditedLatest) previewTextForRealtime else existingChat.lastMessagePreview.ifBlank { previewTextForRealtime },
-                                        previewType = if (isNewer) resolvedPreviewType else existingChat.previewType,
-                                        timestampText = if (isNewer) threadTimeLabel else existingChat.timestampText,
-                                        sortOrder = maxOf(existingChat.sortOrder, preservedEpoch),
-                                        unreadCount = nextUnread,
-                                        isLastFromMe = if (isNewer) isFromMe else existingChat.isLastFromMe,
-                                        lastMessageStatus = if (isNewer) msgStatus else existingChat.lastMessageStatus,
-                                        isOnline = peerIsOnline,
-                                        isRequest = false,
-                                        isVerified = matchedPeep?.isVerified ?: existingChat.isVerified
-                                    )
-                                    if (updatedChat != existingChat) {
-                                        chatsToUpsert[targetChatId] = updatedChat
+                                if (!isScheduledPoll) {
+                                    if (existingChat == null) {
+                                        chatsToUpsert[targetChatId] = ChatThreadEntity(
+                                            id = targetChatId,
+                                            ownerUserId = ownerKey,
+                                            name = matchedPeep?.name ?: "User",
+                                            handle = matchedPeep?.handle ?: "@user_${otherUserId.take(5)}",
+                                            avatarResName = matchedPeep?.avatarResName ?: "MC",
+                                            lastMessagePreview = previewTextForRealtime,
+                                            previewType = resolvedPreviewType,
+                                            timestampText = threadTimeLabel,
+                                            sortOrder = preservedEpoch,
+                                            unreadCount = if (!isFromMe && !isRead && !isChatOpen && callMediaTypeName == null && targetChatId != "chat_self" && preservedEpoch > lastOpened) 1 else 0,
+                                            isLastFromMe = isFromMe,
+                                            lastMessageStatus = msgStatus,
+                                            isOnline = peerIsOnline,
+                                            isRequest = false,
+                                            isVerified = matchedPeep?.isVerified ?: false
+                                        )
+                                    } else {
+                                        val isNewer = preservedEpoch >= existingChat.sortOrder
+                                        val isEditedLatest = existingMsg != null && existingMsg.text != effectiveText && existingMsg.text.isNotBlank() && existingChat.lastMessagePreview == existingMsg.text
+                                        val wasViewOnceOpenedUpdate = existingMsg != null && !existingMsg.isViewOnceOpened && isOpenedViewOncePoll &&
+                                            (latestMessagesByChat.value[targetChatId]?.id == remote.id || preservedEpoch >= existingChat.sortOrder - 10_000L)
+                                        val nextUnread = when {
+                                            isChatOpen || targetChatId == "chat_self" -> 0
+                                            isNewMsg && !isFromMe && !isRead && callMediaTypeName == null && (wasScheduledReleasedPoll || preservedEpoch > lastOpened) ->
+                                                existingChat.unreadCount + 1
+                                            else -> existingChat.unreadCount
+                                        }
+                                        val updatedChat = existingChat.copy(
+                                            ownerUserId = ownerKey,
+                                            name = if (matchedPeep != null && (existingChat.name == "User" || existingChat.name.isBlank())) matchedPeep.name else existingChat.name,
+                                            handle = if (matchedPeep != null && (existingChat.handle.startsWith("@user_") || existingChat.handle == "@user")) matchedPeep.handle else existingChat.handle,
+                                            avatarResName = if (matchedPeep != null && existingChat.avatarResName == "MC") matchedPeep.avatarResName else existingChat.avatarResName,
+                                            lastMessagePreview = if (isNewer || isEditedLatest || wasScheduledReleasedPoll || wasViewOnceOpenedUpdate) previewTextForRealtime else existingChat.lastMessagePreview.ifBlank { previewTextForRealtime },
+                                            previewType = if (isNewer || wasScheduledReleasedPoll || wasViewOnceOpenedUpdate) resolvedPreviewType else existingChat.previewType,
+                                            timestampText = if (isNewer || wasScheduledReleasedPoll) threadTimeLabel else existingChat.timestampText,
+                                            sortOrder = maxOf(existingChat.sortOrder, preservedEpoch),
+                                            unreadCount = nextUnread,
+                                            isLastFromMe = if (isNewer || wasScheduledReleasedPoll) isFromMe else existingChat.isLastFromMe,
+                                            lastMessageStatus = if (isNewer || wasScheduledReleasedPoll || wasViewOnceOpenedUpdate) msgStatus else existingChat.lastMessageStatus,
+                                            isOnline = peerIsOnline,
+                                            isRequest = false,
+                                            isVerified = matchedPeep?.isVerified ?: existingChat.isVerified
+                                        )
+                                        if (updatedChat != existingChat) {
+                                            chatsToUpsert[targetChatId] = updatedChat
+                                        }
                                     }
                                 }
 
-                                val hasPreservedLocalMedia = remoteMediaItems.isEmpty() &&
+                                val hasPreservedLocalMedia = !isVideoNoteMsg && !isVoiceNoteMsg && remoteMediaItems.isEmpty() &&
                                     existingMsg != null &&
                                     existingMsg.mediaDrawableName.isNotBlank() &&
                                     existingMsg.mediaType != MessageMediaType.NONE.name
                                 val resolvedMediaType = when {
                                     callMediaTypeName != null -> callMediaTypeName
+                                    isVideoNoteMsg -> MessageMediaType.VIDEO_NOTE.name
+                                    isVoiceNoteMsg -> MessageMediaType.VOICE_NOTE.name
                                     remoteMediaItems.size > 1 -> MessageMediaType.CAROUSEL.name
                                     isVideoMsg -> MessageMediaType.VIDEO.name
                                     isPhotoMsg -> MessageMediaType.IMAGE.name
                                     hasPreservedLocalMedia -> existingMsg!!.mediaType
                                     else -> remote.media_type.orEmpty().ifBlank { MessageMediaType.NONE.name }
                                 }
-                                val resolvedMediaUrlString = if (remoteMediaItems.isNotEmpty()) {
+                                val resolvedMediaUrlString = if (isVideoNoteMsg) {
+                                    remoteVideoNoteUrl.ifBlank { existingMsg?.mediaDrawableName.orEmpty() }
+                                } else if (isVoiceNoteMsg) {
+                                    remoteVoiceUrl.ifBlank { existingMsg?.mediaDrawableName.orEmpty() }
+                                } else if (remoteMediaItems.isNotEmpty()) {
                                     remoteMediaItems.joinToString(",") { it.url }
                                 } else if (hasPreservedLocalMedia) {
                                     existingMsg!!.mediaDrawableName
                                 } else {
                                     ""
                                 }
-                                val hasMediaInMsg = remoteMediaItems.isNotEmpty() || hasPreservedLocalMedia
+                                val hasMediaInMsg = isVideoNoteMsg || isVoiceNoteMsg || remoteMediaItems.isNotEmpty() || hasPreservedLocalMedia
                                 val cleanedText = if (hasMediaInMsg && !(existingMsg?.isEdited == true) &&
                                     (effectiveText.trim().equals("Photo", ignoreCase = true) ||
                                         effectiveText.trim().equals("Video", ignoreCase = true))
@@ -8391,7 +8772,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 } else {
                                     effectiveText
                                 }
-                                val isDownloadedFlag = resolveIsDownloaded(existingMsg, isFromMe, remoteMediaItems)
+                                val isDownloadedFlag = if (isVoiceNoteMsg || isVideoNoteMsg) true else resolveIsDownloaded(existingMsg, isFromMe, remoteMediaItems)
                                 val syncedReactions = _messageReactionsMap.value[remote.id]
                                 val mergedReaction = when {
                                     !syncedReactions.isNullOrEmpty() -> syncedReactions.map { it.emoji }.distinct().joinToString(",")
@@ -8410,6 +8791,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 val resolvedWaveType3 = decodedWaveMeta3?.mediaKind
                                     ?: remote.forwarded_wave_type?.takeIf { it.isNotBlank() }
                                     ?: existingMsg?.forwardedWaveType
+                                val pollProviderIdsCsv = buildList {
+                                    remote.provider_file_id?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { add(it) }
+                                    remote.provider_file_ids?.forEach { fid -> fid.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { add(it) } }
+                                }.distinct().joinToString(",").ifBlank { existingMsg?.providerFileIdsCsv.orEmpty() }
                                 val entity = ChatMessageEntity(
                                     id = remote.id,
                                     chatId = existingMsg?.chatId ?: targetChatId,
@@ -8417,11 +8802,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     senderName = if (isFromMe) profile.name else (matchedPeep?.name ?: "User"),
                                     sender_id = senderId,
                                     isFromMe = isFromMe,
-                                    text = cleanedText,
+                                    text = if (shouldClearOpenedViewOncePoll) "" else cleanedText,
                                     mediaType = resolvedMediaType,
                                     mediaTitle = remote.media_title.orEmpty().ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaTitle else "" },
-                                    mediaSubtitle = remote.media_subtitle.orEmpty().ifBlank { if (hasPreservedLocalMedia) existingMsg!!.mediaSubtitle else "" },
-                                    mediaDrawableName = resolvedMediaUrlString,
+                                    mediaSubtitle = resolvedVoiceSubtitlePoll,
+                                    mediaDrawableName = if (shouldClearOpenedViewOncePoll) "" else resolvedMediaUrlString,
                                     replyToId = remote.reply_to_id?.takeIf { it.isNotBlank() } ?: remote.reply_to_message_id?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToId,
                                     replyToSender = remote.reply_to_sender?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToSender,
                                     replyToPreview = remote.reply_to_preview?.takeIf { it.isNotBlank() } ?: remote.reply_to_content?.takeIf { it.isNotBlank() } ?: existingMsg?.replyToPreview,
@@ -8444,6 +8829,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     forwardedWaveType = resolvedWaveType3,
                                     deliveredAt = remote.delivered_at ?: existingMsg?.deliveredAt,
                                     readAt = remote.read_at ?: existingMsg?.readAt,
+                                    voiceWaveform = if (shouldClearOpenedViewOncePoll) "" else resolvedVoiceWaveformPoll,
                                     messageType = remote.type?.takeIf { it.isNotBlank() }
                                         ?: remote.message_type?.takeIf { it.isNotBlank() && it != "user" }
                                         ?: existingMsg?.messageType
@@ -8454,20 +8840,28 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     replyText = remote.reply_text?.takeIf { it.isNotBlank() } ?: existingMsg?.replyText,
                                     bubbleStyle = remote.bubble_style?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
                                         ?: existingMsg?.bubbleStyle?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                                        ?: ""
+                                        ?: "",
+                                    isViewOnce = isViewOncePoll,
+                                    viewOnceOpenedAt = resolvedOpenedAtPoll,
+                                    viewOnceOpenedBy = resolvedOpenedByPoll,
+                                    isScheduled = isScheduledPoll,
+                                    scheduledFor = remote.scheduled_for?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledFor,
+                                    scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledSentAt,
+                                    providerFileIdsCsv = if (shouldClearOpenedViewOncePoll) "" else pollProviderIdsCsv
                                 )
                                 if (existingMsg == null || existingMsg != entity) {
                                     messagesToUpsert.add(entity)
                                 }
-                                if (isNewMsg && !isFromMe && !isRead && !isChatOpen &&
-                                    preservedEpoch > lastOpened && _userProfile.value.notifMessages &&
+                                if (!isScheduledPoll && isNewMsg && !isFromMe && !isRead && !isChatOpen &&
+                                    (wasScheduledReleasedPoll || preservedEpoch > lastOpened) && _userProfile.value.notifMessages &&
                                     shouldPostChatNotificationForRemote(remote)
                                 ) {
                                     val senderName = matchedPeep?.name ?: "User"
+                                    val notifTextPoll = if (isViewOncePoll) com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT else plainContent.ifBlank { previewTextForRealtime }
                                     MegaNotificationHelper.postSampleNotification(
                                         context = getApplication(),
                                         senderName = senderName,
-                                        messageText = plainContent.ifBlank { previewTextForRealtime },
+                                        messageText = notifTextPoll,
                                         highPriority = _userProfile.value.messagesNotifications.highPriorityNotifications,
                                         notificationId = targetChatId.hashCode(),
                                         chatId = targetChatId,
@@ -8497,12 +8891,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 byId.values.toList()
                             }
                         }
+                        for ((chatIdTouched, aliasesTouched) in touchedChats) {
+                            recomputeChatUnreadAndLatest(chatIdTouched, aliasesTouched, ownerKey)
+                        }
                         val newestRealtimeIso = allMsgs.maxOfOrNull { it.created_at.orEmpty() }
                         if (!newestRealtimeIso.isNullOrBlank()) {
                             lastRealtimeMsgCursorIso = newestRealtimeIso
                         }
                         syncReactionsForMessageIds(allMsgs.map { it.id })
                     }
+                    syncPendingScheduledMessagesForSender()
 
                     syncFollows(myId)
                     syncNotificationsFromSupabase(myId)
@@ -9800,6 +10198,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _activeChatId.value = null
         _replyingToMessage.value = null
         stopVoiceNotePlayback()
+        _activeViewOnceVideoNoteId.value?.let { vidId ->
+            _activeViewOnceVideoNoteId.value = null
+            finalizeViewOnceClosed(vidId)
+        }
     }
 
     private fun resolveCanonicalTypingChatId(chatId: String, myId: String): String {
@@ -13712,6 +14114,308 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         showToast("✓ Delivered • Replied to ${cleanName.ifBlank { "story" }}'s story 💬")
     }
 
+    fun observePendingScheduledMessagesForChat(chatId: String): Flow<List<ChatMessageEntity>> {
+        return combine(
+            _currentOwnerId,
+            peeps,
+            _userProfile.map { it.id }.distinctUntilChanged()
+        ) { owner, peepsList, myId ->
+            Triple(owner, peepsList, myId)
+        }.flatMapLatest { (owner, peepsList, myId) ->
+            if (owner == "logged_out" || owner.isBlank() || chatId.isBlank()) {
+                flowOf(emptyList())
+            } else {
+                val aliases = (resolveChatIdAliases(chatId, peepsList, myId) + chatId).distinct().filter { it.isNotBlank() }
+                repository.observePendingScheduledMessagesForChatIds(aliases, owner)
+            }
+        }
+    }
+
+    fun startScheduledReleaseWatcher() {
+        if (scheduledReleaseWatcherJob?.isActive == true) return
+        scheduledReleaseWatcherJob = viewModelScope.launch(Dispatchers.IO) {
+            pendingScheduledMessagesByChat
+                .map { map ->
+                    map.values
+                        .flatten()
+                        .distinctBy { it.id }
+                        .filter { it.isScheduled && !it.isDeleted && !it.status.equals("SENDING", ignoreCase = true) }
+                }
+                .distinctUntilChanged()
+                .collectLatest { pendingList ->
+                    if (pendingList.isEmpty()) return@collectLatest
+                    while (isActive) {
+                        val now = System.currentTimeMillis()
+                        val nextDueMs = pendingList.minOfOrNull { msg ->
+                            val parsed = com.example.ui.components.parseScheduledForMillis(msg.scheduledFor)
+                            if (parsed > 0L) parsed else now + 60_000L
+                        } ?: break
+                        val waitMs = (nextDueMs - now + 1_500L).coerceAtLeast(0L)
+                        if (waitMs > 0L) {
+                            delay(waitMs.coerceAtMost(60_000L))
+                            if (System.currentTimeMillis() < nextDueMs) {
+                                continue
+                            }
+                        }
+                        if (isInternetAvailable() && resolveValidSupabaseUserIdOrNull() != null) {
+                            runCatching { syncPendingScheduledMessagesForSender() }
+                        }
+                        val overdueSec = ((System.currentTimeMillis() - nextDueMs) / 1000L).coerceAtLeast(0L)
+                        delay(if (overdueSec < 90L) 4_000L else 15_000L)
+                    }
+                }
+        }
+    }
+
+    suspend fun syncPendingScheduledMessagesForSender() {
+        val myId = resolveValidSupabaseUserIdOrNull() ?: return
+        val ownerKey = activeOwnerKey().takeIf { it != "logged_out" && it.isNotBlank() } ?: myId
+        val remoteRows = runCatching { SupabaseClient.fetchPendingScheduledMessagesForSender(myId) }.getOrNull() ?: return
+        val remoteIds = remoteRows.map { it.id }.toSet()
+        val myProfileName = _userProfile.value.name.ifBlank { "You" }
+        val myPrivKey = EncryptedPrefs(getApplication()).getPrivateKey().orEmpty()
+        val entities = mutableListOf<ChatMessageEntity>()
+        for (row in remoteRows) {
+            val receiverId = row.receiver_id?.trim().orEmpty()
+            val targetChatId = if (receiverId == "self" || receiverId.equals(myId, ignoreCase = true)) {
+                "chat_self"
+            } else if (receiverId.isNotBlank()) {
+                getChatId(myId, receiverId)
+            } else {
+                continue
+            }
+            val existing = repository.getMessageById(row.id)
+            val matchedPeep = resolveOrFetchPeerPeep(receiverId, myId, peeps.value, mutableMapOf())
+            entities.add(
+                mapRemoteChatMessageRowToEntity(
+                    remote = row,
+                    existingMsg = existing,
+                    chatId = existing?.chatId ?: targetChatId,
+                    ownerKey = ownerKey,
+                    myId = myId,
+                    peerName = myProfileName,
+                    isPeerOnline = matchedPeep?.isOnline == true,
+                    myPrivateKey = myPrivKey,
+                    peerPublicKey = matchedPeep?.public_key.orEmpty()
+                )
+            )
+        }
+        if (entities.isNotEmpty()) {
+            repository.insertMessages(entities)
+        }
+        val localPending = repository.observeAllPendingScheduledMessagesForOwner(ownerKey).first()
+        val nowMs = System.currentTimeMillis()
+        for (localMsg in localPending) {
+            val inFlightAgeMs = nowMs - localMsg.createdAt
+            if (localMsg.id !in remoteIds &&
+                !localMsg.status.equals("SENDING", ignoreCase = true) &&
+                inFlightAgeMs > 4_000L
+            ) {
+                val remoteCheck = runCatching { SupabaseClient.fetchMessageById(localMsg.id) }.getOrNull()
+                if (remoteCheck == null) {
+                    if (inFlightAgeMs > 20_000L && isInternetAvailable()) {
+                        repository.deleteMessage(localMsg.id)
+                        val aliases = resolveChatIdAliases(localMsg.chatId, peeps.value, myId)
+                        recomputeChatUnreadAndLatest(localMsg.chatId, aliases, ownerKey)
+                    }
+                } else if (remoteCheck.is_deleted == true) {
+                    repository.markMessageDeleted(localMsg.id, "🚫 This message was deleted")
+                    val aliases = resolveChatIdAliases(localMsg.chatId, peeps.value, myId)
+                    recomputeChatUnreadAndLatest(localMsg.chatId, aliases, ownerKey)
+                } else if (remoteCheck.is_scheduled != true) {
+                    applyRealtimeRemoteMessage(remoteCheck, isInsertEvent = false)
+                }
+            }
+        }
+    }
+
+    suspend fun openViewOnceMessage(messageId: String): ChatMessageEntity? {
+        val localMsg = repository.getMessageById(messageId) ?: return null
+        if (localMsg.isFromMe) {
+            showToast(if (localMsg.isViewOnceOpened) "Opened" else "Only receiver can view this")
+            return null
+        }
+        if (localMsg.isViewOnceOpened) {
+            showToast("Opened")
+            return null
+        }
+        if (!isInternetAvailable()) {
+            showToast("No internet connection")
+            return null
+        }
+        val myId = resolveValidSupabaseUserIdOrNull()
+            ?: _userProfile.value.id.takeIf { it.isNotBlank() }
+            ?: return null
+        val nowIso = runCatching { java.time.Instant.now().toString() }.getOrElse {
+            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+            sdf.format(Date())
+        }
+        val claimedRow = SupabaseClient.markViewOnceOpenedAtomically(
+            messageId = messageId,
+            openedBy = myId,
+            openedAtIso = nowIso
+        )
+        if (claimedRow == null) {
+            val remoteCheck = runCatching { SupabaseClient.fetchMessageById(messageId) }.getOrNull()
+            if (remoteCheck == null || !remoteCheck.view_once_opened_at.isNullOrBlank()) {
+                repository.clearViewOnceContentLocally(
+                    messageId,
+                    remoteCheck?.view_once_opened_at ?: nowIso,
+                    remoteCheck?.view_once_opened_by ?: myId
+                )
+                showToast("Opened")
+            } else {
+                showToast("Could not open view once message")
+            }
+            return null
+        }
+        repository.markMessageViewOnceOpened(messageId, nowIso, myId)
+        val previewSnapshot = localMsg.copy(
+            viewOnceOpenedAt = nowIso,
+            viewOnceOpenedBy = myId
+        )
+        return previewSnapshot
+    }
+
+    suspend fun startWatchOnceVideoNote(messageId: String): Boolean {
+        val localMsg = repository.getMessageById(messageId) ?: return false
+        if (!localMsg.isViewOnce) return true
+        if (localMsg.isFromMe) {
+            showToast(if (localMsg.isViewOnceOpened) "Opened" else "Only receiver can view this")
+            return false
+        }
+        if (_activeViewOnceVideoNoteId.value == messageId) return true
+        if (localMsg.isViewOnceOpened) {
+            showToast("Opened")
+            return false
+        }
+        val claimed = openViewOnceMessage(messageId) ?: return false
+        stopVoiceNotePlayback()
+        _activeViewOnceVideoNoteId.value = claimed.id
+        return true
+    }
+
+    fun finishWatchOnceVideoNote(messageId: String) {
+        if (_activeViewOnceVideoNoteId.value == messageId) {
+            _activeViewOnceVideoNoteId.value = null
+            finalizeViewOnceClosed(messageId)
+        }
+    }
+
+    fun finalizeActiveWatchOnceIfDifferent(nextVideoNoteId: String?) {
+        val active = _activeViewOnceVideoNoteId.value ?: return
+        if (active != nextVideoNoteId) {
+            _activeViewOnceVideoNoteId.value = null
+            finalizeViewOnceClosed(active)
+        }
+    }
+
+    fun finalizeViewOnceClosed(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val localMsg = repository.getMessageById(messageId)
+            val nowIso = runCatching { java.time.Instant.now().toString() }.getOrElse {
+                val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+                sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                sdf.format(Date())
+            }
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val fileIds = LinkedHashSet<String>()
+            localMsg?.providerFileIdsCsv?.split(",")?.map { it.trim() }
+                ?.filter { it.isNotBlank() && !it.equals("null", true) }
+                ?.forEach { fileIds.add(it) }
+            val remoteRow = runCatching { SupabaseClient.fetchMessageById(messageId) }.getOrNull()
+            remoteRow?.provider_file_id?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { fileIds.add(it) }
+            remoteRow?.provider_file_ids?.forEach { fid ->
+                fid.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { fileIds.add(it) }
+            }
+            val hadMedia = localMsg?.mediaType != MessageMediaType.NONE.name ||
+                !localMsg?.mediaDrawableName.isNullOrBlank() ||
+                !remoteRow?.media_url.isNullOrBlank() ||
+                !remoteRow?.voice_note_url.isNullOrBlank()
+            if (fileIds.isNotEmpty()) {
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                        context = getApplication(),
+                        mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                        providerFileIds = fileIds.toList()
+                    )
+                }.onFailure { err ->
+                    Log.w("MEGA_VIEW_ONCE", "ImageKit delete failed for $messageId: ${err.message}")
+                }
+            } else if (hadMedia) {
+                Log.w("MEGA_VIEW_ONCE", "finalizeViewOnceClosed($messageId): missing provider_file_id; clearing DB row only")
+            }
+            // Also purge any local voice/video file copies for View Once media
+            localMsg?.mediaDrawableName?.split(",")?.map { it.trim() }?.forEach { rawUrl ->
+                if (rawUrl.startsWith("/")) {
+                    runCatching { java.io.File(rawUrl).delete() }
+                } else if (rawUrl.startsWith("file://")) {
+                    runCatching { Uri.parse(rawUrl).path?.let { p -> java.io.File(p).delete() } }
+                } else if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                    val cached = com.example.network.CloudinaryHelper.getLocalOrRemoteMediaUrl(getApplication(), rawUrl)
+                    if (cached.startsWith("file://")) {
+                        runCatching { Uri.parse(cached).path?.let { p -> java.io.File(p).delete() } }
+                    }
+                }
+            }
+            SupabaseClient.clearViewOnceContentAndMedia(messageId)
+            repository.clearViewOnceContentLocally(messageId, nowIso, myId)
+            localMsg?.let { msg ->
+                val ownerKey = activeOwnerKey().takeIf { it != "logged_out" && it.isNotBlank() } ?: msg.ownerUserId
+                val aliases = resolveChatIdAliases(msg.chatId, peeps.value, myId)
+                recomputeChatUnreadAndLatest(msg.chatId, aliases, ownerKey)
+            }
+        }
+    }
+
+    fun deleteScheduledMessage(messageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val localMsg = repository.getMessageById(messageId)
+            val fileIds = LinkedHashSet<String>()
+            localMsg?.providerFileIdsCsv?.split(",")?.map { it.trim() }
+                ?.filter { it.isNotBlank() && !it.equals("null", true) }
+                ?.forEach { fileIds.add(it) }
+            val remoteRow = runCatching { SupabaseClient.fetchMessageById(messageId) }.getOrNull()
+            remoteRow?.provider_file_id?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { fileIds.add(it) }
+            remoteRow?.provider_file_ids?.forEach { fid ->
+                fid.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }?.let { fileIds.add(it) }
+            }
+            val hadMedia = localMsg?.mediaType != MessageMediaType.NONE.name ||
+                !localMsg?.mediaDrawableName.isNullOrBlank() ||
+                !remoteRow?.media_url.isNullOrBlank()
+            if (fileIds.isNotEmpty()) {
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                        context = getApplication(),
+                        mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                        providerFileIds = fileIds.toList()
+                    )
+                }.onFailure { err ->
+                    Log.w("MEGA_SCHEDULE", "ImageKit delete failed for $messageId: ${err.message}")
+                }
+            } else if (hadMedia) {
+                Log.w("MEGA_SCHEDULE", "deleteScheduledMessage($messageId): missing provider_file_id; deleting DB row only")
+            }
+            val deletedRemote = SupabaseClient.deleteScheduledMessageRow(messageId)
+            if (!deletedRemote) {
+                runCatching {
+                    SupabaseClient.from("messages").update(mapOf("is_deleted" to true)) {
+                        filter { eq("id", messageId) }
+                    }
+                }
+            }
+            repository.deleteMessage(messageId)
+            localMsg?.let { msg ->
+                val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+                val ownerKey = activeOwnerKey().takeIf { it != "logged_out" && it.isNotBlank() } ?: msg.ownerUserId
+                val aliases = resolveChatIdAliases(msg.chatId, peeps.value, myId)
+                recomputeChatUnreadAndLatest(msg.chatId, aliases, ownerKey)
+            }
+            showToast("Scheduled message deleted")
+        }
+    }
+
     fun sendMessage(
         chatId: String,
         text: String,
@@ -13734,10 +14438,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         forwardedWaveThumbnail: String? = null,
         forwardedWaveText: String? = null,
         forwardedWaveType: String? = null,
+        isViewOnce: Boolean = false,
+        scheduledForIso: String? = null,
         onSendResult: ((Boolean, String?) -> Unit)? = null
     ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && mediaType == MessageMediaType.NONE) return
+        val isScheduled = !scheduledForIso.isNullOrBlank()
         if (_activeChatId.value == null) {
             _activeChatId.value = chatId
         }
@@ -13752,19 +14459,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             .format(java.time.Instant.ofEpochMilli(now))
         val msgId = java.util.UUID.randomUUID().toString()
 
-        val previewType = when (mediaType) {
-            MessageMediaType.VOICE_NOTE -> PreviewType.VOICE_NOTE
-            MessageMediaType.VIDEO_NOTE -> PreviewType.VIDEO_NOTE
-            MessageMediaType.IMAGE -> PreviewType.IMAGE
-            MessageMediaType.VIDEO -> PreviewType.IMAGE // Use IMAGE preview for videos in list
-            MessageMediaType.CAROUSEL, MessageMediaType.MIXED -> PreviewType.IMAGE // Use IMAGE preview for carousel/mixed in list
-            MessageMediaType.FILE_PDF -> PreviewType.FILE_PDF
-            MessageMediaType.FILE_FIG -> PreviewType.FILE_FIG
-            MessageMediaType.MISSED_VIDEO_CALL -> PreviewType.MISSED_VIDEO_CALL
-            MessageMediaType.MISSED_VOICE_CALL -> PreviewType.MISSED_VOICE_CALL
-            MessageMediaType.CALL_VOICE -> PreviewType.CALL_VOICE
-            MessageMediaType.CALL_VIDEO -> PreviewType.CALL_VIDEO
-            MessageMediaType.NONE -> PreviewType.TEXT
+        val previewType = when {
+            isViewOnce -> PreviewType.TEXT
+            mediaType == MessageMediaType.VOICE_NOTE -> PreviewType.VOICE_NOTE
+            mediaType == MessageMediaType.VIDEO_NOTE -> PreviewType.VIDEO_NOTE
+            mediaType == MessageMediaType.IMAGE -> PreviewType.IMAGE
+            mediaType == MessageMediaType.VIDEO -> PreviewType.IMAGE // Use IMAGE preview for videos in list
+            mediaType == MessageMediaType.CAROUSEL || mediaType == MessageMediaType.MIXED -> PreviewType.IMAGE // Use IMAGE preview for carousel/mixed in list
+            mediaType == MessageMediaType.FILE_PDF -> PreviewType.FILE_PDF
+            mediaType == MessageMediaType.FILE_FIG -> PreviewType.FILE_FIG
+            mediaType == MessageMediaType.MISSED_VIDEO_CALL -> PreviewType.MISSED_VIDEO_CALL
+            mediaType == MessageMediaType.MISSED_VOICE_CALL -> PreviewType.MISSED_VOICE_CALL
+            mediaType == MessageMediaType.CALL_VOICE -> PreviewType.CALL_VOICE
+            mediaType == MessageMediaType.CALL_VIDEO -> PreviewType.CALL_VIDEO
+            else -> PreviewType.TEXT
         }
 
         val photoCount = mediaDrawableName.split(",").map { it.trim() }.filter { it.isNotBlank() && it != "NONE" }.size.coerceAtLeast(1)
@@ -13773,6 +14481,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             ?: customReplyToId?.takeIf { it.startsWith("story_") }?.removePrefix("story_")
         val effectiveStoryReplyText = storyReplyText?.takeIf { it.isNotBlank() } ?: trimmed.takeIf { isStoryReply }
         val previewText = when {
+            isViewOnce -> com.example.ui.components.buildViewOnceThreadPreview(mediaType.name, isOpened = false)
             mediaType == MessageMediaType.VIDEO_NOTE -> "Video note (${mediaSubtitle.ifBlank { "00:05" }})"
             mediaType == MessageMediaType.VOICE_NOTE -> "Voice note (${mediaSubtitle.ifBlank { "0:05" }})"
             mediaType == MessageMediaType.VIDEO -> if (trimmed.isNotBlank()) trimmed else "Video"
@@ -13879,6 +14588,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             val replyPreviewText = when {
                 !customReplyToPreview.isNullOrBlank() -> customReplyToPreview
                 replyTarget == null -> null
+                replyTarget.isViewOnce -> "View once"
                 replyTarget.mediaType == MessageMediaType.VIDEO_NOTE.name -> "Video note (${replyTarget.mediaSubtitle.ifBlank { "00:05" }})"
                 replyTarget.mediaType == MessageMediaType.VOICE_NOTE.name -> "Voice note (${replyTarget.mediaSubtitle.ifBlank { "0:05" }})"
                 replyIsVideo -> replyTarget.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
@@ -13910,7 +14620,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 isReplied = isAReplyMessage,
                 timestampText = timeFormatted,
                 createdAt = now,
-                status = if (isStoryReply && !isForwardedWave) MessageStatus.DELIVERED.name else MessageStatus.QUEUED.name,
+                status = if (isStoryReply && !isForwardedWave && !isScheduled) MessageStatus.DELIVERED.name else MessageStatus.QUEUED.name,
                 isEncrypted = isEncrypted,
                 isEdited = false,
                 isDeleted = false,
@@ -13936,24 +14646,29 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         isOwner = _userProfile.value.isOwner,
                         isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(_userProfile.value.launchGiftClaimedAt)
                     )
-                }
+                },
+                isViewOnce = isViewOnce,
+                isScheduled = isScheduled,
+                scheduledFor = scheduledForIso
             )
             repository.insertMessage(outgoing)
 
-            val initialThreadStatus = if (isStoryReply && !isForwardedWave) MessageStatus.DELIVERED.name else MessageStatus.QUEUED.name
+            val initialThreadStatus = if (isStoryReply && !isForwardedWave && !isScheduled) MessageStatus.DELIVERED.name else MessageStatus.QUEUED.name
             val immediateMaxSortOrder = mainChats.value.maxOfOrNull { it.sortOrder } ?: 0L
             val immediateSortOrder = maxOf(now, immediateMaxSortOrder + 1L)
             if (existingChat != null) {
-                repository.updateChat(existingChat.copy(
-                    ownerUserId = ownerKey,
-                    lastMessagePreview = previewText,
-                    previewType = previewType.name,
-                    timestampText = timeFormatted,
-                    sortOrder = maxOf(existingChat.sortOrder, immediateSortOrder),
-                    isLastFromMe = true,
-                    lastMessageStatus = initialThreadStatus,
-                    isAiBot = if (isAiChat) true else existingChat.isAiBot
-                ))
+                if (!isScheduled) {
+                    repository.updateChat(existingChat.copy(
+                        ownerUserId = ownerKey,
+                        lastMessagePreview = previewText,
+                        previewType = previewType.name,
+                        timestampText = timeFormatted,
+                        sortOrder = maxOf(existingChat.sortOrder, immediateSortOrder),
+                        isLastFromMe = true,
+                        lastMessageStatus = initialThreadStatus,
+                        isAiBot = if (isAiChat) true else existingChat.isAiBot
+                    ))
+                }
             } else {
                 val fallbackName = matchedPeep?.name
                     ?: if (isAiChat) "MegaAI Copilot ✨" else chatId.removePrefix("chat_").takeIf { !it.contains("-") }?.replace("_", " ")?.replaceFirstChar { it.uppercaseChar() }
@@ -13971,7 +14686,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         isOnline = if (isAiChat) false else (matchedPeep?.isOnline ?: false),
                         hasStory = matchedPeep?.hasStory ?: false,
                         lastSeenText = if (isAiChat) "Online 24/7" else if (matchedPeep?.isOnline == true) "Online" else "",
-                        lastMessagePreview = previewText,
+                        lastMessagePreview = if (isScheduled) com.example.ui.components.buildScheduledThreadPreview(outgoing) else previewText,
                         previewType = previewType.name,
                         previewMeta = mediaSubtitle,
                         timestampText = timeFormatted,
@@ -14121,14 +14836,19 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         "receiver_id" to receiverId,
                         "content" to trimmed,
                         "is_encrypted" to false,
-                        "is_read" to isSelfDestination,
+                        "is_read" to (isSelfDestination && !isScheduled),
                         "is_replied" to isAReply,
                         "is_forwarded" to isForwarded,
                         "share_link_id" to java.util.UUID.randomUUID().toString(),
                         "created_at" to isoCreated,
-                        "bubble_style" to outgoing.bubbleStyle.ifBlank { "default" }
+                        "bubble_style" to outgoing.bubbleStyle.ifBlank { "default" },
+                        "is_view_once" to isViewOnce,
+                        "is_scheduled" to isScheduled
                     )
-                    if (isSelfDestination) {
+                    if (isScheduled && !scheduledForIso.isNullOrBlank()) {
+                        remoteMsg["scheduled_for"] = scheduledForIso
+                    }
+                    if (isSelfDestination && !isScheduled) {
                         remoteMsg["read_at"] = isoCreated
                     }
                     if (isForwarded && SupabaseClient.isValidUuid(forwardedFrom)) {
@@ -14201,7 +14921,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         remoteMsg["reply_text"] = effectiveStoryReplyText ?: trimmed
                     }
-                    if ((isForwarded && !isForwardedWave) || isReceiverOnline) {
+                    if ((isForwarded && !isForwardedWave) || (isReceiverOnline && !isScheduled)) {
                         remoteMsg["delivered_at"] = isoCreated
                     }
                     var finalMediaUrl = mediaDrawableName
@@ -14278,15 +14998,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val (success, insertErr) = SupabaseClient.from("messages").insertWithError(remoteMsg)
                     if (success) {
                         Log.d("MEGA_MESSAGES", "Saved message to Supabase public.messages ✅: ${trimmed.take(25)}...")
-                        resolvedOutgoingStatus = syncedStatus
+                        resolvedOutgoingStatus = if (isScheduled) MessageStatus.QUEUED.name else syncedStatus
                         repository.insertMessage(
                             outgoing.copy(
                                 ownerUserId = ownerKey,
                                 sender_id = myId!!,
-                                status = syncedStatus,
+                                status = resolvedOutgoingStatus,
                                 mediaDrawableName = finalMediaUrl,
-                                readAt = if (isSelfDestination) isoCreated else null,
-                                deliveredAt = if (isSelfDestination || isForwarded || isReceiverOnline) isoCreated else null
+                                readAt = if (isSelfDestination && !isScheduled) isoCreated else null,
+                                deliveredAt = if (!isScheduled && (isSelfDestination || isForwarded || isReceiverOnline)) isoCreated else null
                             )
                         )
                         if (!isStoryReply && !targetReplyId.isNullOrBlank()) {
@@ -14404,6 +15124,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             val currentMaxSortOrder = mainChats.value.maxOfOrNull { it.sortOrder } ?: 0L
             val outgoingSortOrder = maxOf(now, currentMaxSortOrder + 1L)
+
+            if (isScheduled) {
+                return@launch
+            }
 
             val latestExistingChat = repository.getChatById(chatId)
             val groupFormattedPreview = if (latestExistingChat?.isGroup == true) "You: $previewText" else previewText
@@ -20289,9 +21013,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         caption: String,
         fileUris: List<Uri>,
         chatId: String? = null,
+        isViewOnce: Boolean = false,
+        scheduledForIso: String? = null,
         onDone: () -> Unit = {}
     ) {
         if (fileUris.isEmpty()) return
+        val isScheduled = !scheduledForIso.isNullOrBlank()
         val now = System.currentTimeMillis()
         val msgId = java.util.UUID.randomUUID().toString()
         val targetChatId = chatId ?: _activeChatId.value ?: "chat_$receiverId"
@@ -20324,6 +21051,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val initialMediaType = if (fileUris.size > 1) MessageMediaType.CAROUSEL.name else if (initialHasVideo) MessageMediaType.VIDEO.name else MessageMediaType.IMAGE.name
 
+        val totalMediaBytes = fileUris.sumOf { uri ->
+            runCatching {
+                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.coerceAtLeast(0L) } ?: 0L
+            }.getOrDefault(0L)
+        }
+        val formattedMediaSize = when {
+            totalMediaBytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", totalMediaBytes / 1_048_576.0)
+            totalMediaBytes >= 1024L -> "${(totalMediaBytes / 1024L).coerceAtLeast(1L)} KB"
+            else -> ""
+        }
+
         val replyTarget = _replyingToMessage.value
         _replyingToMessage.value = null
         val replyMedia = replyTarget?.allMedia().orEmpty()
@@ -20340,6 +21078,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val replyPreviewText = when {
             replyTarget == null -> null
+            replyTarget.isViewOnce -> "View once"
             replyTarget.mediaType == MessageMediaType.VIDEO_NOTE.name -> "Video note (${replyTarget.mediaSubtitle.ifBlank { "00:05" }})"
             replyTarget.mediaType == MessageMediaType.VOICE_NOTE.name -> "Voice note (${replyTarget.mediaSubtitle.ifBlank { "0:05" }})"
             replyIsVideo -> replyTarget.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
@@ -20357,7 +21096,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             text = caption.trim(),
             mediaType = initialMediaType,
             mediaTitle = if (initialHasVideo) "Video" else "Photo",
-            mediaSubtitle = "${fileUris.size} media file(s)",
+            mediaSubtitle = if (isViewOnce && initialHasVideo && formattedMediaSize.isNotBlank()) formattedMediaSize else "${fileUris.size} media file(s)",
             mediaDrawableName = initialMediaString,
             replyToId = replyTarget?.id,
             replyToSender = replyTarget?.senderName,
@@ -20376,7 +21115,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
                 isOwner = profile.isOwner,
                 isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
-            )
+            ),
+            isViewOnce = isViewOnce,
+            isScheduled = isScheduled,
+            scheduledFor = scheduledForIso
         )
 
         executeChatMediaUpload(
@@ -20439,17 +21181,29 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val existingChat = repository.getChatById(targetChatId)
                 ?: repository.getChatByAliasesForOwner(aliases, ownerKey)
-            val mediaPreview = if (caption.isNotBlank()) caption else if (initialHasVideo) "Video" else "Photo"
+            val mediaPreview = when {
+                normalizedOutgoing.isViewOnce -> com.example.ui.components.buildViewOnceThreadPreview(
+                    mediaType = normalizedOutgoing.mediaType,
+                    isOpened = false
+                )
+                normalizedOutgoing.isScheduled -> com.example.ui.components.buildScheduledThreadPreview(normalizedOutgoing)
+                caption.isNotBlank() -> caption
+                initialHasVideo -> "Video"
+                else -> "Photo"
+            }
+            val mediaPreviewType = PreviewType.IMAGE.name
             if (existingChat != null) {
-                repository.updateChat(existingChat.copy(
-                    ownerUserId = ownerKey,
-                    lastMessagePreview = mediaPreview,
-                    previewType = PreviewType.IMAGE.name,
-                    timestampText = normalizedOutgoing.timestampText,
-                    sortOrder = maxOf(existingChat.sortOrder, normalizedOutgoing.createdAt),
-                    isLastFromMe = true,
-                    lastMessageStatus = MessageStatus.QUEUED.name
-                ))
+                if (!normalizedOutgoing.isScheduled) {
+                    repository.updateChat(existingChat.copy(
+                        ownerUserId = ownerKey,
+                        lastMessagePreview = mediaPreview,
+                        previewType = mediaPreviewType,
+                        timestampText = normalizedOutgoing.timestampText,
+                        sortOrder = maxOf(existingChat.sortOrder, normalizedOutgoing.createdAt),
+                        isLastFromMe = true,
+                        lastMessageStatus = MessageStatus.QUEUED.name
+                    ))
+                }
             } else {
                 val fallbackName = matchedPeep?.name ?: "User"
                 val fallbackHandle = matchedPeep?.handle ?: "@${fallbackName.lowercase().replace(" ", "_")}"
@@ -20465,7 +21219,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         hasStory = matchedPeep?.hasStory ?: false,
                         lastSeenText = "",
                         lastMessagePreview = mediaPreview,
-                        previewType = PreviewType.IMAGE.name,
+                        previewType = mediaPreviewType,
                         timestampText = normalizedOutgoing.timestampText,
                         sortOrder = normalizedOutgoing.createdAt,
                         unreadCount = 0,
@@ -20614,8 +21368,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     else -> "photo"
                 }
                 val contentTextForRemote = caption.trim()
-                val resolvedSubtitle = "${mediaUrls.size} media file(s)"
+                val resolvedSubtitle = if (normalizedOutgoing.isViewOnce && isVideoMedia &&
+                    normalizedOutgoing.mediaSubtitle.isNotBlank() &&
+                    !normalizedOutgoing.mediaSubtitle.contains("media file", true)
+                ) {
+                    normalizedOutgoing.mediaSubtitle
+                } else {
+                    "${mediaUrls.size} media file(s)"
+                }
                 val isGroupOrBotChat = existingChat?.let { it.isGroup || it.isAiBot } ?: (targetChatId == "chat_mega_ai" || targetChatId.startsWith("group_"))
+                val uploadedProviderIdsCsv = uploaded.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } }.distinct().joinToString(",")
 
                 if (isGroupOrBotChat) {
                     val updatedLocalOnly = normalizedOutgoing.copy(
@@ -20624,11 +21386,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         mediaSubtitle = resolvedSubtitle,
                         mediaDrawableName = finalMediaString,
                         status = MessageStatus.SENT.name,
-                        isDownloaded = true
+                        isDownloaded = true,
+                        providerFileIdsCsv = uploadedProviderIdsCsv
                     )
                     repository.insertMessage(updatedLocalOnly)
-                    repository.getChatById(targetChatId)?.let {
-                        repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = MessageStatus.SENT.name))
+                    if (!normalizedOutgoing.isScheduled) {
+                        repository.getChatById(targetChatId)?.let {
+                            repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = MessageStatus.SENT.name))
+                        }
                     }
                     _chatUploadProgress.value = _chatUploadProgress.value - msgId
                     _chatUploadFailed.value = _chatUploadFailed.value - msgId
@@ -20644,7 +21409,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "receiver_id" to finalReceiverId,
                     "content" to contentTextForRemote,
                     "is_encrypted" to false,
-                    "is_read" to isSelfMediaChat,
+                    "is_read" to (isSelfMediaChat && !normalizedOutgoing.isScheduled),
                     "is_replied" to hasReply,
                     "is_forwarded" to normalizedOutgoing.isForwarded,
                     "created_at" to isoCreated,
@@ -20659,8 +21424,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "provider_file_ids" to uploaded.mapNotNull { it.providerFileId?.takeIf { fid -> fid.isNotBlank() } },
                     "thumbnail_url" to thumbnailUrl,
                     "duration" to durationVal,
-                    "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" }
+                    "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" },
+                    "is_view_once" to normalizedOutgoing.isViewOnce,
+                    "is_scheduled" to normalizedOutgoing.isScheduled
                 )
+                if (normalizedOutgoing.isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
+                    messageData["scheduled_for"] = normalizedOutgoing.scheduledFor
+                }
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
                 if (!normalizedOutgoing.replyToSender.isNullOrBlank()) messageData["reply_to_sender"] = normalizedOutgoing.replyToSender
                 if (!normalizedOutgoing.replyToPreview.isNullOrBlank()) messageData["reply_to_preview"] = normalizedOutgoing.replyToPreview
@@ -20698,10 +21468,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         messageData["forwarded_wave_type"] = normalizedOutgoing.forwardedWaveType
                     }
                 }
-                if (isReceiverOnline || normalizedOutgoing.isForwarded) {
+                if (!normalizedOutgoing.isScheduled && (isReceiverOnline || normalizedOutgoing.isForwarded)) {
                     messageData["delivered_at"] = isoCreated
                 }
-                if (isSelfMediaChat) {
+                if (!normalizedOutgoing.isScheduled && isSelfMediaChat) {
                     messageData["read_at"] = isoCreated
                 }
 
@@ -20716,9 +21486,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (!savedToRemote) {
                     _chatUploadFailed.value = _chatUploadFailed.value + msgId
                     _chatUploadProgress.value = _chatUploadProgress.value - msgId
-                    repository.insertMessage(normalizedOutgoing.copy(mediaDrawableName = finalMediaString, mediaSubtitle = resolvedSubtitle, status = "FAILED"))
-                    repository.getChatById(targetChatId)?.let {
-                        repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                    repository.insertMessage(normalizedOutgoing.copy(mediaDrawableName = finalMediaString, mediaSubtitle = resolvedSubtitle, status = "FAILED", providerFileIdsCsv = uploadedProviderIdsCsv))
+                    if (!normalizedOutgoing.isScheduled) {
+                        repository.getChatById(targetChatId)?.let {
+                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        }
                     }
                     showToast("Failed to send. Tap to retry.")
                     return@launch
@@ -20734,19 +21506,23 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // 4. Update local Room message and ChatThreadEntity with synced status (SENT, DELIVERED, or READ)
+                val finalStatus = if (normalizedOutgoing.isScheduled) MessageStatus.QUEUED.name else syncedStatus
                 val updatedOutgoing = normalizedOutgoing.copy(
                     mediaType = finalMediaType,
                     mediaTitle = first?.cloudinaryId ?: if (types.contains("video")) "Video" else "Photo",
                     mediaSubtitle = resolvedSubtitle,
                     mediaDrawableName = finalMediaString,
-                    status = syncedStatus,
+                    status = finalStatus,
                     isDownloaded = true,
-                    readAt = if (isSelfMediaChat) isoCreated else null,
-                    deliveredAt = if (isReceiverOnline) isoCreated else null
+                    readAt = if (!normalizedOutgoing.isScheduled && isSelfMediaChat) isoCreated else null,
+                    deliveredAt = if (!normalizedOutgoing.isScheduled && isReceiverOnline) isoCreated else null,
+                    providerFileIdsCsv = uploadedProviderIdsCsv
                 )
                 repository.insertMessage(updatedOutgoing)
-                repository.getChatById(targetChatId)?.let {
-                    repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = syncedStatus, isOnline = if (isSelfMediaChat) false else isReceiverOnline))
+                if (!normalizedOutgoing.isScheduled) {
+                    repository.getChatById(targetChatId)?.let {
+                        repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = finalStatus, isOnline = if (isSelfMediaChat) false else isReceiverOnline))
+                    }
                 }
 
                 _chatUploadProgress.value = _chatUploadProgress.value - msgId
@@ -20771,7 +21547,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         chatId: String,
         filePath: String,
         durationSeconds: Int,
-        waveformCsv: String = ""
+        waveformCsv: String = "",
+        isViewOnce: Boolean = false,
+        scheduledForIso: String? = null
     ) {
         if (filePath.isBlank()) return
         if (isChatPeerDeletedSync(chatId)) {
@@ -20783,7 +21561,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             showToast(com.example.security.ModerationConstants.formatAccountSuspendedMessage(_bannedUntilByUserId.value[checkPeer]))
             return
         }
-        clearChatDraft(chatId)
+        val isScheduled = !scheduledForIso.isNullOrBlank()
+        if (!isScheduled) {
+            clearChatDraft(chatId)
+        }
         val now = System.currentTimeMillis()
         val msgId = java.util.UUID.randomUUID().toString()
         val profile = _userProfile.value
@@ -20803,12 +21584,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val replyTypeStr = when {
             replyTarget == null -> null
             replyTarget.mediaType == MessageMediaType.VOICE_NOTE.name -> "voice"
-            replyTarget.mediaType == MessageMediaType.VIDEO.name -> "video"
+            replyTarget.mediaType == MessageMediaType.VIDEO.name || replyTarget.mediaType == MessageMediaType.VIDEO_NOTE.name -> "video"
             replyTarget.mediaType == MessageMediaType.IMAGE.name || replyTarget.mediaType == MessageMediaType.CAROUSEL.name -> "photo"
             else -> "text"
         }
         val replyPreviewText = when {
             replyTarget == null -> null
+            replyTarget.isViewOnce -> "View once"
+            replyTarget.mediaType == MessageMediaType.VIDEO_NOTE.name -> "Video note (${replyTarget.mediaSubtitle.ifBlank { "00:05" }})"
             replyTarget.mediaType == MessageMediaType.VOICE_NOTE.name -> "Voice note (${replyTarget.mediaSubtitle.ifBlank { "0:05" }})"
             else -> replyTarget.text.take(80)
         }
@@ -20832,7 +21615,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             isReplied = replyTarget != null,
             timestampText = timeFormatted,
             createdAt = now,
-            status = "SENDING",
+            status = if (isScheduled) MessageStatus.QUEUED.name else "SENDING",
             isEncrypted = false,
             isEdited = false,
             isDeleted = false,
@@ -20843,7 +21626,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
                 isOwner = profile.isOwner,
                 isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
-            )
+            ),
+            isViewOnce = isViewOnce,
+            isScheduled = isScheduled,
+            scheduledFor = scheduledForIso
         )
 
         executeVoiceNoteUpload(
@@ -20862,6 +21648,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val msgId = outgoing.id
         val targetChatId = outgoing.chatId
+        val isScheduled = outgoing.isScheduled
         viewModelScope.launch {
             val resolvedUid = resolveValidSupabaseUserIdOrNull()
             val ownerKey = outgoing.ownerUserId.takeIf { it.isNotBlank() && it != "logged_out" }
@@ -20875,7 +21662,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             _chatUploadProgress.value = _chatUploadProgress.value + (msgId to if (isRetry) 5 else 0)
             _chatUploadFailed.value = _chatUploadFailed.value - msgId
-            repository.insertMessage(normalizedOutgoing.copy(status = "SENDING", isDownloaded = true))
+            repository.insertMessage(
+                normalizedOutgoing.copy(
+                    status = if (isScheduled) MessageStatus.QUEUED.name else "SENDING",
+                    isDownloaded = true
+                )
+            )
 
             val aliases = resolveChatIdAliases(targetChatId, peeps.value, resolvedUid ?: _userProfile.value.id)
             val matchedPeep = peeps.value.find {
@@ -20887,11 +21679,19 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val existingChat = repository.getChatById(targetChatId)
                 ?: repository.getChatByAliasesForOwner(aliases, ownerKey)
-            if (existingChat != null) {
+            if (existingChat != null && !isScheduled) {
+                val immediatePreview = if (normalizedOutgoing.isViewOnce) {
+                    com.example.ui.components.buildViewOnceThreadPreview(
+                        mediaType = MessageMediaType.VOICE_NOTE.name,
+                        isOpened = false
+                    )
+                } else {
+                    "Voice note (${normalizedOutgoing.mediaSubtitle.ifBlank { "0:05" }})"
+                }
                 repository.updateChat(
                     existingChat.copy(
                         ownerUserId = ownerKey,
-                        lastMessagePreview = "Voice note (${normalizedOutgoing.mediaSubtitle.ifBlank { "0:05" }})",
+                        lastMessagePreview = immediatePreview,
                         previewType = PreviewType.VOICE_NOTE.name,
                         previewMeta = normalizedOutgoing.mediaSubtitle,
                         timestampText = normalizedOutgoing.timestampText,
@@ -20943,8 +21743,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     if (!isInternetAvailable()) {
                         _chatUploadProgress.value = _chatUploadProgress.value - msgId
                         repository.insertMessage(normalizedOutgoing.copy(status = MessageStatus.QUEUED.name))
-                        repository.getChatById(targetChatId)?.let {
-                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        if (!isScheduled) {
+                            repository.getChatById(targetChatId)?.let {
+                                repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                            }
                         }
                         return@launch
                     }
@@ -20961,8 +21763,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         _chatUploadFailed.value = _chatUploadFailed.value + msgId
                         _chatUploadProgress.value = _chatUploadProgress.value - msgId
                         repository.insertMessage(normalizedOutgoing.copy(status = "FAILED"))
-                        repository.getChatById(targetChatId)?.let {
-                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        if (!isScheduled) {
+                            repository.getChatById(targetChatId)?.let {
+                                repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                            }
                         }
                         showToast("Failed to upload voice note. Tap to retry.")
                         return@launch
@@ -20974,6 +21778,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     resolvedDurSec = cloudRes.duration.takeIf { it > 0 } ?: durationSeconds.coerceAtLeast(1)
                 }
 
+                val uploadedProviderIdsCsv = listOfNotNull(uploadedVoiceFileId?.takeIf { it.isNotBlank() }).joinToString(",")
                 val isGroupOrBotChat = existingChat?.let { it.isGroup || it.isAiBot } ?: (targetChatId == "chat_mega_ai" || targetChatId.startsWith("group_"))
                 if (isGroupOrBotChat) {
                     repository.insertMessage(
@@ -20981,11 +21786,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             mediaDrawableName = uploadedUrl,
                             mediaSubtitle = com.example.audio.formatVoiceDuration(resolvedDurSec),
                             status = MessageStatus.SENT.name,
-                            isDownloaded = true
+                            isDownloaded = true,
+                            providerFileIdsCsv = uploadedProviderIdsCsv
                         )
                     )
-                    repository.getChatById(targetChatId)?.let {
-                        repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = MessageStatus.SENT.name))
+                    if (!isScheduled) {
+                        repository.getChatById(targetChatId)?.let {
+                            repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = MessageStatus.SENT.name))
+                        }
                     }
                     _chatUploadProgress.value = _chatUploadProgress.value - msgId
                     _chatUploadFailed.value = _chatUploadFailed.value - msgId
@@ -21026,7 +21834,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "receiver_id" to finalReceiverId,
                     "content" to "Voice note ($formattedDur)",
                     "is_encrypted" to false,
-                    "is_read" to isSelfVoiceChat,
+                    "is_read" to (isSelfVoiceChat && !isScheduled),
                     "is_replied" to (!normalizedOutgoing.replyToId.isNullOrBlank()),
                     "is_forwarded" to normalizedOutgoing.isForwarded,
                     "created_at" to isoCreated,
@@ -21043,14 +21851,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "cloudinary_id" to (if (uploadedVoiceProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else cloudId.ifBlank { null }),
                     "media_provider" to uploadedVoiceProvider,
                     "provider_file_id" to uploadedVoiceFileId,
-                    "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" }
+                    "provider_file_ids" to listOfNotNull(uploadedVoiceFileId?.takeIf { it.isNotBlank() }),
+                    "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" },
+                    "is_view_once" to normalizedOutgoing.isViewOnce,
+                    "is_scheduled" to isScheduled
                 )
+                if (isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
+                    messageData["scheduled_for"] = normalizedOutgoing.scheduledFor
+                }
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
                 if (!normalizedOutgoing.replyToSender.isNullOrBlank()) messageData["reply_to_sender"] = normalizedOutgoing.replyToSender
                 if (!normalizedOutgoing.replyToPreview.isNullOrBlank()) messageData["reply_to_preview"] = normalizedOutgoing.replyToPreview
                 if (!normalizedOutgoing.replyToType.isNullOrBlank()) messageData["reply_to_type"] = normalizedOutgoing.replyToType
-                if (isReceiverOnline) messageData["delivered_at"] = isoCreated
-                if (isSelfVoiceChat) messageData["read_at"] = isoCreated
+                if (!isScheduled && isReceiverOnline) messageData["delivered_at"] = isoCreated
+                if (!isScheduled && isSelfVoiceChat) messageData["read_at"] = isoCreated
 
                 val savedToRemote = if (isInternetAvailable() && SupabaseClient.isValidUuid(myId) && SupabaseClient.isValidUuid(finalReceiverId)) {
                     runCatching { SupabaseClient.from("messages").insert(messageData) }.getOrDefault(false)
@@ -21059,33 +21873,39 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (!savedToRemote) {
                     _chatUploadFailed.value = _chatUploadFailed.value + msgId
                     _chatUploadProgress.value = _chatUploadProgress.value - msgId
-                    repository.insertMessage(normalizedOutgoing.copy(mediaDrawableName = uploadedUrl, mediaSubtitle = formattedDur, status = "FAILED"))
-                    repository.getChatById(targetChatId)?.let {
-                        repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                    repository.insertMessage(normalizedOutgoing.copy(mediaDrawableName = uploadedUrl, mediaSubtitle = formattedDur, status = "FAILED", providerFileIdsCsv = uploadedProviderIdsCsv))
+                    if (!isScheduled) {
+                        repository.getChatById(targetChatId)?.let {
+                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        }
                     }
                     showToast("Failed to send voice note. Tap to retry.")
                     return@launch
                 }
 
+                val finalStatus = if (isScheduled) MessageStatus.QUEUED.name else syncedStatus
                 repository.insertMessage(
                     normalizedOutgoing.copy(
                         mediaDrawableName = uploadedUrl,
                         mediaSubtitle = formattedDur,
-                        status = syncedStatus,
+                        status = finalStatus,
                         isDownloaded = true,
-                        readAt = if (isSelfVoiceChat) isoCreated else null,
-                        deliveredAt = if (isReceiverOnline) isoCreated else null
+                        readAt = if (!isScheduled && isSelfVoiceChat) isoCreated else null,
+                        deliveredAt = if (!isScheduled && isReceiverOnline) isoCreated else null,
+                        providerFileIdsCsv = uploadedProviderIdsCsv
                     )
                 )
-                repository.getChatById(targetChatId)?.let {
-                    repository.updateChat(
-                        it.copy(
-                            ownerUserId = ownerKey,
-                            isLastFromMe = true,
-                            lastMessageStatus = syncedStatus,
-                            isOnline = if (isSelfVoiceChat) false else isReceiverOnline
+                if (!isScheduled) {
+                    repository.getChatById(targetChatId)?.let {
+                        repository.updateChat(
+                            it.copy(
+                                ownerUserId = ownerKey,
+                                isLastFromMe = true,
+                                lastMessageStatus = finalStatus,
+                                isOnline = if (isSelfVoiceChat) false else isReceiverOnline
+                            )
                         )
-                    )
+                    }
                 }
                 _chatUploadProgress.value = _chatUploadProgress.value - msgId
                 _chatUploadFailed.value = _chatUploadFailed.value - msgId
@@ -21103,7 +21923,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         context: Context,
         chatId: String,
         filePath: String,
-        durationSeconds: Int
+        durationSeconds: Int,
+        isViewOnce: Boolean = false,
+        scheduledForIso: String? = null
     ) {
         if (filePath.isBlank()) return
         if (isChatPeerDeletedSync(chatId)) {
@@ -21115,7 +21937,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             showToast(com.example.security.ModerationConstants.formatAccountSuspendedMessage(_bannedUntilByUserId.value[checkPeer]))
             return
         }
-        clearChatDraft(chatId)
+        val isScheduled = !scheduledForIso.isNullOrBlank()
+        if (!isScheduled) {
+            clearChatDraft(chatId)
+        }
         val now = System.currentTimeMillis()
         val msgId = java.util.UUID.randomUUID().toString()
         val profile = _userProfile.value
@@ -21141,6 +21966,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         val replyPreviewText = when {
             replyTarget == null -> null
+            replyTarget.isViewOnce -> "View once"
             replyTarget.mediaType == MessageMediaType.VIDEO_NOTE.name -> "Video note (${replyTarget.mediaSubtitle.ifBlank { "00:05" }})"
             replyTarget.mediaType == MessageMediaType.VOICE_NOTE.name -> "Voice note (${replyTarget.mediaSubtitle.ifBlank { "0:05" }})"
             else -> replyTarget.text.take(80)
@@ -21165,7 +21991,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             isReplied = replyTarget != null,
             timestampText = timeFormatted,
             createdAt = now,
-            status = "SENDING",
+            status = if (isScheduled) MessageStatus.QUEUED.name else "SENDING",
             isEncrypted = false,
             isEdited = false,
             isDeleted = false,
@@ -21175,7 +22001,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 isPremium = com.example.ui.theme.MegaPremiumHelper.isPremium(profile),
                 isOwner = profile.isOwner,
                 isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(profile.launchGiftClaimedAt)
-            )
+            ),
+            isViewOnce = isViewOnce,
+            isScheduled = isScheduled,
+            scheduledFor = scheduledForIso
         )
 
         executeVideoNoteUpload(
@@ -21194,6 +22023,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val msgId = outgoing.id
         val targetChatId = outgoing.chatId
+        val isScheduled = outgoing.isScheduled
         viewModelScope.launch {
             val resolvedUid = resolveValidSupabaseUserIdOrNull()
             val ownerKey = outgoing.ownerUserId.takeIf { it.isNotBlank() && it != "logged_out" }
@@ -21207,7 +22037,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             _chatUploadProgress.value = _chatUploadProgress.value + (msgId to if (isRetry) 5 else 0)
             _chatUploadFailed.value = _chatUploadFailed.value - msgId
-            repository.insertMessage(normalizedOutgoing.copy(status = "SENDING", isDownloaded = true))
+            repository.insertMessage(
+                normalizedOutgoing.copy(
+                    status = if (isScheduled) MessageStatus.QUEUED.name else "SENDING",
+                    isDownloaded = true
+                )
+            )
 
             val aliases = resolveChatIdAliases(targetChatId, peeps.value, resolvedUid ?: _userProfile.value.id)
             val matchedPeep = peeps.value.find {
@@ -21219,11 +22054,19 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             val existingChat = repository.getChatById(targetChatId)
                 ?: repository.getChatByAliasesForOwner(aliases, ownerKey)
-            if (existingChat != null) {
+            if (existingChat != null && !isScheduled) {
+                val immediatePreview = if (normalizedOutgoing.isViewOnce) {
+                    com.example.ui.components.buildViewOnceThreadPreview(
+                        mediaType = MessageMediaType.VIDEO_NOTE.name,
+                        isOpened = false
+                    )
+                } else {
+                    "Video note (${normalizedOutgoing.mediaSubtitle.ifBlank { "00:05" }})"
+                }
                 repository.updateChat(
                     existingChat.copy(
                         ownerUserId = ownerKey,
-                        lastMessagePreview = "Video note (${normalizedOutgoing.mediaSubtitle.ifBlank { "00:05" }})",
+                        lastMessagePreview = immediatePreview,
                         previewType = PreviewType.VIDEO_NOTE.name,
                         previewMeta = normalizedOutgoing.mediaSubtitle,
                         timestampText = normalizedOutgoing.timestampText,
@@ -21279,8 +22122,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     if (!isInternetAvailable()) {
                         _chatUploadProgress.value = _chatUploadProgress.value - msgId
                         repository.insertMessage(normalizedOutgoing.copy(status = MessageStatus.QUEUED.name))
-                        repository.getChatById(targetChatId)?.let {
-                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        if (!isScheduled) {
+                            repository.getChatById(targetChatId)?.let {
+                                repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                            }
                         }
                         return@launch
                     }
@@ -21298,8 +22143,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         _chatUploadFailed.value = _chatUploadFailed.value + msgId
                         _chatUploadProgress.value = _chatUploadProgress.value - msgId
                         repository.insertMessage(normalizedOutgoing.copy(status = "FAILED"))
-                        repository.getChatById(targetChatId)?.let {
-                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        if (!isScheduled) {
+                            repository.getChatById(targetChatId)?.let {
+                                repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                            }
                         }
                         showToast("Failed to upload video note. Tap to retry.")
                         return@launch
@@ -21312,6 +22159,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     resolvedDurSec = cloudRes.duration.takeIf { it > 0 }?.coerceAtMost(60) ?: durationSeconds.coerceIn(1, 60)
                 }
 
+                val uploadedProviderIdsCsv = listOfNotNull(uploadedVideoNoteFileId?.takeIf { it.isNotBlank() }).joinToString(",")
                 val formattedDur = formatVideoNoteDuration(resolvedDurSec)
                 val isGroupOrBotChat = existingChat?.let { it.isGroup || it.isAiBot } ?: (targetChatId == "chat_mega_ai" || targetChatId.startsWith("group_"))
                 if (isGroupOrBotChat) {
@@ -21320,11 +22168,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             mediaDrawableName = uploadedUrl,
                             mediaSubtitle = formattedDur,
                             status = MessageStatus.SENT.name,
-                            isDownloaded = true
+                            isDownloaded = true,
+                            providerFileIdsCsv = uploadedProviderIdsCsv
                         )
                     )
-                    repository.getChatById(targetChatId)?.let {
-                        repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = MessageStatus.SENT.name))
+                    if (!isScheduled) {
+                        repository.getChatById(targetChatId)?.let {
+                            repository.updateChat(it.copy(ownerUserId = ownerKey, isLastFromMe = true, lastMessageStatus = MessageStatus.SENT.name))
+                        }
                     }
                     _chatUploadProgress.value = _chatUploadProgress.value - msgId
                     _chatUploadFailed.value = _chatUploadFailed.value - msgId
@@ -21364,7 +22215,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "receiver_id" to finalReceiverId,
                     "content" to "Video note ($formattedDur)",
                     "is_encrypted" to false,
-                    "is_read" to isSelfVideoNoteChat,
+                    "is_read" to (isSelfVideoNoteChat && !isScheduled),
                     "is_replied" to (!normalizedOutgoing.replyToId.isNullOrBlank()),
                     "is_forwarded" to normalizedOutgoing.isForwarded,
                     "created_at" to isoCreated,
@@ -21380,14 +22231,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     "cloudinary_id" to (if (uploadedVideoNoteProvider == com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT) null else cloudId.ifBlank { null }),
                     "media_provider" to uploadedVideoNoteProvider,
                     "provider_file_id" to uploadedVideoNoteFileId,
-                    "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" }
+                    "provider_file_ids" to listOfNotNull(uploadedVideoNoteFileId?.takeIf { it.isNotBlank() }),
+                    "bubble_style" to normalizedOutgoing.bubbleStyle.ifBlank { "default" },
+                    "is_view_once" to normalizedOutgoing.isViewOnce,
+                    "is_scheduled" to isScheduled
                 )
+                if (isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
+                    messageData["scheduled_for"] = normalizedOutgoing.scheduledFor
+                }
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
                 if (!normalizedOutgoing.replyToSender.isNullOrBlank()) messageData["reply_to_sender"] = normalizedOutgoing.replyToSender
                 if (!normalizedOutgoing.replyToPreview.isNullOrBlank()) messageData["reply_to_preview"] = normalizedOutgoing.replyToPreview
                 if (!normalizedOutgoing.replyToType.isNullOrBlank()) messageData["reply_to_type"] = normalizedOutgoing.replyToType
-                if (isReceiverOnline) messageData["delivered_at"] = isoCreated
-                if (isSelfVideoNoteChat) messageData["read_at"] = isoCreated
+                if (!isScheduled && isReceiverOnline) messageData["delivered_at"] = isoCreated
+                if (!isScheduled && isSelfVideoNoteChat) messageData["read_at"] = isoCreated
 
                 val savedToRemote = if (isInternetAvailable() && SupabaseClient.isValidUuid(myId) && SupabaseClient.isValidUuid(finalReceiverId)) {
                     runCatching { SupabaseClient.from("messages").insert(messageData) }.getOrDefault(false)
@@ -21396,33 +22253,39 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (!savedToRemote) {
                     _chatUploadFailed.value = _chatUploadFailed.value + msgId
                     _chatUploadProgress.value = _chatUploadProgress.value - msgId
-                    repository.insertMessage(normalizedOutgoing.copy(mediaDrawableName = uploadedUrl, mediaSubtitle = formattedDur, status = "FAILED"))
-                    repository.getChatById(targetChatId)?.let {
-                        repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                    repository.insertMessage(normalizedOutgoing.copy(mediaDrawableName = uploadedUrl, mediaSubtitle = formattedDur, status = "FAILED", providerFileIdsCsv = uploadedProviderIdsCsv))
+                    if (!isScheduled) {
+                        repository.getChatById(targetChatId)?.let {
+                            repository.updateChat(it.copy(ownerUserId = ownerKey, lastMessageStatus = MessageStatus.QUEUED.name))
+                        }
                     }
                     showToast("Failed to send video note. Tap to retry.")
                     return@launch
                 }
 
+                val finalStatus = if (isScheduled) MessageStatus.QUEUED.name else syncedStatus
                 repository.insertMessage(
                     normalizedOutgoing.copy(
                         mediaDrawableName = uploadedUrl,
                         mediaSubtitle = formattedDur,
-                        status = syncedStatus,
+                        status = finalStatus,
                         isDownloaded = true,
-                        readAt = if (isSelfVideoNoteChat) isoCreated else null,
-                        deliveredAt = if (isReceiverOnline) isoCreated else null
+                        readAt = if (!isScheduled && isSelfVideoNoteChat) isoCreated else null,
+                        deliveredAt = if (!isScheduled && isReceiverOnline) isoCreated else null,
+                        providerFileIdsCsv = uploadedProviderIdsCsv
                     )
                 )
-                repository.getChatById(targetChatId)?.let {
-                    repository.updateChat(
-                        it.copy(
-                            ownerUserId = ownerKey,
-                            isLastFromMe = true,
-                            lastMessageStatus = syncedStatus,
-                            isOnline = if (isSelfVideoNoteChat) false else isReceiverOnline
+                if (!isScheduled) {
+                    repository.getChatById(targetChatId)?.let {
+                        repository.updateChat(
+                            it.copy(
+                                ownerUserId = ownerKey,
+                                isLastFromMe = true,
+                                lastMessageStatus = finalStatus,
+                                isOnline = if (isSelfVideoNoteChat) false else isReceiverOnline
+                            )
                         )
-                    )
+                    }
                 }
                 _chatUploadProgress.value = _chatUploadProgress.value - msgId
                 _chatUploadFailed.value = _chatUploadFailed.value - msgId
@@ -21966,19 +22829,73 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Real Voice Note Playback via MediaPlayer with seek support and auto-play next (WhatsApp style)
+    // Real Voice Note Playback via MediaPlayer with seek support, auto-play next, and Hear Once support
     fun togglePlayVoiceNote(messageId: String, startFraction: Float = 0f) {
+        // Handle pause/resume during active first-listen Hear Once session
+        val activeViewOnceVoice = _activeViewOnceVoiceId.value
+        val activeMp = voiceMediaPlayer
         if (_playingVoiceNoteId.value == messageId && startFraction == 0f) {
-            stopVoiceNotePlayback()
+            if (activeViewOnceVoice == messageId && activeMp != null) {
+                // Allow first-listen pause without destroying player
+                voicePlaybackJob?.cancel()
+                voicePlaybackJob = null
+                runCatching {
+                    if (activeMp.isPlaying) activeMp.pause()
+                }
+                _playingVoiceNoteId.value = null
+                _pausedViewOnceVoiceId.value = messageId
+            } else {
+                stopVoiceNotePlayback()
+            }
             return
         }
+        if (_pausedViewOnceVoiceId.value == messageId && activeViewOnceVoice == messageId && activeMp != null) {
+            // Resume paused first-listen Hear Once voice note from current position
+            _pausedViewOnceVoiceId.value = null
+            _playingVoiceNoteId.value = messageId
+            runCatching { activeMp.start() }
+            voicePlaybackJob?.cancel()
+            voicePlaybackJob = viewModelScope.launch {
+                while (_playingVoiceNoteId.value == messageId && voiceMediaPlayer === activeMp) {
+                    val dur = runCatching { activeMp.duration }.getOrDefault(0).coerceAtLeast(1)
+                    val pos = runCatching { activeMp.currentPosition }.getOrDefault(0)
+                    _voiceNoteProgress.value = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                    if (!runCatching { activeMp.isPlaying }.getOrDefault(false)) break
+                    delay(70)
+                }
+            }
+            return
+        }
+
+        // Switching to a different voice note: finalize any previous Hear Once voice/video session
         stopVoiceNotePlayback()
-        _playingVoiceNoteId.value = messageId
-        _voiceNoteProgress.value = startFraction.coerceIn(0f, 1f)
+        finalizeActiveWatchOnceIfDifferent(null)
 
         voicePlaybackJob = viewModelScope.launch(Dispatchers.IO) {
             val msg = repository.getMessageById(messageId)
-            val rawSource = msg?.mediaDrawableName?.trim().orEmpty()
+            if (msg == null) return@launch
+            if (msg.isViewOnce) {
+                if (msg.isFromMe) {
+                    withContext(Dispatchers.Main) {
+                        showToast(if (msg.isViewOnceOpened) "Opened" else "Only receiver can hear this")
+                    }
+                    return@launch
+                }
+                if (msg.isViewOnceOpened && _activeViewOnceVoiceId.value != messageId) {
+                    withContext(Dispatchers.Main) { showToast("Opened") }
+                    return@launch
+                }
+                val claimed = openViewOnceMessage(messageId) ?: return@launch
+                _activeViewOnceVoiceId.value = claimed.id
+                _pausedViewOnceVoiceId.value = null
+            }
+
+            withContext(Dispatchers.Main) {
+                _playingVoiceNoteId.value = messageId
+                _voiceNoteProgress.value = if (msg.isViewOnce) 0f else startFraction.coerceIn(0f, 1f)
+            }
+
+            val rawSource = msg.mediaDrawableName.trim()
             val ctx = getApplication<Application>()
 
             val resolvedSource: String? = when {
@@ -21998,12 +22915,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
             if (resolvedSource.isNullOrBlank()) {
                 val steps = 40
-                val startStep = (startFraction * steps).toInt().coerceIn(0, steps)
+                val startStep = if (msg.isViewOnce) 0 else (startFraction * steps).toInt().coerceIn(0, steps)
                 for (i in startStep..steps) {
                     delay(120)
                     _voiceNoteProgress.value = i.toFloat() / steps
                 }
-                withContext(Dispatchers.Main) { playNextVoiceNoteInChat(messageId) }
+                withContext(Dispatchers.Main) {
+                    if (msg.isViewOnce) {
+                        stopVoiceNotePlayback()
+                    } else {
+                        playNextVoiceNoteInChat(messageId)
+                    }
+                }
                 return@launch
             }
 
@@ -22027,7 +22950,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             runCatching { player.release() }
                             return@setOnPreparedListener
                         }
-                        if (startFraction > 0f) {
+                        if (!msg.isViewOnce && startFraction > 0f) {
                             val targetMs = (startFraction * player.duration).toInt().coerceIn(0, player.duration)
                             runCatching { player.seekTo(targetMs) }
                         }
@@ -22044,7 +22967,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     mp.setOnCompletionListener {
-                        playNextVoiceNoteInChat(messageId)
+                        if (msg.isViewOnce || _activeViewOnceVoiceId.value == messageId) {
+                            stopVoiceNotePlayback()
+                        } else {
+                            playNextVoiceNoteInChat(messageId)
+                        }
                     }
                     mp.setOnErrorListener { _, _, _ ->
                         stopVoiceNotePlayback()
@@ -22061,33 +22988,41 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun seekVoiceNote(messageId: String, fraction: Float) {
-        val safeFraction = fraction.coerceIn(0f, 1f)
-        val mp = voiceMediaPlayer
-        if (_playingVoiceNoteId.value == messageId && mp != null) {
-            runCatching {
-                val dur = mp.duration
-                if (dur > 0) {
-                    val targetMs = (safeFraction * dur).toInt().coerceIn(0, dur)
-                    mp.seekTo(targetMs)
-                    _voiceNoteProgress.value = safeFraction
+        viewModelScope.launch {
+            val msg = repository.getMessageById(messageId)
+            if (msg?.isViewOnce == true) return@launch // No seeking allowed on Hear Once
+            val safeFraction = fraction.coerceIn(0f, 1f)
+            val mp = voiceMediaPlayer
+            if (_playingVoiceNoteId.value == messageId && mp != null) {
+                runCatching {
+                    val dur = mp.duration
+                    if (dur > 0) {
+                        val targetMs = (safeFraction * dur).toInt().coerceIn(0, dur)
+                        mp.seekTo(targetMs)
+                        _voiceNoteProgress.value = safeFraction
+                    }
                 }
+            } else {
+                _voiceNoteProgress.value = safeFraction
+                togglePlayVoiceNote(messageId, startFraction = safeFraction)
             }
-        } else {
-            _voiceNoteProgress.value = safeFraction
-            togglePlayVoiceNote(messageId, startFraction = safeFraction)
         }
     }
 
     private fun playNextVoiceNoteInChat(currentMessageId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val currentMsg = repository.getMessageById(currentMessageId)
+            if (currentMsg?.isViewOnce == true || _activeViewOnceVoiceId.value == currentMessageId) {
+                withContext(Dispatchers.Main) { stopVoiceNotePlayback() }
+                return@launch
+            }
             val chatId = currentMsg?.chatId
             val nextVoiceNote = if (!chatId.isNullOrBlank()) {
                 val msgs = repository.getMessagesSync(chatId).sortedBy { it.createdAt }
                 val currentIndex = msgs.indexOfFirst { it.id == currentMessageId }
                 if (currentIndex != -1) {
                     msgs.drop(currentIndex + 1).firstOrNull {
-                        it.mediaType == MessageMediaType.VOICE_NOTE.name && !it.isDeleted
+                        it.mediaType == MessageMediaType.VOICE_NOTE.name && !it.isDeleted && !it.isViewOnce
                     }
                 } else null
             } else null
@@ -22116,7 +23051,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { mp.release() }
         }
         _playingVoiceNoteId.value = null
+        _pausedViewOnceVoiceId.value = null
         _voiceNoteProgress.value = 0f
+        val activeViewOnceVoice = _activeViewOnceVoiceId.value
+        if (!activeViewOnceVoice.isNullOrBlank()) {
+            _activeViewOnceVoiceId.value = null
+            finalizeViewOnceClosed(activeViewOnceVoice)
+        }
     }
 
     private val liveKitJson = Json { ignoreUnknownKeys = true; isLenient = true }

@@ -70,6 +70,7 @@ import com.example.ui.components.CallDirectionVectorIcon
 import com.example.ui.components.ForwardedWavePreviewCard
 import com.example.ui.components.LinkifiedText
 import com.example.ui.components.MessageTicks
+import com.example.ui.components.ViewOnceBubbleContent
 import com.example.ui.components.megaStyledChatBubble
 import com.example.ui.components.resolveDrawableId
 import com.example.ui.components.sensitiveBubbleGestures
@@ -378,6 +379,9 @@ internal fun ownerSpiderWebBubbleModifier(
 }
 
 fun formatReactionTargetPreview(message: ChatMessageEntity): String {
+    if (message.isViewOnce) {
+        return "view once message"
+    }
     val cleanedText = message.text
         .replace('\n', ' ')
         .replace(Regex("""\s+"""), " ")
@@ -448,6 +452,9 @@ fun formatChatListReactionPreview(
     }
 
     val targetDesc = when {
+        message.isViewOnce -> {
+            if (message.isViewOnceOpened) "\"Opened\"" else "View once"
+        }
         message.mediaType == MessageMediaType.IMAGE.name || message.mediaType == MessageMediaType.CAROUSEL.name -> {
             "\"Photo\""
         }
@@ -549,7 +556,8 @@ fun WhatsAppBubble(
     onWaveOpen: (String) -> Unit = {},
     isSelfChat: Boolean = false,
     isOwnerOverride: Boolean? = null,
-    onReplyQuoteClick: ((String) -> Unit)? = null
+    onReplyQuoteClick: ((String) -> Unit)? = null,
+    onViewOnceClick: (() -> Unit)? = null
 ) {
     val isDeleted = message.isDeleted
     val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
@@ -611,7 +619,7 @@ fun WhatsAppBubble(
             message.mediaType == MessageMediaType.MISSED_VOICE_CALL.name ||
             message.mediaType == MessageMediaType.MISSED_VIDEO_CALL.name
         )
-    val isStoryReply = !isDeleted && !isCallBubble && (
+    val isStoryReply = !isDeleted && !isCallBubble && !message.isViewOnce && (
         message.messageType.equals("story_reply", ignoreCase = true) ||
             !message.replyToStoryId.isNullOrBlank()
         )
@@ -621,12 +629,15 @@ fun WhatsAppBubble(
         message.forwardedWaveThumbnail,
         message.forwardedWaveText,
         message.forwardedWaveType,
-        isDeleted
+        isDeleted,
+        message.isViewOnce
     ) {
-        if (isDeleted) null else WaveForwardCodec.resolveMeta(message)
+        if (isDeleted || message.isViewOnce) null else WaveForwardCodec.resolveMeta(message)
     }
-    val mediaItems = remember(message) { if (!isDeleted && !isCallBubble) message.allMedia() else emptyList() }
-    val bubbleless = !isDeleted && !isCallBubble && !isStoryReply && forwardedWaveMeta == null && mediaItems.isEmpty() && isBubbleless(message.text)
+    val mediaItems = remember(message) {
+        if (!isDeleted && !isCallBubble && !message.isViewOnce) message.allMedia() else emptyList()
+    }
+    val bubbleless = !isDeleted && !isCallBubble && !isStoryReply && !message.isViewOnce && forwardedWaveMeta == null && mediaItems.isEmpty() && isBubbleless(message.text)
 
     Box(
         modifier = Modifier
@@ -691,7 +702,7 @@ fun WhatsAppBubble(
                     message.replyToId?.let { rid -> allMessagesInChat.find { it.id == rid } }
                 } else null
             }
-            val hasReplyQuote = !isDeleted && !isStoryReply && (
+            val hasReplyQuote = !isDeleted && !isStoryReply && !message.isViewOnce && (
                 !message.replyToId.isNullOrBlank() ||
                     message.isReplied ||
                     !message.replyToPreview.isNullOrBlank() ||
@@ -763,6 +774,9 @@ fun WhatsAppBubble(
                     .sensitiveBubbleGestures(
                         key = message.id,
                         enabled = !isDeleted && !isCallBubble,
+                        onClick = if (message.isViewOnce && onViewOnceClick != null) {
+                            { onViewOnceClick() }
+                        } else null,
                         onDoubleTap = { onDoubleTap() },
                         onLongPress = { onLongClick() }
                     )
@@ -1000,24 +1014,33 @@ fun WhatsAppBubble(
                         val replySenderDisplay = message.replyToSender?.takeIf { it.isNotBlank() }
                             ?: repliedTargetMsg?.senderName?.takeIf { it.isNotBlank() }
                             ?: "Reply"
-                        val rawReplyPreview = message.replyToPreview?.takeIf { it.isNotBlank() }
-                            ?: repliedTargetMsg?.let { t ->
-                                val isVidNote = t.mediaType == "VIDEO_NOTE"
-                                val isVid = !isVidNote && (t.mediaType == "VIDEO" || repliedMedia.any { it.type == "video" })
-                                val isAud = t.mediaType == "VOICE_NOTE"
-                                val isImg = !isVidNote && !isVid && (t.mediaType == "IMAGE" || t.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty())
-                                when {
-                                    isVidNote -> "Video note (${t.mediaSubtitle.ifBlank { "00:05" }})"
-                                    isAud -> "Voice note (${t.mediaSubtitle.ifBlank { "0:05" }})"
-                                    isVid -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
-                                    isImg -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Photo", true) } ?: "Photo"
-                                    else -> t.text
+                        val isReplyToViewOnce = repliedTargetMsg?.isViewOnce == true ||
+                            message.replyToPreview?.trim()?.equals("Sent a view once message", ignoreCase = true) == true ||
+                            message.replyToPreview?.trim()?.equals("View once", ignoreCase = true) == true
+                        val rawReplyPreview = if (isReplyToViewOnce) {
+                            "View once"
+                        } else {
+                            message.replyToPreview?.takeIf { it.isNotBlank() }
+                                ?: repliedTargetMsg?.let { t ->
+                                    val isVidNote = t.mediaType == "VIDEO_NOTE"
+                                    val isVid = !isVidNote && (t.mediaType == "VIDEO" || repliedMedia.any { it.type == "video" })
+                                    val isAud = t.mediaType == "VOICE_NOTE"
+                                    val isImg = !isVidNote && !isVid && (t.mediaType == "IMAGE" || t.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty())
+                                    when {
+                                        isVidNote -> "Video note (${t.mediaSubtitle.ifBlank { "00:05" }})"
+                                        isAud -> "Voice note (${t.mediaSubtitle.ifBlank { "0:05" }})"
+                                        isVid -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
+                                        isImg -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Photo", true) } ?: "Photo"
+                                        else -> t.text
+                                    }
                                 }
-                            }
-                            ?: ""
-                        val replyHasVideoEmoji = rawReplyPreview.contains("🎥") || rawReplyPreview.contains("📹") ||
-                            repliedTargetMsg?.let { it.mediaType == "VIDEO_NOTE" || it.mediaType == "VIDEO" || repliedMedia.any { m -> m.type == "video" } } == true
-                        val replyHasPhotoEmoji = !replyHasVideoEmoji && (
+                                ?: ""
+                        }
+                        val replyHasVideoEmoji = !isReplyToViewOnce && (
+                            rawReplyPreview.contains("🎥") || rawReplyPreview.contains("📹") ||
+                                repliedTargetMsg?.let { it.mediaType == "VIDEO_NOTE" || it.mediaType == "VIDEO" || repliedMedia.any { m -> m.type == "video" } } == true
+                            )
+                        val replyHasPhotoEmoji = !isReplyToViewOnce && !replyHasVideoEmoji && (
                             rawReplyPreview.contains("📷") || rawReplyPreview.contains("📸") ||
                                 repliedTargetMsg?.let { it.mediaType == "IMAGE" || it.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty() } == true
                             )
@@ -1028,16 +1051,18 @@ fun WhatsAppBubble(
                             .replace("📸", "")
                             .trim()
                         val normalizedReplyPreview = when {
+                            isReplyToViewOnce -> "View once"
                             cleanedReplyPreview.equals("Photo", ignoreCase = true) -> "Photo"
                             cleanedReplyPreview.equals("Video", ignoreCase = true) -> "Video"
                             else -> cleanedReplyPreview
                         }
                         val replyPreviewIcon = when {
+                            isReplyToViewOnce -> null
                             replyHasVideoEmoji || normalizedReplyPreview.equals("Video", ignoreCase = true) || normalizedReplyPreview.startsWith("Video note", ignoreCase = true) -> Icons.Filled.Videocam
                             replyHasPhotoEmoji || normalizedReplyPreview.equals("Photo", ignoreCase = true) -> Icons.Filled.Image
                             else -> null
                         }
-                        val replyThumbUrl = repliedMedia.firstOrNull()?.let { it.thumbnail ?: it.url }
+                        val replyThumbUrl = if (isReplyToViewOnce) null else repliedMedia.firstOrNull()?.let { it.thumbnail ?: it.url }
 
                         val replyBgColor = when {
                             isGiftBubbleApplied -> Color.Black.copy(alpha = 0.28f)
@@ -1166,7 +1191,7 @@ fun WhatsAppBubble(
 
                     // Upload Progress Banner (Sender)
                     val isMediaUploading = isMine && (message.status == "SENDING" || uploadProgress != null) && !isUploadFailed
-                    if (isMediaUploading) {
+                    if (isMediaUploading && !message.isViewOnce) {
                         val pct = uploadProgress ?: 0
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1369,6 +1394,18 @@ fun WhatsAppBubble(
                                 )
                             }
                         }
+                    } else if (message.isViewOnce && !isDeleted) {
+                        ViewOnceBubbleContent(
+                            message = message,
+                            isMine = isMine,
+                            primaryContentColor = textColor,
+                            secondaryContentColor = timeColor,
+                            showReadTicks = true,
+                            isReceiverOnline = receiverIsOnline,
+                            isSending = isMediaUploading,
+                            uploadProgress = uploadProgress,
+                            modifier = Modifier.testTag("chat_view_once_bubble_${message.id}")
+                        )
                     } else {
                     // Media Collage (WhatsApp-style 1, 2, 3, 4+ grid layout) with bottom-right photo/video overlay ticks
                     if (mediaItems.isNotEmpty()) {

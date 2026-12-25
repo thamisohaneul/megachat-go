@@ -168,8 +168,18 @@ data class ChatMessageEntity(
     val forwardedWaveThumbnail: String? = null,
     val forwardedWaveText: String? = null,
     val forwardedWaveType: String? = null,
-    val bubbleStyle: String = ""
-)
+    val bubbleStyle: String = "",
+    val isViewOnce: Boolean = false,
+    val viewOnceOpenedAt: String? = null,
+    val viewOnceOpenedBy: String? = null,
+    val isScheduled: Boolean = false,
+    val scheduledFor: String? = null,
+    val scheduledSentAt: String? = null,
+    val providerFileIdsCsv: String = ""
+) {
+    val isViewOnceOpened: Boolean
+        get() = isViewOnce && !viewOnceOpenedAt.isNullOrBlank()
+}
 
 @Serializable
 data class MessageReactionDetail(

@@ -36,6 +36,15 @@ class MegaRepository(private val dao: MegaDao) {
     fun observeMessageCountForChatIds(chatIds: List<String>, ownerUserId: String): Flow<Int> =
         dao.observeMessageCountForChatIds(chatIds, ownerUserId)
 
+    fun observePendingScheduledMessagesForChatIds(chatIds: List<String>, ownerUserId: String): Flow<List<ChatMessageEntity>> =
+        dao.observePendingScheduledMessagesForChatIds(chatIds, ownerUserId)
+
+    fun observeAllPendingScheduledMessagesForOwner(ownerUserId: String): Flow<List<ChatMessageEntity>> =
+        dao.observeAllPendingScheduledMessagesForOwner(ownerUserId)
+
+    suspend fun getPendingScheduledMessagesForChatIdsSync(chatIds: List<String>, ownerUserId: String): List<ChatMessageEntity> =
+        dao.getPendingScheduledMessagesForChatIdsSync(chatIds, ownerUserId)
+
     suspend fun getMessagesSync(chatId: String): List<ChatMessageEntity> =
         dao.getMessagesForChatSync(chatId)
 
@@ -105,6 +114,12 @@ class MegaRepository(private val dao: MegaDao) {
         dao.updateMessageText(messageId, newText)
     suspend fun markMessageDeleted(messageId: String, tombstoneText: String) =
         dao.markMessageDeleted(messageId, tombstoneText)
+    suspend fun markMessageViewOnceOpened(messageId: String, openedAt: String, openedBy: String) =
+        dao.markMessageViewOnceOpened(messageId, openedAt, openedBy)
+    suspend fun clearViewOnceContentLocally(messageId: String, openedAt: String, openedBy: String) =
+        dao.clearViewOnceContentLocally(messageId, openedAt, openedBy)
+    suspend fun markScheduledMessageReleased(messageId: String, releasedAtIso: String, newCreatedAt: Long) =
+        dao.markScheduledMessageReleased(messageId, releasedAtIso, newCreatedAt)
     suspend fun deleteMessage(messageId: String) = dao.deleteMessage(messageId)
     suspend fun clearChatMessages(chatId: String) = dao.clearMessagesForChat(chatId)
 
