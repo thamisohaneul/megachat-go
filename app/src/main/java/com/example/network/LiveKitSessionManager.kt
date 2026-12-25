@@ -3,8 +3,12 @@ package com.example.network
 import android.content.Context
 import android.media.AudioManager
 import android.util.Log
+import io.livekit.android.AudioOptions
+import io.livekit.android.AudioType
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
+import io.livekit.android.audio.NoAudioHandler
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
@@ -174,6 +178,8 @@ class LiveKitSessionManager(context: Context) {
 
     private var feedPreviewRoom: Room? = null
     private var feedPreviewJob: Job? = null
+    @Volatile
+    private var isCallAudioSession: Boolean = false
 
     private val _roomFlow = MutableStateFlow<Room?>(null)
     val roomFlow: StateFlow<Room?> = _roomFlow.asStateFlow()
@@ -249,7 +255,20 @@ class LiveKitSessionManager(context: Context) {
                     simulcast = true
                 )
             )
-            val room = LiveKit.create(appContext = appContext, options = roomOptions)
+            isCallAudioSession = publishAudio
+            val room = if (publishAudio) {
+                LiveKit.create(appContext = appContext, options = roomOptions)
+            } else {
+                LiveKit.create(
+                    appContext = appContext,
+                    options = roomOptions,
+                    overrides = LiveKitOverrides(
+                        audioOptions = AudioOptions(
+                            audioOutputType = AudioType.MediaAudioType()
+                        )
+                    )
+                )
+            }
             activeRoom = room
             _roomFlow.value = room
             _isMicMuted.value = !publishAudio
@@ -257,8 +276,11 @@ class LiveKitSessionManager(context: Context) {
             _isFrontCamera.value = true
             if (publishAudio) {
                 com.example.audio.CallAudioCleanupHelper.acquireCallAudioFocus(appContext)
+                setSpeakerphone(speakerDefault)
+            } else {
+                _isSpeakerOn.value = false
+                ensureMediaAudioMode()
             }
-            setSpeakerphone(speakerDefault)
 
             eventJob = scope.launch {
                 room.events.collect { event ->
@@ -308,6 +330,9 @@ class LiveKitSessionManager(context: Context) {
             if (publishVideo) {
                 runCatching { room.localParticipant.setCameraEnabled(true) }
             }
+            if (!publishAudio) {
+                ensureMediaAudioMode()
+            }
 
             refreshTrackSnapshots(room)
             startSignalMonitor(room)
@@ -342,7 +367,16 @@ class LiveKitSessionManager(context: Context) {
                 adaptiveStream = true,
                 dynacast = true
             )
-            val room = LiveKit.create(appContext = appContext, options = previewOptions)
+            val room = LiveKit.create(
+                appContext = appContext,
+                options = previewOptions,
+                overrides = LiveKitOverrides(
+                    audioOptions = AudioOptions(
+                        audioOutputType = AudioType.MediaAudioType(),
+                        audioHandler = NoAudioHandler()
+                    )
+                )
+            )
             feedPreviewRoom = room
             _feedPreviewRoomFlow.value = room
             _feedPreviewLiveId.value = liveId
@@ -438,8 +472,29 @@ class LiveKitSessionManager(context: Context) {
         refreshTrackSnapshots(room)
     }
 
+    private fun ensureMediaAudioMode() {
+        runCatching {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                runCatching { am.clearCommunicationDevice() }
+            }
+            @Suppress("DEPRECATION")
+            runCatching {
+                am.stopBluetoothSco()
+                am.isBluetoothScoOn = false
+            }
+            @Suppress("DEPRECATION")
+            runCatching { am.isSpeakerphoneOn = false }
+            am.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
     fun setSpeakerphone(enabled: Boolean) {
         _isSpeakerOn.value = enabled
+        if (!isCallAudioSession) {
+            ensureMediaAudioMode()
+            return
+        }
         runCatching {
             val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             am.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -449,6 +504,7 @@ class LiveKitSessionManager(context: Context) {
     }
 
     fun ensureCallAudioActive() {
+        if (!isCallAudioSession) return
         com.example.audio.CallAudioCleanupHelper.acquireCallAudioFocus(appContext)
         if (!_isMicMuted.value) {
             scope.launch {
@@ -509,6 +565,7 @@ class LiveKitSessionManager(context: Context) {
         eventJob = null
         val room = activeRoom
         activeRoom = null
+        isCallAudioSession = false
         _roomFlow.value = null
         _localVideoTrack.value = null
         _remoteVideoTrack.value = null

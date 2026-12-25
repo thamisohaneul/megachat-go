@@ -5,10 +5,13 @@ import android.content.SharedPreferences
 import android.util.Log
 import com.example.network.SupabaseClient
 import com.megachatgo.data.Supabase
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -117,6 +120,14 @@ object SeasonalLiveFrameManager {
     private val _isSantaCapActiveFlow = MutableStateFlow(false)
     val isSantaCapActiveFlow: StateFlow<Boolean> = _isSantaCapActiveFlow.asStateFlow()
 
+    private const val REALTIME_CHANNEL_TOPIC = "seasonal-live-frame-live"
+
+    private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val realtimeLock = Any()
+
+    @Volatile
+    private var realtimeChannel: SupabaseClient.SupabaseChannel? = null
+
     @Volatile
     private var hydrated = false
 
@@ -209,13 +220,54 @@ object SeasonalLiveFrameManager {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun hydrate(context: Context) {
-        if (hydrated) return
+        if (hydrated) {
+            recomputeStates()
+            return
+        }
         synchronized(this) {
-            if (hydrated) return
+            if (hydrated) {
+                recomputeStates()
+                return
+            }
             val cached = loadCached(context)
             _settingsFlow.value = cached
             recomputeStates(cached)
             hydrated = true
+        }
+    }
+
+    fun ensureRealtimeSubscribed(context: Context, forceReconnect: Boolean = false) {
+        val appContext = context.applicationContext
+        synchronized(realtimeLock) {
+            val existing = realtimeChannel
+            if (existing != null && !forceReconnect) return
+            if (existing != null) {
+                runCatching { existing.unsubscribe() }
+                realtimeChannel = null
+            }
+            runCatching {
+                val ch = SupabaseClient.channel(REALTIME_CHANNEL_TOPIC)
+                ch.postgresChangeFilter(
+                    schema = "public",
+                    table = "seasonal_live_frame_settings"
+                ) { change ->
+                    val record = change["record"]?.runCatching { jsonObject }?.getOrNull() ?: return@postgresChangeFilter
+                    managerScope.launch {
+                        applyRealtimeChange(appContext, record)
+                    }
+                }
+                ch.subscribe()
+                realtimeChannel = ch
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to subscribe seasonal realtime channel: ${err.message}")
+            }
+        }
+    }
+
+    fun unsubscribeRealtime() {
+        synchronized(realtimeLock) {
+            runCatching { realtimeChannel?.unsubscribe() }
+            realtimeChannel = null
         }
     }
 
@@ -274,15 +326,18 @@ object SeasonalLiveFrameManager {
     suspend fun fetchAndApply(context: Context): Result<SeasonalLiveFrameSettings> = withContext(Dispatchers.IO) {
         hydrate(context)
         runCatching {
+            val key = anonKey()
+            if (key.isBlank()) error("Missing Supabase anon key")
             val url = "${baseUrl()}/rest/v1/seasonal_live_frame_settings?id=eq.1&select=$SELECT_COLUMNS&limit=1"
-            val (code, body) = executeWithAuthRetry { token ->
-                Request.Builder()
-                    .url(url)
-                    .header("apikey", anonKey())
-                    .header("Authorization", "Bearer $token")
-                    .header("Accept", "application/json")
-                    .get()
-                    .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("apikey", key)
+                .header("Authorization", "Bearer $key")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            val (code, body) = httpClient.newCall(req).execute().use { resp ->
+                resp.code to resp.body?.string().orEmpty().trim()
             }
             if (code !in 200..299) {
                 error("HTTP $code: $body")

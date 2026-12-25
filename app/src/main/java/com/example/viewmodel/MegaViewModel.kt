@@ -422,8 +422,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile private var liveStreamRotationOffset: Int = 0
     @Volatile private var lastUpdatesReturnRefreshMs: Long = 0L
+    @Volatile private var lastPeepsRefreshMs: Long = 0L
+    private val peepsRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var impersonationReportsChannel: SupabaseClient.SupabaseChannel? = null
-    private var seasonalFrameRealtimeChannel: SupabaseClient.SupabaseChannel? = null
 
     private val _activelyBannedUserIds = MutableStateFlow<Set<String>>(emptySet())
     val activelyBannedUserIds: StateFlow<Set<String>> = _activelyBannedUserIds.asStateFlow()
@@ -5469,6 +5470,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         } else if (tab == MegaBottomTab.WAVES) {
             clearWavesTabBadge()
             refreshProfileWaves()
+        } else if (tab == MegaBottomTab.PEEPS) {
+            refreshPeepsFromSupabase()
         } else if (tab == MegaBottomTab.UPDATES) {
             triggerTabRefresh(MegaBottomTab.UPDATES)
         }
@@ -5511,7 +5514,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             _feedRankingVersion.value = System.currentTimeMillis()
         }
         viewModelScope.launch {
-            repository.syncTabFromSupabase(tab)
+            if (tab == MegaBottomTab.PEEPS) {
+                refreshPeepsFromSupabase(force = true)
+            } else {
+                repository.syncTabFromSupabase(tab)
+            }
             if (tab == MegaBottomTab.CHATS) {
                 syncUserMessagesFromSupabase()
             }
@@ -5713,9 +5720,31 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshPeepsFromSupabase(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastPeepsRefreshMs) < 3_000L && peeps.value.size > 1) {
+            return
+        }
+        if (!peepsRefreshInFlight.compareAndSet(false, true)) return
+        lastPeepsRefreshMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val dao = MegaDatabase.getInstance(getApplication()).megaDao()
+                SupabaseClient.fetchAccountsFromSupabase(dao)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("PEEPS_SYNC", "refreshPeepsFromSupabase failed: ${e.message}")
+            } finally {
+                peepsRefreshInFlight.set(false)
+            }
+        }
+    }
+
     fun refreshSocialData() {
         viewModelScope.launch {
             _refreshingTabs.update { it + MegaBottomTab.PEEPS }
+            refreshPeepsFromSupabase(force = true)
             fetchFollowsFromSupabase()
             fetchPostLikesFromSupabase()
             fetchRepostsFromSupabase()
@@ -6505,20 +6534,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             ch.subscribe()
             messagesRealtimeChannel = ch
         }
-        if (seasonalFrameRealtimeChannel == null) {
-            val ch = SupabaseClient.channel("seasonal-live-frame-live")
-            ch.postgresChangeFilter(
-                schema = "public",
-                table = "seasonal_live_frame_settings"
-            ) { change ->
-                val record = change["record"]?.runCatching { jsonObject }?.getOrNull() ?: return@postgresChangeFilter
-                viewModelScope.launch(Dispatchers.IO) {
-                    com.example.seasonal.SeasonalLiveFrameManager.applyRealtimeChange(getApplication(), record)
-                }
-            }
-            ch.subscribe()
-            seasonalFrameRealtimeChannel = ch
-        }
+        com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(getApplication())
         if (profilesRealtimeChannel == null) {
             val ch = SupabaseClient.channel("profiles-live")
             ch.postgresChangeFilter(
@@ -6661,6 +6677,47 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     isVerified = nextPeepVer
                                 )
                             )
+                        }
+                    } else if (!isSelf && !isAccountDeleted) {
+                        val isOfficialFlag = record["is_official"]?.jsonPrimitive?.booleanOrNull == true
+                        val rawUser = record["username"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val emailPrefix = record["email"]?.jsonPrimitive?.contentOrNull?.substringBefore("@")?.trim().orEmpty()
+                        val isOfficial = isOfficialFlag || com.example.network.OfficialChannelApi.isOfficialUsername(rawUser)
+                        val resolvedName = remoteFullName ?: rawUser.removePrefix("@").ifBlank { emailPrefix }
+                        if (!isOfficial && (rawUser.isNotBlank() || resolvedName.isNotBlank())) {
+                            val formattedHandle = if (rawUser.startsWith("@")) {
+                                rawUser
+                            } else if (rawUser.isNotBlank()) {
+                                "@$rawUser"
+                            } else {
+                                "@" + resolvedName.lowercase(Locale.US).replace("[^a-z0-9]+".toRegex(), "_").trim('_')
+                            }
+                            val cityText = record["location"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                ?: record["country"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                                ?: "Botswana 🇧🇼"
+                            val bioText = record["bio"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                            val pubKey = record["public_key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            runCatching {
+                                repository.insertPeep(
+                                    PeepEntity(
+                                        id = profileId,
+                                        name = resolvedName.ifBlank { formattedHandle.removePrefix("@") },
+                                        handle = formattedHandle,
+                                        city = cityText,
+                                        roleBio = bioText,
+                                        avatarResName = remoteAvatar.ifBlank { "MC" },
+                                        coverUrl = remoteCover,
+                                        isOnline = isOnlineNow,
+                                        hasStory = false,
+                                        mutualCount = 0,
+                                        isAdded = false,
+                                        linkedChatId = if (!myId.isNullOrBlank()) getChatId(myId, profileId) else "chat_${formattedHandle.removePrefix("@")}",
+                                        isVerified = (remoteIsOwner == true) || (remoteIsVerified == true),
+                                        isOwner = remoteIsOwner == true,
+                                        public_key = pubKey
+                                    )
+                                )
+                            }
                         }
                     }
                     val ownerKey = activeOwnerKey()
@@ -9371,6 +9428,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             if (myId.isNotBlank()) {
                 syncFollows(myId)
             }
+            refreshPeepsFromSupabase()
             fetchFollowsFromSupabase()
         }
     }
@@ -10023,6 +10081,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _pendingCommentFocusPostId.value = null
         _unseenImpersonationReportsCount.value = 0
         liveStreamRotationOffset = 0
+        lastPeepsRefreshMs = 0L
+        peepsRefreshInFlight.set(false)
         prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
     }
 
@@ -11308,6 +11368,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch(Dispatchers.IO) {
                     runCatching {
                         val dao = MegaDatabase.getInstance(getApplication()).megaDao()
+                        SupabaseClient.fetchAccountsFromSupabase(dao)
+                    }
+                    runCatching {
+                        val dao = MegaDatabase.getInstance(getApplication()).megaDao()
                         val activeStories = SupabaseClient.fetchActiveStoriesFromSupabase(dao)
                         if (activeStories.isNotEmpty()) dao.insertStories(activeStories)
                     }
@@ -11319,9 +11383,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Insert into local Room database
                 val peepEntity = PeepEntity(
-                    id = "peep_$userId",
+                    id = userId,
                     name = fullName,
-                    handle = username,
+                    handle = canonicalAtHandle,
                     city = cleanCity,
                     roleBio = "",
                     avatarResName = publicAvatarUrl.ifBlank { "MC" },
@@ -11329,10 +11393,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     hasStory = false,
                     mutualCount = 0,
                     isAdded = true,
-                    linkedChatId = "chat_${username.removePrefix("@")}"
+                    linkedChatId = "chat_${canonicalAtHandle.removePrefix("@")}"
                 )
                 repository.insertPeep(peepEntity)
-                repository.syncTabFromSupabase(MegaBottomTab.PEEPS)
+                refreshPeepsFromSupabase(force = true)
 
                 showToast("Account created successfully! Welcome $username 💜")
                 onSuccess(username)

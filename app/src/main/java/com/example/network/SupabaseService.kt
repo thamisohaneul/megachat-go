@@ -1527,7 +1527,12 @@ object SupabaseClient {
         maxWaitMs: Long = FAST_SKELETON_BUDGET_MS
     ): Boolean = withContext(Dispatchers.IO) {
         val service = api ?: return@withContext false
-        withTimeoutOrNull(maxWaitMs) {
+        val effectiveTimeoutMs = if (tab == MegaBottomTab.PEEPS) {
+            maxOf(maxWaitMs, BACKGROUND_SYNC_TIMEOUT_MS)
+        } else {
+            maxWaitMs
+        }
+        withTimeoutOrNull(effectiveTimeoutMs) {
             runCatching {
                 coroutineScope {
                     when (tab) {
@@ -3670,8 +3675,19 @@ object SupabaseClient {
         val service = api ?: return@withContext emptyList()
         withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
             runCatching {
-                val remotePeeps = runCatching { service.fetchPeeps() }.getOrDefault(emptyList())
-                val allRemoteProfiles = runCatching { service.fetchProfiles() }.getOrDefault(emptyList())
+                val (remotePeeps, allRemoteProfiles) = coroutineScope {
+                    val peepsDeferred = async {
+                        runCatching { service.fetchPeeps() }
+                            .onFailure { Log.w("PEEPS_SYNC", "fetchPeeps failed: ${it.message}") }
+                            .getOrDefault(emptyList())
+                    }
+                    val profilesDeferred = async {
+                        runCatching { service.fetchProfiles() }
+                            .onFailure { Log.w("PEEPS_SYNC", "fetchProfiles failed: ${it.message}") }
+                            .getOrDefault(emptyList())
+                    }
+                    peepsDeferred.await() to profilesDeferred.await()
+                }
                 val deletedProfiles = allRemoteProfiles.filter { it.is_deleted == true }
                 val deletedProfileIds = deletedProfiles.mapNotNull { row ->
                     row.id.trim().takeIf { it.isNotBlank() }
@@ -3684,7 +3700,11 @@ object SupabaseClient {
                         runCatching { dao.deletePeepById(delId) }
                     }
                 }
-                val remoteProfiles = allRemoteProfiles.filterNot { it.is_deleted == true }
+                val remoteProfiles = allRemoteProfiles.filterNot {
+                    it.is_deleted == true ||
+                        it.is_official == true ||
+                        OfficialChannelApi.isOfficialUsername(it.username)
+                }
                 remoteProfiles.forEach { cacheProfilePrivacy(it) }
                 val mappedProfiles = remoteProfiles.mapNotNull { row ->
                     val rawUsername = row.username?.trim().orEmpty()
@@ -3695,13 +3715,16 @@ object SupabaseClient {
                                 .joinToString(" ")
                         }
                     }
-                    if (rawUsername.isBlank() && fullName.isBlank()) return@mapNotNull null
+                    val emailFallback = row.email?.substringBefore("@")?.trim().orEmpty()
+                    if (rawUsername.isBlank() && fullName.isBlank() && emailFallback.isBlank()) return@mapNotNull null
                     val formattedHandle = if (rawUsername.startsWith("@")) {
                         rawUsername
                     } else if (rawUsername.isNotBlank()) {
                         "@$rawUsername"
-                    } else {
+                    } else if (fullName.isNotBlank()) {
                         "@" + fullName.lowercase().replace("[^a-z0-9]+".toRegex(), "_").trim('_')
+                    } else {
+                        "@" + emailFallback.lowercase().replace("[^a-z0-9]+".toRegex(), "_").trim('_')
                     }
                     val bioText = row.bio?.trim().orEmpty()
                     val cityText = row.location?.trim().orEmpty().ifBlank {
@@ -3749,7 +3772,9 @@ object SupabaseClient {
                 val activeRemotePeeps = remotePeeps.filterNot { peep ->
                     val cleanId = peep.id.removePrefix("peep_").trim()
                     val cleanHandle = peep.handle.removePrefix("@").trim().lowercase()
-                    cleanId in deletedProfileIds || (cleanHandle.isNotBlank() && cleanHandle in deletedHandles)
+                    cleanId in deletedProfileIds ||
+                        (cleanHandle.isNotBlank() && cleanHandle in deletedHandles) ||
+                        OfficialChannelApi.isOfficialUsername(peep.handle)
                 }
                 val existingFollowedIds = runCatching { dao?.getFollowedPeepIds().orEmpty() }
                     .getOrDefault(emptyList())
@@ -3768,7 +3793,10 @@ object SupabaseClient {
                 }.orEmpty()
                 val preservedFollowIds = existingFollowedIds + cachedFollowTargets
                 val combined = (mappedProfiles + activeRemotePeeps)
-                    .distinctBy { it.handle.lowercase() }
+                    .distinctBy { peep ->
+                        val normHandle = peep.handle.trim().lowercase().removePrefix("@")
+                        if (normHandle.isNotBlank()) normHandle else peep.id.trim().lowercase()
+                    }
                     .map { peep ->
                         val cleanPid = peep.id.removePrefix("peep_").trim().lowercase()
                         if (!peep.isAdded && cleanPid.isNotBlank() && cleanPid in preservedFollowIds) {
@@ -3781,8 +3809,13 @@ object SupabaseClient {
                     dao?.insertPeeps(combined)
                 }
                 combined
+            }.onFailure {
+                Log.w("PEEPS_SYNC", "fetchAccountsFromSupabase failed: ${it.message}")
             }.getOrDefault(emptyList())
-        } ?: emptyList()
+        } ?: run {
+            Log.w("PEEPS_SYNC", "fetchAccountsFromSupabase timed out after ${BACKGROUND_SYNC_TIMEOUT_MS}ms")
+            emptyList()
+        }
     }
 
     private val cachedProfilePrivacyMap = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -5469,12 +5502,43 @@ object SupabaseClient {
         "device_type" to "android"
     )
 
+    private fun isTransientFcmFetchError(error: Throwable?): Boolean {
+        if (error == null) return false
+        val msg = error.message.orEmpty()
+        return error is java.io.IOException ||
+            error is java.util.concurrent.TimeoutException ||
+            msg.contains("FCM Registration failed", ignoreCase = true) ||
+            msg.contains("SERVICE_NOT_AVAILABLE", ignoreCase = true) ||
+            msg.contains("INTERNAL_SERVER_ERROR", ignoreCase = true) ||
+            msg.contains("TOO_MANY_REGISTRATIONS", ignoreCase = true) ||
+            msg.contains("TIMEOUT", ignoreCase = true) ||
+            msg.contains("Play Services unavailable", ignoreCase = true)
+    }
+
     internal suspend fun fetchFcmTokenWithRetry(
         context: android.content.Context? = appContextRef,
         maxAttempts: Int = 1,
         timeoutMs: Long = 15_000L
     ): Result<String> {
-        ensureFirebaseAppInitialized(context)
+        val (fbReady, fbStatus) = ensureFirebaseAppInitialized(context)
+        if (!fbReady) {
+            return Result.failure(IllegalStateException("FirebaseApp not initialized ($fbStatus)"))
+        }
+        val checkCtx = context?.applicationContext ?: appContextRef
+        if (checkCtx != null) {
+            val gmsStatus = runCatching {
+                com.google.android.gms.common.GoogleApiAvailability.getInstance()
+                    .isGooglePlayServicesAvailable(checkCtx)
+            }.getOrNull()
+            if (gmsStatus != null && gmsStatus != com.google.android.gms.common.ConnectionResult.SUCCESS) {
+                val statusName = runCatching {
+                    com.google.android.gms.common.GoogleApiAvailability.getInstance().getErrorString(gmsStatus)
+                }.getOrDefault("code=$gmsStatus")
+                val msg = "Google Play Services unavailable ($statusName)"
+                Log.w("PUSH_REG", "Skipping FCM token fetch: $msg")
+                return Result.failure(java.io.IOException(msg))
+            }
+        }
         var lastError: Throwable? = null
         for (attempt in 1..maxAttempts) {
             val result = withTimeoutOrNull(timeoutMs) {
@@ -5504,11 +5568,19 @@ object SupabaseClient {
                 return Result.success(token)
             }
             lastError = result.exceptionOrNull() ?: RuntimeException("Empty FCM token (attempt $attempt)")
-            Log.e(
-                "PUSH_REG",
-                "FirebaseMessaging.token failed on attempt $attempt/$maxAttempts (${lastError::class.java.simpleName}): ${lastError.message}",
-                lastError
-            )
+            val causeNote = lastError.cause?.let { " cause=${it::class.java.simpleName}:${it.message}" }.orEmpty()
+            if (isTransientFcmFetchError(lastError)) {
+                Log.w(
+                    "PUSH_REG",
+                    "FirebaseMessaging.token transient failure on attempt $attempt/$maxAttempts (${lastError::class.java.simpleName}): ${lastError.message}$causeNote"
+                )
+            } else {
+                Log.e(
+                    "PUSH_REG",
+                    "FirebaseMessaging.token failed on attempt $attempt/$maxAttempts (${lastError::class.java.simpleName}): ${lastError.message}$causeNote",
+                    lastError
+                )
+            }
             if (attempt < maxAttempts) {
                 kotlinx.coroutines.delay(if (attempt == 1) 600L else 1500L)
             }
@@ -5730,15 +5802,22 @@ object SupabaseClient {
                 var (isValid, validationReason) = isRealFcmTokenWithReason(token)
                 if (!isValid) {
                     val invalidLen = token?.length ?: 0
-                    Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen reason=$validationReason for user_id=$userId; retrying token fetch once after 2 seconds")
+                    val isFetchFailure = token.isNullOrBlank() && fetchError != null
+                    if (isFetchFailure && isTransientFcmFetchError(fetchError)) {
+                        val errSummary = "${fetchError!!::class.java.simpleName}: ${fetchError!!.message ?: "unknown"}"
+                        Log.w("PUSH_REG", "FCM token fetch unavailable ($errSummary) for user_id=$userId; retrying once after 2 seconds")
+                    } else {
+                        Log.e("PUSH_REG", "PUSH_REG invalid length=$invalidLen reason=$validationReason for user_id=$userId; retrying token fetch once after 2 seconds")
+                    }
                     updatePushDebugState(appCtx) {
                         it.copy(
-                            stageReached = if (token.isNullOrBlank() && fetchError != null) "token_fetch_error_retrying" else "validation_fail_retrying",
+                            stageReached = if (isFetchFailure) "token_fetch_error_retrying" else "validation_fail_retrying",
                             tokenLength = token?.length,
-                            validationResult = "FAIL: $validationReason"
+                            validationResult = if (isFetchFailure) "skipped (fetch failed)" else "FAIL: $validationReason"
                         )
                     }
-                    if (explicitToken == null) {
+                    val playServicesUnavailable = fetchError?.message?.contains("Play Services unavailable", ignoreCase = true) == true
+                    if (explicitToken == null && !playServicesUnavailable) {
                         delay(2000L)
                         val retryResult = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1, timeoutMs = 15_000L)
                         token = retryResult.getOrNull()?.trim()
@@ -5751,18 +5830,23 @@ object SupabaseClient {
 
                 if (!isValid) {
                     val finalLen = token?.length ?: 0
-                    val failErr = if (token.isNullOrBlank() && fetchError != null) {
-                        "${fetchError::class.java.simpleName}: ${fetchError.message ?: "token fetch failed"}"
+                    val isFetchFailure = token.isNullOrBlank() && fetchError != null
+                    val failErr = if (isFetchFailure) {
+                        "${fetchError!!::class.java.simpleName}: ${fetchError!!.message ?: "token fetch failed"}"
                     } else {
                         "Invalid FCM token (length=$finalLen, reason=$validationReason)"
                     }
                     lastPushRegistrationError = failErr
-                    Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen reason=$validationReason; token fetch failure inserts nothing for user_id=$userId")
+                    if (isFetchFailure && isTransientFcmFetchError(fetchError)) {
+                        Log.w("PUSH_REG", "FCM token fetch unavailable ($failErr); skipping push upsert for user_id=$userId (will retry on next resume/onNewToken)")
+                    } else {
+                        Log.e("PUSH_REG", "PUSH_REG invalid length=$finalLen reason=$validationReason; token fetch failure inserts nothing for user_id=$userId")
+                    }
                     updatePushDebugState(appCtx) {
                         it.copy(
-                            stageReached = if (token.isNullOrBlank() && fetchError != null) "token_fetch_error" else "validation_fail",
+                            stageReached = if (isFetchFailure) "token_fetch_error" else "validation_fail",
                             tokenLength = token?.length,
-                            validationResult = "FAIL: $validationReason",
+                            validationResult = if (isFetchFailure) "skipped (fetch failed)" else "FAIL: $validationReason",
                             upsertHttpCode = null,
                             upsertMessage = failErr
                         )

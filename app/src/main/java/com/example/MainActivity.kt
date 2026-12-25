@@ -351,8 +351,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         megaViewModel.refreshModerationState()
+        com.example.seasonal.SeasonalLiveFrameManager.recomputeStates()
+        com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(applicationContext)
         com.example.network.SupabaseClient.registerPushTokenOnAppResumeIfSessionExists(applicationContext)
         lifecycleScope.launch {
+            com.example.seasonal.SeasonalLiveFrameManager.fetchAndApply(applicationContext)
             megaViewModel.evaluateMaintenanceOnEntry(allowBypassForOwnerLogin = true)
         }
     }
@@ -428,6 +431,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (!isChangingConfigurations) {
+            com.example.seasonal.SeasonalLiveFrameManager.unsubscribeRealtime()
             megaViewModel.setUserRecentlyLeft()
             megaViewModel.autoEndLiveIfHostBackgrounded()
         }
@@ -458,6 +462,7 @@ class MainActivity : ComponentActivity() {
         
 
         com.example.maintenance.MaintenanceManager.hydrate(this)
+        com.example.seasonal.SeasonalLiveFrameManager.hydrate(this)
         val handledBroadcastDetails = handleBroadcastPushIntent(intent)
         val rawInitialDeepLink: String? = if (handledBroadcastDetails) null else parseIntentToInternalLink(intent)
         val initialDeepLink: String? = when (rawInitialDeepLink) {
@@ -1251,6 +1256,21 @@ fun MegaChatGoApp(
 
     LaunchedEffect(Unit) {
         com.example.maintenance.MaintenanceManager.hydrate(context)
+        com.example.seasonal.SeasonalLiveFrameManager.hydrate(context)
+        com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(context)
+        launch {
+            com.example.seasonal.SeasonalLiveFrameManager.fetchAndApply(context)
+        }
+        while (true) {
+            delay(60_000L)
+            com.example.seasonal.SeasonalLiveFrameManager.recomputeStates()
+        }
+    }
+    LaunchedEffect(justCameBackOnline) {
+        if (justCameBackOnline) {
+            com.example.seasonal.SeasonalLiveFrameManager.fetchAndApply(context)
+            com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(context, forceReconnect = true)
+        }
     }
     val maintenanceConfig by com.example.maintenance.MaintenanceManager.configFlow.collectAsStateWithLifecycle()
     val localBroadcasts by com.example.maintenance.MaintenanceManager.localBroadcastsFlow.collectAsStateWithLifecycle()
@@ -1330,11 +1350,15 @@ fun MegaChatGoApp(
             com.example.services.CallFloatingOverlayService.hideOverlay(context)
         }
     }
-    LaunchedEffect(activeCall != null) {
-        (view.context as? android.app.Activity)?.volumeControlStream = if (activeCall != null) {
-            android.media.AudioManager.STREAM_VOICE_CALL
-        } else {
-            android.media.AudioManager.USE_DEFAULT_STREAM_TYPE
+    val isWatchingLiveAsViewer = activeCall == null &&
+        currentLiveStream != null &&
+        currentLiveStream?.isHost != true &&
+        currentLiveStream?.isCoHost != true
+    LaunchedEffect(activeCall != null, isWatchingLiveAsViewer) {
+        (view.context as? android.app.Activity)?.volumeControlStream = when {
+            activeCall != null -> android.media.AudioManager.STREAM_VOICE_CALL
+            isWatchingLiveAsViewer -> android.media.AudioManager.STREAM_MUSIC
+            else -> android.media.AudioManager.USE_DEFAULT_STREAM_TYPE
         }
     }
     val hostMainActivity = view.context as? MainActivity
@@ -3308,7 +3332,8 @@ fun MegaChatGoApp(
 
                     // Peeps View
                     composable(MegaNavRoutes.ROUTE_PEEPS) {
-                        LaunchedEffect(Unit) {
+                        LaunchedEffect(userProfile.id) {
+                            megaViewModel.refreshPeepsFromSupabase(force = true)
                             megaViewModel.refreshFollowsAndPeepsCounts()
                         }
                         PeepsScreen(
