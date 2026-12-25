@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "663139323625",
+    "project_id": "megachat-go",
+    "storage_bucket": "megachat-go.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:663139323625:android:6dac329d08d32e910fea78",
+        "android_client_info": {
+          "package_name": "aistudio.megachatgo.bwkxmp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyANYZGyOxOw0f7ylxbRgsddf3uppcRLyNA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:663139323625:android:c21536bdcbe7abad0fea78",
+        "android_client_info": {
+          "package_name": "com.aistudio.megachatgo.bwkxmp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyANYZGyOxOw0f7ylxbRgsddf3uppcRLyNA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
