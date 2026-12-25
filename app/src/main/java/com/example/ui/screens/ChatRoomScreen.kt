@@ -158,6 +158,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
@@ -4405,23 +4407,58 @@ internal fun VoiceNoteBubbleRow(
             message.isOwner ||
             (message.sender_id.isNotBlank() && message.sender_id in badgeDir.ownerIds)
         )
+    val isGiftActive = com.example.ui.components.LocalSeasonalGiftBubblesActive.current
+    val voiceBubbleSpec = remember(message.bubbleStyle, resolvedOwnerBubble) {
+        com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayChatBubble(
+            messageBubbleStyle = message.bubbleStyle,
+            isSenderOwner = resolvedOwnerBubble
+        )
+    }
+    val isGiftVoiceApplied = isGiftActive &&
+        !resolvedOwnerBubble &&
+        voiceBubbleSpec.id == com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID
+    val giftVoiceTopColor = if (isMine) Color(0xFFA81E1E) else Color(0xFF166534)
+    val giftVoiceBottomColor = if (isMine) Color(0xFF7F1D1D) else Color(0xFF0F4C27)
+    val giftVoiceBorderBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFFFFE082), Color(0xFFD4AF37), Color(0xFFB45309))
+        )
+    }
     val bubbleBg = when {
         resolvedOwnerBubble && isMine -> Color(0xFF4A0E8A)
         resolvedOwnerBubble && isDarkMode -> Color(0xFF3E117D)
         resolvedOwnerBubble -> Color(0xFFEFE4FF)
+        isGiftVoiceApplied -> giftVoiceTopColor
         isMine -> Color(0xFF5B21B6)
         else -> if (isDarkMode) Color(0xFF262D31) else Color(0xFFE5E5EA)
     }
     val fgColor = when {
         resolvedOwnerBubble && (isMine || isDarkMode) -> Color.White
         resolvedOwnerBubble -> Color(0xFF1A0736)
+        isGiftVoiceApplied -> Color.White
         isMine -> Color.White
         else -> if (isDarkMode) Color.White else Color(0xFF1C1B1F)
     }
-    val playBtnBg = if (isMine || (resolvedOwnerBubble && isDarkMode)) Color(0xFFF3E8FF) else DeepPurplePrimary
-    val playBtnIconTint = if (isMine || (resolvedOwnerBubble && isDarkMode)) DeepPurplePrimary else Color.White
-    val activeWaveColor = if (isMine || (resolvedOwnerBubble && isDarkMode)) Color.White else DeepPurplePrimary
-    val inactiveWaveColor = if (isMine || (resolvedOwnerBubble && isDarkMode)) Color.White.copy(alpha = 0.38f) else DeepPurplePrimary.copy(alpha = 0.28f)
+    val playBtnBg = when {
+        isGiftVoiceApplied -> Color(0xFFFFE082)
+        isMine || (resolvedOwnerBubble && isDarkMode) -> Color(0xFFF3E8FF)
+        else -> DeepPurplePrimary
+    }
+    val playBtnIconTint = when {
+        isGiftVoiceApplied -> if (isMine) Color(0xFF7F1D1D) else Color(0xFF0F3818)
+        isMine || (resolvedOwnerBubble && isDarkMode) -> DeepPurplePrimary
+        else -> Color.White
+    }
+    val activeWaveColor = when {
+        isGiftVoiceApplied -> Color(0xFFFFE082)
+        isMine || (resolvedOwnerBubble && isDarkMode) -> Color.White
+        else -> DeepPurplePrimary
+    }
+    val inactiveWaveColor = when {
+        isGiftVoiceApplied -> Color.White.copy(alpha = 0.36f)
+        isMine || (resolvedOwnerBubble && isDarkMode) -> Color.White.copy(alpha = 0.38f)
+        else -> DeepPurplePrimary.copy(alpha = 0.28f)
+    }
     val waveformBars = remember(message.id, message.voiceWaveform) {
         parseVoiceWaveform(message.voiceWaveform, targetBars = 28)
     }
@@ -4481,15 +4518,19 @@ internal fun VoiceNoteBubbleRow(
                         }
                     }
                     drawPath(path = path, color = bubbleBg)
+                    if (isGiftVoiceApplied) {
+                        val goldRim = Color(0xFFFFE082)
+                        if (isMine) {
+                            drawLine(goldRim, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.25.dp.toPx())
+                            drawLine(goldRim, Offset(size.width, 0f), Offset(0f, size.height), strokeWidth = 1.25.dp.toPx())
+                        } else {
+                            drawLine(goldRim, Offset(size.width, 0f), Offset(0f, 0f), strokeWidth = 1.25.dp.toPx())
+                            drawLine(goldRim, Offset(0f, 0f), Offset(size.width, size.height), strokeWidth = 1.25.dp.toPx())
+                        }
+                    }
                 }
             }
 
-            val voiceBubbleSpec = remember(message.bubbleStyle, resolvedOwnerBubble) {
-                com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayChatBubble(
-                    messageBubbleStyle = message.bubbleStyle,
-                    isSenderOwner = resolvedOwnerBubble
-                )
-            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4510,6 +4551,21 @@ internal fun VoiceNoteBubbleRow(
                                     isDarkMode = isDarkMode,
                                     shape = bubbleShape
                                 )
+                            }
+                            isGiftVoiceApplied -> {
+                                Modifier
+                                    .clip(bubbleShape)
+                                    .background(
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(giftVoiceTopColor, giftVoiceBottomColor)
+                                        ),
+                                        shape = bubbleShape
+                                    )
+                                    .border(
+                                        width = 1.25.dp,
+                                        brush = giftVoiceBorderBrush,
+                                        shape = bubbleShape
+                                    )
                             }
                             else -> {
                                 Modifier
@@ -4547,11 +4603,24 @@ internal fun VoiceNoteBubbleRow(
                             .zIndex(4f)
                             .testTag("owner_spider_voice_accent_${message.id}")
                     )
+                } else if (isGiftVoiceApplied) {
+                    Text(
+                        text = "🎁",
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .align(if (isMine) Alignment.TopEnd else Alignment.TopStart)
+                            .offset(
+                                x = if (isMine) (-4).dp else 4.dp,
+                                y = 3.dp
+                            )
+                            .zIndex(4f)
+                            .testTag("christmas_gift_voice_accent_${message.id}")
+                    )
                 }
                 Column(
                     modifier = Modifier.padding(
-                        start = if (resolvedOwnerBubble && !isMine) 18.dp else 10.dp,
-                        end = if (resolvedOwnerBubble && isMine) 18.dp else 10.dp,
+                        start = if ((resolvedOwnerBubble || isGiftVoiceApplied) && !isMine) 18.dp else 10.dp,
+                        end = if ((resolvedOwnerBubble || isGiftVoiceApplied) && isMine) 18.dp else 10.dp,
                         top = 8.dp,
                         bottom = 8.dp
                     )
@@ -4571,7 +4640,7 @@ internal fun VoiceNoteBubbleRow(
                             text = "Forwarded",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFEA580C),
+                            color = if (isGiftVoiceApplied) Color(0xFFFFD54F) else Color(0xFFEA580C),
                             modifier = Modifier
                                 .padding(bottom = 3.dp)
                                 .testTag("forwarded_label_${message.id}")
@@ -4629,9 +4698,33 @@ internal fun VoiceNoteBubbleRow(
                             quoteHasPhotoIcon || replyPreviewDisplay.equals("Photo", true) -> Icons.Filled.Image
                             else -> null
                         }
+                        val voiceReplyBg = when {
+                            isGiftVoiceApplied -> Color.Black.copy(alpha = 0.28f)
+                            isMine -> Color.Black.copy(alpha = 0.15f)
+                            else -> Color.White.copy(alpha = 0.65f)
+                        }
+                        val voiceReplyAccent = when {
+                            isGiftVoiceApplied -> Color(0xFFFFD54F)
+                            isMine -> Color.White
+                            else -> DeepPurplePrimary
+                        }
+                        val voiceReplySenderColor = when {
+                            isGiftVoiceApplied -> Color(0xFFFFE082)
+                            isMine -> Color.White
+                            else -> DeepPurplePrimary
+                        }
+                        val voiceReplyIconTint = when {
+                            isGiftVoiceApplied -> Color(0xFFFFE082)
+                            else -> Color(0xFF5B21B6)
+                        }
+                        val voiceReplyBodyColor = when {
+                            isGiftVoiceApplied -> Color.White.copy(alpha = 0.92f)
+                            else -> fgColor.copy(alpha = 0.85f)
+                        }
                         Surface(
-                            color = if (isMine) Color.Black.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.65f),
+                            color = voiceReplyBg,
                             shape = RoundedCornerShape(8.dp),
+                            border = if (isGiftVoiceApplied) BorderStroke(0.6.dp, Color(0x66FFD54F)) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
@@ -4652,7 +4745,7 @@ internal fun VoiceNoteBubbleRow(
                                     modifier = Modifier
                                         .width(4.dp)
                                         .fillMaxHeight()
-                                        .background(if (isMine) Color.White else DeepPurplePrimary)
+                                        .background(voiceReplyAccent)
                                 )
                                 Column(
                                     modifier = Modifier
@@ -4663,7 +4756,7 @@ internal fun VoiceNoteBubbleRow(
                                         text = replySenderDisplay,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isMine) Color.White else DeepPurplePrimary,
+                                        color = voiceReplySenderColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -4672,7 +4765,7 @@ internal fun VoiceNoteBubbleRow(
                                             Icon(
                                                 imageVector = quoteIcon,
                                                 contentDescription = if (quoteIcon == Icons.Filled.Videocam) "Video" else "Photo",
-                                                tint = Color(0xFF5B21B6),
+                                                tint = voiceReplyIconTint,
                                                 modifier = Modifier.size(13.dp)
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
@@ -4680,7 +4773,7 @@ internal fun VoiceNoteBubbleRow(
                                         Text(
                                             text = replyPreviewDisplay,
                                             fontSize = 11.5.sp,
-                                            color = fgColor.copy(alpha = 0.85f),
+                                            color = voiceReplyBodyColor,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -4745,7 +4838,7 @@ internal fun VoiceNoteBubbleRow(
                                 Icon(
                                     imageVector = Icons.Filled.Mic,
                                     contentDescription = null,
-                                    tint = if (isMine) Color(0xFFD6C7FF) else DeepPurplePrimary,
+                                    tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else if (isMine) Color(0xFFD6C7FF) else DeepPurplePrimary,
                                     modifier = Modifier.size(11.dp)
                                 )
                             }
@@ -4828,7 +4921,7 @@ internal fun VoiceNoteBubbleRow(
                                         Icon(
                                             imageVector = Icons.Filled.Mic,
                                             contentDescription = "Voice note",
-                                            tint = DeepPurplePrimary,
+                                            tint = if (isGiftVoiceApplied) Color(0xFFFFE082) else DeepPurplePrimary,
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Spacer(modifier = Modifier.width(3.dp))
@@ -4840,7 +4933,7 @@ internal fun VoiceNoteBubbleRow(
                                             !isMine -> "Voice note (${message.mediaSubtitle.ifBlank { "0:05" }})"
                                             else -> message.mediaSubtitle.ifBlank { "0:05" }
                                         },
-                                        color = fgColor.copy(alpha = 0.85f),
+                                        color = fgColor.copy(alpha = 0.88f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -4848,7 +4941,7 @@ internal fun VoiceNoteBubbleRow(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = formatBubbleTimeOnly(message.timestampText, message.createdAt),
-                                        color = fgColor.copy(alpha = 0.78f),
+                                        color = if (isGiftVoiceApplied) Color(0xFFFFE082).copy(alpha = 0.92f) else fgColor.copy(alpha = 0.78f),
                                         fontSize = 10.5.sp
                                     )
                                     if (isMine) {

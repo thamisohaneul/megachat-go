@@ -560,10 +560,30 @@ fun WhatsAppBubble(
             )
         )
 
+    val isGiftActive = com.example.ui.components.LocalSeasonalGiftBubblesActive.current
+    val displayBubbleSpec = remember(message.bubbleStyle, isOwnerMessage) {
+        com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayChatBubble(
+            messageBubbleStyle = message.bubbleStyle,
+            isSenderOwner = isOwnerMessage
+        )
+    }
+    val isGiftBubbleApplied = isGiftActive &&
+        !isOwnerMessage &&
+        displayBubbleSpec.id == com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID
+
+    val giftBubbleTopColor = if (isMine) Color(0xFFA81E1E) else Color(0xFF166534)
+    val giftBubbleBottomColor = if (isMine) Color(0xFF7F1D1D) else Color(0xFF0F4C27)
+    val giftBorderBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFFFFE082), Color(0xFFD4AF37), Color(0xFFB45309))
+        )
+    }
+
     val bubbleColor = when {
         isOwnerMessage && isMine -> Color(0xFF4A0E8A)
         isOwnerMessage && isDarkMode -> Color(0xFF3E117D)
         isOwnerMessage -> Color(0xFFEFE4FF)
+        isGiftBubbleApplied -> giftBubbleTopColor
         isMine -> Color(0xFF5B21B6) // Deep Purple for user
         else -> if (isDarkMode) Color(0xFF262D31) else Color(0xFFE5E5EA) // WhatsApp Grey
     }
@@ -571,6 +591,7 @@ fun WhatsAppBubble(
     val textColor = when {
         isOwnerMessage && (isMine || isDarkMode) -> Color.White
         isOwnerMessage -> Color(0xFF1A0736)
+        isGiftBubbleApplied -> Color.White
         isMine -> Color.White
         else -> if (isDarkMode) Color.White else Color(0xFF1C1B1F)
     }
@@ -578,6 +599,7 @@ fun WhatsAppBubble(
     val timeColor = when {
         isOwnerMessage && (isMine || isDarkMode) -> Color(0xFFE9D5FF).copy(alpha = 0.85f)
         isOwnerMessage -> Color(0xFF4A0E8A).copy(alpha = 0.72f)
+        isGiftBubbleApplied -> Color(0xFFFFE082).copy(alpha = 0.92f)
         isMine -> Color.White.copy(alpha = 0.7f)
         else -> if (isDarkMode) Color.White.copy(alpha = 0.5f) else Color.Gray
     }
@@ -625,12 +647,6 @@ fun WhatsAppBubble(
                         bottom = if (hasReaction) 22.dp else 0.dp
                     )
             ) {
-            val displayBubbleSpec = remember(message.bubbleStyle, isOwnerMessage) {
-                com.example.ui.theme.MegaAppearanceCatalog.resolveDisplayChatBubble(
-                    messageBubbleStyle = message.bubbleStyle,
-                    isSenderOwner = isOwnerMessage
-                )
-            }
             val isDefaultNormalUserBubble = displayBubbleSpec.id == com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID &&
                 !isOwnerMessage
             val hasPointyTail = !bubbleless && showTail && isDefaultNormalUserBubble
@@ -657,6 +673,16 @@ fun WhatsAppBubble(
                         }
                     }
                     drawPath(path, color = bubbleColor)
+                    if (isGiftBubbleApplied) {
+                        val goldRim = Color(0xFFFFE082)
+                        if (isMine) {
+                            drawLine(goldRim, Offset(0f, 0f), Offset(size.width, 0f), strokeWidth = 1.25.dp.toPx())
+                            drawLine(goldRim, Offset(size.width, 0f), Offset(0f, size.height), strokeWidth = 1.25.dp.toPx())
+                        } else {
+                            drawLine(goldRim, Offset(size.width, 0f), Offset(0f, 0f), strokeWidth = 1.25.dp.toPx())
+                            drawLine(goldRim, Offset(0f, 0f), Offset(size.width, size.height), strokeWidth = 1.25.dp.toPx())
+                        }
+                    }
                 }
             }
 
@@ -703,6 +729,20 @@ fun WhatsAppBubble(
                                         shape = bubbleShape
                                     )
                                 }
+                                isGiftBubbleApplied -> {
+                                    Modifier
+                                        .background(
+                                            brush = Brush.verticalGradient(
+                                                colors = listOf(giftBubbleTopColor, giftBubbleBottomColor)
+                                            ),
+                                            shape = bubbleShape
+                                        )
+                                        .border(
+                                            width = 1.25.dp,
+                                            brush = giftBorderBrush,
+                                            shape = bubbleShape
+                                        )
+                                }
                                 else -> {
                                     Modifier.background(
                                         color = bubbleColor,
@@ -740,6 +780,19 @@ fun WhatsAppBubble(
                             .zIndex(4f)
                             .testTag("owner_spider_bubble_accent_${message.id}")
                     )
+                } else if (isGiftBubbleApplied && !bubbleless) {
+                    Text(
+                        text = "🎁",
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .align(if (isMine) Alignment.TopEnd else Alignment.TopStart)
+                            .offset(
+                                x = if (isMine) (-4).dp else 4.dp,
+                                y = 3.dp
+                            )
+                            .zIndex(4f)
+                            .testTag("christmas_gift_bubble_accent_${message.id}")
+                    )
                 }
                 Column(
                     horizontalAlignment = if (isMine && !useFullWidthContent) Alignment.End else Alignment.Start,
@@ -747,25 +800,25 @@ fun WhatsAppBubble(
                         .padding(
                             start = when {
                                 bubbleless -> 0.dp
-                                isOwnerMessage && !isMine && !hasMedia -> 18.dp
+                                (isOwnerMessage || isGiftBubbleApplied) && !isMine && !hasMedia -> 18.dp
                                 else -> 8.dp
                             },
                             end = when {
                                 bubbleless -> 0.dp
-                                isOwnerMessage && isMine && !hasMedia -> 18.dp
+                                (isOwnerMessage || isGiftBubbleApplied) && isMine && !hasMedia -> 18.dp
                                 else -> 8.dp
                             },
                             top = if (bubbleless) 0.dp else 5.dp,
                             bottom = if (bubbleless) 0.dp else 5.dp
                         )
                 ) {
-                    // Forwarded Badge (Orange)
+                    // Forwarded Badge (Orange, or warm gold inside Christmas gift bubbles)
                     if (!isDeleted && message.isForwarded) {
                         Text(
                             text = "Forwarded",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFEA580C),
+                            color = if (isGiftBubbleApplied) Color(0xFFFFD54F) else Color(0xFFEA580C),
                             modifier = Modifier
                                 .padding(bottom = 3.dp)
                                 .testTag("forwarded_label_${message.id}")
@@ -817,15 +870,21 @@ fun WhatsAppBubble(
                             }
                         }
                         val previewBg = when {
+                            isGiftBubbleApplied -> Color.Black.copy(alpha = 0.28f)
                             isMine -> Color.Black.copy(alpha = 0.18f)
                             isDarkMode -> Color.White.copy(alpha = 0.08f)
                             else -> Color.White.copy(alpha = 0.72f)
                         }
-                        val storyLabelGrey = if (isMine || isDarkMode) Color(0xFFD1D5DB) else Color(0xFF6B7280)
+                        val storyLabelGrey = when {
+                            isGiftBubbleApplied -> Color(0xFFFFE082)
+                            isMine || isDarkMode -> Color(0xFFD1D5DB)
+                            else -> Color(0xFF6B7280)
+                        }
 
                         Surface(
                             color = previewBg,
                             shape = RoundedCornerShape(8.dp),
+                            border = if (isGiftBubbleApplied) BorderStroke(0.6.dp, Color(0x66FFD54F)) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
@@ -980,9 +1039,34 @@ fun WhatsAppBubble(
                         }
                         val replyThumbUrl = repliedMedia.firstOrNull()?.let { it.thumbnail ?: it.url }
 
+                        val replyBgColor = when {
+                            isGiftBubbleApplied -> Color.Black.copy(alpha = 0.28f)
+                            isMine -> Color.Black.copy(alpha = 0.15f)
+                            else -> Color.White.copy(alpha = 0.65f)
+                        }
+                        val replyAccentColor = when {
+                            isGiftBubbleApplied -> Color(0xFFFFD54F)
+                            isMine -> Color.White
+                            else -> DeepPurplePrimary
+                        }
+                        val replySenderTextColor = when {
+                            isGiftBubbleApplied -> Color(0xFFFFE082)
+                            isMine -> Color.White
+                            else -> DeepPurplePrimary
+                        }
+                        val replyIconTintColor = when {
+                            isGiftBubbleApplied -> Color(0xFFFFE082)
+                            else -> Color(0xFF5B21B6)
+                        }
+                        val replyBodyTextColor = when {
+                            isGiftBubbleApplied -> Color.White.copy(alpha = 0.92f)
+                            else -> textColor.copy(alpha = 0.85f)
+                        }
+
                         Surface(
-                            color = if (isMine) Color.Black.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.65f),
+                            color = replyBgColor,
                             shape = RoundedCornerShape(8.dp),
+                            border = if (isGiftBubbleApplied) BorderStroke(0.6.dp, Color(0x66FFD54F)) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
@@ -1004,7 +1088,7 @@ fun WhatsAppBubble(
                                     modifier = Modifier
                                         .width(4.dp)
                                         .fillMaxHeight()
-                                        .background(if (isMine) Color.White else DeepPurplePrimary)
+                                        .background(replyAccentColor)
                                 )
                                 Column(
                                     modifier = Modifier
@@ -1020,9 +1104,9 @@ fun WhatsAppBubble(
                                         userId = repliedTargetMsg?.sender_id,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isMine) Color.White else DeepPurplePrimary,
+                                        color = replySenderTextColor,
                                         badgeSize = 13.dp,
-                                        verifiedTint = if (isMine) Color.White else com.example.ui.components.DeepPurpleVerifiedColor,
+                                        verifiedTint = if (isGiftBubbleApplied) Color(0xFFFFE082) else if (isMine) Color.White else com.example.ui.components.DeepPurpleVerifiedColor,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Row(
@@ -1033,7 +1117,7 @@ fun WhatsAppBubble(
                                             Icon(
                                                 imageVector = replyPreviewIcon,
                                                 contentDescription = if (replyPreviewIcon == Icons.Filled.Videocam) "Video" else "Photo",
-                                                tint = Color(0xFF5B21B6),
+                                                tint = replyIconTintColor,
                                                 modifier = Modifier
                                                     .size(14.dp)
                                                     .testTag("chat_reply_media_icon_${message.id}")
@@ -1043,7 +1127,7 @@ fun WhatsAppBubble(
                                         Text(
                                             text = normalizedReplyPreview,
                                             fontSize = 12.sp,
-                                            color = textColor.copy(alpha = 0.85f),
+                                            color = replyBodyTextColor,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = androidx.compose.ui.text.style.TextAlign.Start,

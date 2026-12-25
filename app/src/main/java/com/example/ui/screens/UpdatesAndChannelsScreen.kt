@@ -631,15 +631,29 @@ fun AnimatedMegaChatSpectralTitle(
         }
     }
 
-    Text(
-        text = annotatedMegaChat,
-        style = TextStyle(
-            brush = Brush.horizontalGradient(colors = letterColors),
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold
-        ),
-        modifier = modifier
-    )
+    val isSantaCapActive = com.example.ui.components.LocalSeasonalSantaCapActive.current
+    val isDarkBg = androidx.compose.ui.graphics.Color(
+        MaterialTheme.colorScheme.background.value
+    ).let { bg -> (0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) < 0.5f }
+
+    Box(modifier = modifier) {
+        Text(
+            text = annotatedMegaChat,
+            style = TextStyle(
+                brush = Brush.horizontalGradient(colors = letterColors),
+                fontSize = 22.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+        )
+        com.example.ui.components.MegaChatSantaCap(
+            isActive = isSantaCapActive,
+            isDarkMode = isDarkBg,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 12.dp, y = (-10).dp)
+                .zIndex(2f)
+        )
+    }
 }
 
 fun mergeRemoteAndLocalComments(

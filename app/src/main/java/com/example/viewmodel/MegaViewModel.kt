@@ -423,6 +423,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var liveStreamRotationOffset: Int = 0
     @Volatile private var lastUpdatesReturnRefreshMs: Long = 0L
     private var impersonationReportsChannel: SupabaseClient.SupabaseChannel? = null
+    private var seasonalFrameRealtimeChannel: SupabaseClient.SupabaseChannel? = null
 
     private val _activelyBannedUserIds = MutableStateFlow<Set<String>>(emptySet())
     val activelyBannedUserIds: StateFlow<Set<String>> = _activelyBannedUserIds.asStateFlow()
@@ -6503,6 +6504,20 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             ch.subscribe()
             messagesRealtimeChannel = ch
+        }
+        if (seasonalFrameRealtimeChannel == null) {
+            val ch = SupabaseClient.channel("seasonal-live-frame-live")
+            ch.postgresChangeFilter(
+                schema = "public",
+                table = "seasonal_live_frame_settings"
+            ) { change ->
+                val record = change["record"]?.runCatching { jsonObject }?.getOrNull() ?: return@postgresChangeFilter
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.example.seasonal.SeasonalLiveFrameManager.applyRealtimeChange(getApplication(), record)
+                }
+            }
+            ch.subscribe()
+            seasonalFrameRealtimeChannel = ch
         }
         if (profilesRealtimeChannel == null) {
             val ch = SupabaseClient.channel("profiles-live")

@@ -525,9 +525,7 @@ fun VideoPlayer(
     val formattedTotal = String.format("%d:%02d", totalSecs / 60, totalSecs % 60)
 
     val thumb = remember(videoUrl, thumbnailUrl) {
-        thumbnailUrl?.ifBlank { null }
-            ?: if (videoUrl.contains("cloudinary")) videoUrl.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
-            else videoUrl
+        com.example.data.deriveVideoThumbnailUrl(videoUrl, thumbnailUrl)
     }
 
     val resolvedRatio = (videoAspectRatio ?: thumbAspectRatio ?: (16f / 9f)).coerceIn(0.85f, 3.0f)
@@ -542,8 +540,9 @@ fun VideoPlayer(
 
     val isDarkTheme = com.example.ui.theme.LocalIsDarkTheme.current
 
-    val showNoConnection = !isLocalMedia && isThumbError
-    val hasErrorState = hasVideoError || showNoConnection
+    // Only real ExoPlayer failures should show "No connection" / Retry or disable playback controls.
+    val showNoConnection = !isLocalMedia && hasVideoError
+    val hasErrorState = hasVideoError
     Box(
         modifier = sizedModifier
             .clip(RoundedCornerShape(cornerRadius))
@@ -564,7 +563,8 @@ fun VideoPlayer(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                val thumbDrawableId = resolveDrawableId(thumb.removePrefix("drawable://"))
+                val thumbUrl = thumb
+                val thumbDrawableId = thumbUrl?.let { resolveDrawableId(it.removePrefix("drawable://")) }
                 val localBmp = localFrameBitmap
                 if (thumbDrawableId != null) {
                     Image(
@@ -584,15 +584,9 @@ fun VideoPlayer(
                             .fillMaxSize()
                             .blur(32.dp)
                     )
-                } else if (!isLocalMedia && !thumb.substringBefore("?").let {
-                        it.endsWith(".mp4", ignoreCase = true) ||
-                            it.endsWith(".mov", ignoreCase = true) ||
-                            it.endsWith(".webm", ignoreCase = true) ||
-                            it.endsWith(".mkv", ignoreCase = true)
-                    }
-                ) {
+                } else if (!isLocalMedia && !thumbUrl.isNullOrBlank() && !com.example.data.isVideoUrlString(thumbUrl)) {
                     AsyncImage(
-                        model = thumb,
+                        model = thumbUrl,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -639,7 +633,8 @@ fun VideoPlayer(
 
         // Thumbnail scrim when not playing or loading or errored (Fit - shows full frame)
         if ((!isPlaying && currentMs == 0L) || hasVideoError) {
-            val thumbDrawableId = resolveDrawableId(thumb.removePrefix("drawable://"))
+            val thumbUrl = thumb
+            val thumbDrawableId = thumbUrl?.let { resolveDrawableId(it.removePrefix("drawable://")) }
             val localBmp = localFrameBitmap
             if (thumbDrawableId != null) {
                 val p = painterResource(id = thumbDrawableId)
@@ -660,12 +655,12 @@ fun VideoPlayer(
                     contentScale = if (wrapVideoHeight) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (!isLocalMedia && !isThumbError) {
-                key(thumb, videoRetryAttempt) {
-                    val thumbReq = remember(thumb, videoRetryAttempt, context) {
+            } else if (!isLocalMedia && !isThumbError && !thumbUrl.isNullOrBlank() && !com.example.data.isVideoUrlString(thumbUrl)) {
+                key(thumbUrl, videoRetryAttempt) {
+                    val thumbReq = remember(thumbUrl, videoRetryAttempt, context) {
                         ImageRequest.Builder(context)
-                            .data(thumb)
-                            .memoryCacheKey("${thumb}_v$videoRetryAttempt")
+                            .data(thumbUrl)
+                            .memoryCacheKey("${thumbUrl}_v$videoRetryAttempt")
                             .build()
                     }
                     AsyncImage(

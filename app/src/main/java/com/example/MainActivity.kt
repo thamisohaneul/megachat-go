@@ -2407,6 +2407,11 @@ fun MegaChatGoApp(
         return
     }
 
+    val seasonalSettings by com.example.seasonal.SeasonalLiveFrameManager.settingsFlow.collectAsStateWithLifecycle()
+    val isSeasonalActive by com.example.seasonal.SeasonalLiveFrameManager.isFrameActiveFlow.collectAsStateWithLifecycle()
+    val isGiftBubblesActive by com.example.seasonal.SeasonalLiveFrameManager.isGiftBubblesActiveFlow.collectAsStateWithLifecycle()
+    val isSantaCapActive by com.example.seasonal.SeasonalLiveFrameManager.isSantaCapActiveFlow.collectAsStateWithLifecycle()
+
     MegaChatGoTheme(darkTheme = userProfile.isDarkMode) {
         CompositionLocalProvider(
             LocalHideReadReceipts provides false,
@@ -2416,7 +2421,10 @@ fun MegaChatGoApp(
             LocalOnInternalLinkClick provides onInternalLinkClickAction,
             com.example.ui.components.LocalMegaChatBadgeDirectory provides badgeDirectory,
             LocalConnectivityState provides ConnectivityUiState(isOnline = isOnline, justCameBackOnline = justCameBackOnline),
-            LocalMediaRetryTick provides mediaRetryTick
+            LocalMediaRetryTick provides mediaRetryTick,
+            com.example.ui.components.LocalSeasonalLiveFrameActive provides isSeasonalActive,
+            com.example.ui.components.LocalSeasonalGiftBubblesActive provides isGiftBubblesActive,
+            com.example.ui.components.LocalSeasonalSantaCapActive provides isSantaCapActive
         ) {
         Box(
             modifier = Modifier
@@ -2448,6 +2456,16 @@ fun MegaChatGoApp(
                     }
                 }
         ) {
+            if (isSeasonalActive) {
+                com.example.ui.components.ChristmasSeasonalLiveFrameOverlay(
+                    isActive = true,
+                    sparklesEnabled = seasonalSettings.isSparklesActive(),
+                    isDarkMode = userProfile.isDarkMode,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(5000f)
+                )
+            }
             val isUploading by megaViewModel.isUploading.collectAsStateWithLifecycle()
             val uploadProgress by megaViewModel.uploadProgress.collectAsStateWithLifecycle()
             val uploadOverlayTitle by megaViewModel.uploadOverlayTitle.collectAsStateWithLifecycle()

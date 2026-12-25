@@ -183,10 +183,22 @@ fun SettingsScreen(
     var showInlineImpersonationReports by remember { mutableStateOf(false) }
     var showInlineMaintenanceUpdates by remember { mutableStateOf(false) }
     var showInlineLaunchGiftSettings by remember { mutableStateOf(false) }
+    var showInlineSeasonalFrameSettings by remember { mutableStateOf(false) }
     var showInlineOfficialManagement by remember { mutableStateOf(false) }
     var showLogoutConfirmDialog by remember { mutableStateOf(false) }
 
     val showOwnerAdmin = profile.isOwner || isOwnerToolsVisible
+
+    if (profile.isOwner && showInlineSeasonalFrameSettings) {
+        OwnerSeasonalFrameSettingsScreen(
+            isOwner = profile.isOwner,
+            isDarkMode = profile.isDarkMode,
+            initialSettings = null,
+            onSaved = { _ -> },
+            onBack = { showInlineSeasonalFrameSettings = false }
+        )
+        return
+    }
 
     if (profile.isOwner && showInlineOfficialManagement) {
         OwnerOfficialManagementScreen(
@@ -673,6 +685,22 @@ fun SettingsScreen(
                                 },
                                 onClick = { showInlineLaunchGiftSettings = true },
                                 testTag = "settings_row_owner_launch_gift"
+                            )
+                            SettingsRowDivider(dividerColor)
+                            WhatsAppStyleSettingsRow(
+                                title = "Seasonal Live Frame",
+                                subtitle = "Christmas live frame schedule & toggles",
+                                badgeColor = Color(0xFF4A0E8A),
+                                iconContent = {
+                                    Icon(
+                                        imageVector = Icons.Filled.CardGiftcard,
+                                        contentDescription = "Seasonal Live Frame",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                },
+                                onClick = { showInlineSeasonalFrameSettings = true },
+                                testTag = "settings_row_owner_seasonal_frame"
                             )
                         }
                     }

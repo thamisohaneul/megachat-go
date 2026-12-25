@@ -1423,7 +1423,23 @@ fun isVideoUrlString(url: String): Boolean {
         clean.endsWith(".mp4") ||
         clean.endsWith(".mov") ||
         clean.endsWith(".mkv") ||
-        clean.endsWith(".webm")
+        clean.endsWith(".webm") ||
+        clean.endsWith(".m4v") ||
+        clean.endsWith(".avi")
+}
+
+fun deriveVideoThumbnailUrl(url: String, explicitThumb: String? = null): String? {
+    val explicit = explicitThumb?.trim()?.takeIf { it.isNotBlank() }
+    if (explicit != null) return explicit
+    val clean = url.trim()
+    if (clean.isBlank()) return null
+    return when {
+        clean.contains("cloudinary", ignoreCase = true) ->
+            clean.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg")
+        clean.contains("ik.imagekit.io", ignoreCase = true) && isVideoUrlString(clean) ->
+            "${clean.substringBefore("?").trimEnd('/')}/ik-thumbnail.jpg"
+        else -> null
+    }
 }
 
 fun Post.allMedia(): List<MediaItem> {
@@ -1434,7 +1450,7 @@ fun Post.allMedia(): List<MediaItem> {
             return cleaned.mapIndexed { i, url ->
                 val itemType = media_types?.getOrNull(i)?.takeIf { it.isNotBlank() }
                     ?: if (isVideoUrlString(url)) "video" else if (media_type == "video" && cleaned.size == 1) "video" else "image"
-                val thumb = if (itemType == "video") thumbnail_url ?: url.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+                val thumb = if (itemType == "video") deriveVideoThumbnailUrl(url, thumbnail_url) else null
                 MediaItem(url, itemType, thumb)
             }
         }
@@ -1447,7 +1463,7 @@ fun Post.allMedia(): List<MediaItem> {
         if (combined.isNotEmpty()) {
             return combined.map { u ->
                 val isVid = u in urls || isVideoUrlString(u)
-                val thumb = if (isVid) thumbnail_url ?: u.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+                val thumb = if (isVid) deriveVideoThumbnailUrl(u, thumbnail_url) else null
                 MediaItem(u, if (isVid) "video" else "image", thumb)
             }
         }
@@ -1458,7 +1474,7 @@ fun Post.allMedia(): List<MediaItem> {
         if (urls.isNotEmpty()) {
             return urls.map { u ->
                 val isVid = isVideoUrlString(u) || (media_type == "video" && urls.size == 1)
-                val thumb = if (isVid) thumbnail_url ?: u.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+                val thumb = if (isVid) deriveVideoThumbnailUrl(u, thumbnail_url) else null
                 MediaItem(u, if (isVid) "video" else "image", thumb)
             }
         }
@@ -1469,7 +1485,7 @@ fun Post.allMedia(): List<MediaItem> {
         if (urls.isNotEmpty()) {
             return urls.map { u ->
                 val isVid = isVideoUrlString(u)
-                val thumb = if (isVid) thumbnail_url ?: u.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+                val thumb = if (isVid) deriveVideoThumbnailUrl(u, thumbnail_url) else null
                 MediaItem(u, if (isVid) "video" else "image", thumb)
             }
         }
@@ -1477,7 +1493,7 @@ fun Post.allMedia(): List<MediaItem> {
     val fallbackUrl = media_urls?.firstOrNull() ?: video_url ?: media_url ?: image_url ?: ""
     if (fallbackUrl.isBlank()) return emptyList()
     val isVid = isVideoUrlString(fallbackUrl) || media_type == "video"
-    val thumb = if (isVid) thumbnail_url ?: fallbackUrl.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+    val thumb = if (isVid) deriveVideoThumbnailUrl(fallbackUrl, thumbnail_url) else null
     return listOf(MediaItem(fallbackUrl, if (isVid) "video" else "image", thumb))
 }
 
@@ -1534,7 +1550,7 @@ fun Message.allMedia(): List<MediaItem> {
             url in videoSet ||
             isVideoUrlString(url) ||
             (media_type.equals("video", ignoreCase = true) && urls.size == 1)
-        val thumb = if (isVid) thumbnail_url?.ifBlank { null } ?: url.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+        val thumb = if (isVid) deriveVideoThumbnailUrl(url, thumbnail_url) else null
         MediaItem(url, if (isVid) "video" else "image", thumb)
     }
 }
@@ -1552,7 +1568,7 @@ fun ChatMessageEntity.allMedia(): List<MediaItem> {
     return items.map { item ->
         val isVid = isVideoUrlString(item) ||
             (mediaType.equals("VIDEO", ignoreCase = true) && items.size == 1)
-        val thumb = if (isVid) item.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+        val thumb = if (isVid) deriveVideoThumbnailUrl(item) else null
         MediaItem(url = item, type = if (isVid) "video" else "image", thumbnail = thumb)
     }
 }
@@ -1573,7 +1589,7 @@ fun UpdatePostEntity.allMedia(): List<MediaItem> {
 
     return items.map { item ->
         val isVid = isVideoUrlString(item) || (mediaType.equals("VIDEO", ignoreCase = true) && items.size == 1)
-        val thumb = if (isVid) item.replace(Regex("""\.[a-zA-Z0-9]+$"""), ".jpg") else null
+        val thumb = if (isVid) deriveVideoThumbnailUrl(item) else null
         MediaItem(url = item, type = if (isVid) "video" else "image", thumbnail = thumb)
     }
 }

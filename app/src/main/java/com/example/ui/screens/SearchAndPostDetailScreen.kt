@@ -3635,6 +3635,7 @@ fun MegaPostDetailScreen(
                         onPhotoClick = { page -> initialFullScreenPhotoIndex = page; showFullScreenPhoto = true },
                         onVideoClick = { /* Handle video interaction if needed */ },
                         isUpdatesFeed = false,
+                        isAutoplay = true,
                         showDotsInternal = true
                     )
                 }
