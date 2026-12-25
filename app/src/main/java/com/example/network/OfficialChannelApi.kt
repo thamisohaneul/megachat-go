@@ -898,6 +898,28 @@ object OfficialChannelApi {
     /** Hard deletes announcement (cascades reactions/views/actions) and cleans up Cloudinary / legacy Storage media. */
     suspend fun deleteAnnouncement(announcement: OfficialAnnouncement): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val isImageKitMedia = announcement.mediaProvider.equals(CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                announcement.mediaUrl.contains("ik.imagekit.io", ignoreCase = true)
+            if (isImageKitMedia) {
+                val fileId = announcement.providerFileId.trim()
+                if (fileId.isNotBlank() && !fileId.equals("null", ignoreCase = true)) {
+                    val (delCode, delBody) = runCatching {
+                        SupabaseClient.deleteImageKitAssets(listOf(fileId))
+                    }.getOrElse { e ->
+                        0 to (e.message ?: "ImageKit delete exception")
+                    }
+                    if (delCode in 200..299) {
+                        Log.d(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement delete HTTP $delCode fileId=$fileId")
+                    } else {
+                        Log.w(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement delete failed HTTP $delCode fileId=$fileId: ${delBody.take(200)}")
+                    }
+                } else {
+                    Log.w(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement ${announcement.id} is ImageKit media but missing provider_file_id; proceeding with DB delete")
+                }
+            } else if (announcement.cloudinaryPublicId.isNotBlank()) {
+                runCatching { SupabaseClient.deleteCloudinaryAssets(listOf(announcement.cloudinaryPublicId)) }
+            }
+
             val (code, raw) = executeWithAuthRetry { token ->
                 Request.Builder()
                     .url("${baseUrl()}/rest/v1/official_announcements?id=eq.${enc(announcement.id)}")
@@ -907,16 +929,8 @@ object OfficialChannelApi {
                     .build()
             }
             if (code !in 200..299) error("Failed to delete announcement (HTTP $code): $raw")
-            if (announcement.mediaProvider.equals(CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) && announcement.providerFileId.isNotBlank()) {
-                val (delCode, delBody) = SupabaseClient.deleteImageKitAssets(listOf(announcement.providerFileId))
-                if (delCode in 200..299) {
-                    Log.d(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement delete HTTP $delCode fileId=${announcement.providerFileId}")
-                } else {
-                    Log.e(CloudinaryHelper.IMAGEKIT_DEBUG_TAG, "announcement delete failed HTTP $delCode: ${delBody.take(200)}")
-                }
-            } else if (announcement.cloudinaryPublicId.isNotBlank()) {
-                runCatching { SupabaseClient.deleteCloudinaryAssets(listOf(announcement.cloudinaryPublicId)) }
-            } else if (announcement.mediaUrl.contains("/storage/v1/object/public/")) {
+
+            if (!isImageKitMedia && announcement.cloudinaryPublicId.isBlank() && announcement.mediaUrl.contains("/storage/v1/object/public/")) {
                 deleteStorageObjectByPublicUrl(announcement.mediaUrl)
             }
             Unit

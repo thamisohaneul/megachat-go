@@ -14769,9 +14769,110 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun collectIdList(el: kotlinx.serialization.json.JsonElement?, target: MutableSet<String>) {
+        when (el) {
+            is JsonArray -> el.forEach { item ->
+                (item as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?.let { target.add(it) }
+            }
+            is JsonPrimitive -> el.contentOrNull.orEmpty()
+                .removePrefix("[").removeSuffix("]")
+                .split(",")
+                .map { it.trim().trim('"') }
+                .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                .forEach { target.add(it) }
+            else -> Unit
+        }
+    }
+
+    private fun rowContainsImageKitUrl(row: JsonObject, urlCols: List<String>): Boolean {
+        urlCols.forEach { col ->
+            val raw = (row[col] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            if (raw.contains("ik.imagekit.io", ignoreCase = true)) return true
+        }
+        val mediaUrls = row["media_urls"]
+        if (mediaUrls is JsonArray) {
+            if (mediaUrls.any { (it as? JsonPrimitive)?.contentOrNull.orEmpty().contains("ik.imagekit.io", ignoreCase = true) }) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun deleteMessage(messageId: String) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val original = repository.getMessageById(messageId)
+
+            val imageKitIdsToDelete = mutableSetOf<String>()
+            val cloudIdsToDelete = mutableSetOf<String>()
+            var sawImageKitMedia = original?.mediaDrawableName.orEmpty().contains("ik.imagekit.io", ignoreCase = true)
+
+            runCatching {
+                val remoteRows = SupabaseClient.from("messages").select(
+                    "media_provider,provider_file_id,provider_file_ids,cloudinary_id,cloudinary_ids,media_url,media_urls,video_url,voice_note_url"
+                ) {
+                    filter { eq("id", messageId) }
+                }.decodeList<JsonObject>()
+                remoteRows.forEach { row ->
+                    val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val rowImageKitIds = mutableSetOf<String>()
+                    (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?.let { rowImageKitIds.add(it) }
+                    collectIdList(row["provider_file_ids"], rowImageKitIds)
+
+                    val isRowImageKit = rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                        rowContainsImageKitUrl(row, listOf("media_url", "video_url", "voice_note_url")) ||
+                        rowImageKitIds.isNotEmpty()
+                    if (isRowImageKit) {
+                        sawImageKitMedia = true
+                        imageKitIdsToDelete.addAll(rowImageKitIds)
+                    } else {
+                        (row["cloudinary_id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                            ?.let { cloudIdsToDelete.add(it) }
+                        collectIdList(row["cloudinary_ids"], cloudIdsToDelete)
+                        listOf("media_url", "video_url", "voice_note_url").forEach { col ->
+                            (row[col] as? JsonPrimitive)?.contentOrNull?.split(",")?.forEach { url ->
+                                com.example.network.CloudinaryHelper.extractPublicIdFromUrl(url)?.let { cloudIdsToDelete.add(it) }
+                            }
+                        }
+                        (row["media_urls"] as? JsonArray)?.forEach { item ->
+                            (item as? JsonPrimitive)?.contentOrNull?.let { url ->
+                                com.example.network.CloudinaryHelper.extractPublicIdFromUrl(url)?.let { cloudIdsToDelete.add(it) }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteMessage($messageId): failed to query remote media IDs: ${err.message}"
+                )
+            }
+
+            if (imageKitIdsToDelete.isNotEmpty()) {
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                        context = getApplication(),
+                        mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                        providerFileIds = imageKitIdsToDelete.toList()
+                    )
+                }
+            } else if (sawImageKitMedia) {
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteMessage($messageId): ImageKit media missing provider_file_id; proceeding with DB delete"
+                )
+            }
+
+            if (cloudIdsToDelete.isNotEmpty()) {
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                }
+            }
+
             repository.markMessageDeleted(messageId, "🚫 You deleted this message")
             if (original != null) {
                 repository.getChatById(original.chatId)?.let { chat ->
@@ -14782,8 +14883,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 "is_deleted" to true,
                 "content" to "🚫 This message was deleted"
             )
-            SupabaseClient.from("messages").update(remoteUpdate) {
-                filter { eq("id", messageId) }
+            runCatching {
+                SupabaseClient.from("messages").update(remoteUpdate) {
+                    filter { eq("id", messageId) }
+                }
             }
             showToast("Message deleted")
         }
@@ -17453,6 +17556,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             com.example.network.CloudinaryHelper.extractPublicIdFromUrl(channel.imageResName)?.let {
                 cloudIdsToDelete.add(it)
             }
+            var sawImageKitMedia = false
             runCatching {
                 val wavePosts = SupabaseClient.from("waves").select(
                     "id,media_provider,provider_file_id,provider_file_ids,cloudinary_public_id,cloudinary_public_ids,media_url,media_urls,photo_url,video_url,voice_note_url,video_note_url,audio_url"
@@ -17462,36 +17566,21 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 wavePosts.forEach { row ->
                     (row["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { postIdsInWave.add(it) }
                     val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
-                        (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                        row["provider_file_ids"]?.let { el ->
-                            when (el) {
-                                is JsonArray -> el.forEach { item ->
-                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                                }
-                                is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                    .removePrefix("[").removeSuffix("]")
-                                    .split(",").map { it.trim().trim('"') }
-                                    .filter { it.isNotBlank() }
-                                    .forEach { imageKitIdsToDelete.add(it) }
-                                else -> Unit
-                            }
-                        }
+                    val rowImageKitIds = mutableSetOf<String>()
+                    (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?.let { rowImageKitIds.add(it) }
+                    collectIdList(row["provider_file_ids"], rowImageKitIds)
+
+                    val isRowImageKit = rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                        rowContainsImageKitUrl(row, listOf("media_url", "photo_url", "video_url", "voice_note_url", "video_note_url", "audio_url")) ||
+                        rowImageKitIds.isNotEmpty()
+                    if (isRowImageKit) {
+                        sawImageKitMedia = true
+                        imageKitIdsToDelete.addAll(rowImageKitIds)
                     } else {
                         (row["cloudinary_public_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                        row["cloudinary_public_ids"]?.let { el ->
-                            when (el) {
-                                is JsonArray -> el.forEach { item ->
-                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                                }
-                                is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                    .removePrefix("[").removeSuffix("]")
-                                    .split(",").map { it.trim().trim('"') }
-                                    .filter { it.isNotBlank() }
-                                    .forEach { cloudIdsToDelete.add(it) }
-                                else -> Unit
-                            }
-                        }
+                        collectIdList(row["cloudinary_public_ids"], cloudIdsToDelete)
                     }
                     listOf("media_url", "photo_url", "video_url", "voice_note_url", "video_note_url", "audio_url").forEach { col ->
                         (row[col] as? JsonPrimitive)?.contentOrNull?.split(",")?.forEach { url ->
@@ -17513,14 +17602,26 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 repository.getAllPosts().filter { it.channelId == channel.id }.forEach { localPost ->
                     postIdsInWave.add(localPost.id)
-                    if (localPost.mediaProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
-                        localPost.providerFileId?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                        localPost.providerFileIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { imageKitIdsToDelete.add(it) }
+                    val localUrls = listOfNotNull(
+                        localPost.mediaUrl, localPost.photoUrl, localPost.videoUrl,
+                        localPost.voiceNoteUrl, localPost.videoNoteUrl, localPost.audioUrl,
+                        localPost.mediaUrlsCsv
+                    )
+                    val isLocalImageKit = localPost.mediaProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                        localUrls.any { it.contains("ik.imagekit.io", ignoreCase = true) } ||
+                        !localPost.providerFileId.isNullOrBlank() ||
+                        !localPost.providerFileIdsCsv.isNullOrBlank()
+                    if (isLocalImageKit) {
+                        sawImageKitMedia = true
+                        localPost.providerFileId?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.let { imageKitIdsToDelete.add(it) }
+                        localPost.providerFileIdsCsv?.split(",")?.map { it.trim() }
+                            ?.filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                            ?.forEach { imageKitIdsToDelete.add(it) }
                     } else {
                         localPost.cloudinaryPublicId?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
                         localPost.cloudinaryPublicIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { cloudIdsToDelete.add(it) }
                     }
-                    listOfNotNull(localPost.mediaUrl, localPost.photoUrl, localPost.videoUrl, localPost.voiceNoteUrl, localPost.videoNoteUrl, localPost.audioUrl, localPost.mediaUrlsCsv)
+                    localUrls
                         .flatMap { it.split(",") }
                         .forEach { url ->
                             com.example.network.CloudinaryHelper.extractPublicIdFromUrl(url)?.let { cloudIdsToDelete.add(it) }
@@ -17529,14 +17630,23 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (imageKitIdsToDelete.isNotEmpty()) {
-                com.example.network.CloudinaryHelper.deleteMediaByProvider(
-                    context = getApplication(),
-                    mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
-                    providerFileIds = imageKitIdsToDelete.toList()
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                        context = getApplication(),
+                        mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                        providerFileIds = imageKitIdsToDelete.toList()
+                    )
+                }
+            } else if (sawImageKitMedia) {
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteChannel(${channel.id}): ImageKit media missing provider_file_id; proceeding with DB delete"
                 )
             }
             if (cloudIdsToDelete.isNotEmpty()) {
-                com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                }
             }
 
             // Delete related rows: wave_post_reactions, wave_post_views, wave_mentions
@@ -21721,54 +21831,58 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             // Fetch ImageKit & Cloudinary IDs for this post before marking deleted
             val cloudIdsToDelete = mutableSetOf<String>()
             val imageKitIdsToDelete = mutableSetOf<String>()
+            var sawImageKitMedia = false
             runCatching {
-                val remoteRows = SupabaseClient.from("posts").select("media_provider,provider_file_id,provider_file_ids,cloudinary_ids,cloudinary_id") {
+                val remoteRows = SupabaseClient.from("posts").select(
+                    "media_provider,provider_file_id,provider_file_ids,cloudinary_ids,cloudinary_id,media_url,media_urls,image_url,video_url"
+                ) {
                     filter { eq("id", postId) }
                 }.decodeList<JsonObject>()
                 remoteRows.forEach { row ->
                     val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
-                        (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                        row["provider_file_ids"]?.let { el ->
-                            if (el is JsonArray) {
-                                el.forEach { item ->
-                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                                }
-                            } else if (el is JsonPrimitive) {
-                                el.contentOrNull?.removePrefix("[")?.removeSuffix("]")
-                                    ?.split(",")?.map { it.trim().trim('"') }
-                                    ?.filter { it.isNotBlank() }
-                                    ?.forEach { imageKitIdsToDelete.add(it) }
-                            }
-                        }
+                    val rowImageKitIds = mutableSetOf<String>()
+                    (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?.let { rowImageKitIds.add(it) }
+                    collectIdList(row["provider_file_ids"], rowImageKitIds)
+
+                    val isRowImageKit = rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                        rowContainsImageKitUrl(row, listOf("media_url", "image_url", "video_url")) ||
+                        rowImageKitIds.isNotEmpty()
+                    if (isRowImageKit) {
+                        sawImageKitMedia = true
+                        imageKitIdsToDelete.addAll(rowImageKitIds)
                     } else {
-                        row["cloudinary_ids"]?.let { el ->
-                            if (el is JsonArray) {
-                                el.forEach { item ->
-                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                                }
-                            } else if (el is JsonPrimitive) {
-                                el.contentOrNull?.removePrefix("[")?.removeSuffix("]")
-                                    ?.split(",")?.map { it.trim().trim('"') }
-                                    ?.filter { it.isNotBlank() }
-                                    ?.forEach { cloudIdsToDelete.add(it) }
-                            }
-                        }
+                        collectIdList(row["cloudinary_ids"], cloudIdsToDelete)
                         (row["cloudinary_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
                             cloudIdsToDelete.add(it)
                         }
                     }
                 }
+            }.onFailure { err ->
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteUpdatePost($postId): failed to query remote media IDs: ${err.message}"
+                )
             }
             if (imageKitIdsToDelete.isNotEmpty()) {
-                com.example.network.CloudinaryHelper.deleteMediaByProvider(
-                    context = getApplication(),
-                    mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
-                    providerFileIds = imageKitIdsToDelete.toList()
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                        context = getApplication(),
+                        mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                        providerFileIds = imageKitIdsToDelete.toList()
+                    )
+                }
+            } else if (sawImageKitMedia) {
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteUpdatePost($postId): ImageKit media missing provider_file_id; proceeding with DB delete"
                 )
             }
             if (cloudIdsToDelete.isNotEmpty()) {
-                com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                }
             }
 
             repository.deleteUpdatePost(postId)
@@ -25153,27 +25267,34 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             val cloudIdsToDelete = mutableSetOf<String>()
             val imageKitIdsToDelete = mutableSetOf<String>()
+            var sawImageKitMedia = false
             runCatching {
                 val localPost = repository.getAllPosts().find { it.id == postId }
-                if (localPost?.mediaProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
-                    localPost?.providerFileId?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                    localPost?.providerFileIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach {
-                        imageKitIdsToDelete.add(it)
-                    }
+                val localUrls = if (localPost != null) {
+                    listOfNotNull(
+                        localPost.mediaUrl, localPost.photoUrl, localPost.videoUrl,
+                        localPost.voiceNoteUrl, localPost.videoNoteUrl, localPost.audioUrl,
+                        localPost.mediaUrlsCsv
+                    )
+                } else emptyList()
+                val isLocalImageKit = localPost?.mediaProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                    localUrls.any { it.contains("ik.imagekit.io", ignoreCase = true) } ||
+                    !localPost?.providerFileId.isNullOrBlank() ||
+                    !localPost?.providerFileIdsCsv.isNullOrBlank()
+                if (isLocalImageKit) {
+                    sawImageKitMedia = true
+                    localPost?.providerFileId?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.let { imageKitIdsToDelete.add(it) }
+                    localPost?.providerFileIdsCsv?.split(",")?.map { it.trim() }
+                        ?.filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?.forEach { imageKitIdsToDelete.add(it) }
                 } else {
                     localPost?.cloudinaryPublicId?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
                     localPost?.cloudinaryPublicIdsCsv?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach {
                         cloudIdsToDelete.add(it)
                     }
                 }
-                if (localPost != null) {
-                    listOfNotNull(
-                        localPost.mediaUrl, localPost.photoUrl, localPost.videoUrl,
-                        localPost.voiceNoteUrl, localPost.videoNoteUrl, localPost.audioUrl,
-                        localPost.mediaUrlsCsv
-                    ).flatMap { it.split(",") }.forEach { url ->
-                        com.example.network.CloudinaryHelper.extractPublicIdFromUrl(url)?.let { cloudIdsToDelete.add(it) }
-                    }
+                localUrls.flatMap { it.split(",") }.forEach { url ->
+                    com.example.network.CloudinaryHelper.extractPublicIdFromUrl(url)?.let { cloudIdsToDelete.add(it) }
                 }
             }
             runCatching {
@@ -25184,40 +25305,23 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 }.decodeList<JsonObject>()
                 remoteRows.forEach { row ->
                     val rowProvider = (row["media_provider"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                    if (rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true)) {
-                        (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
-                            imageKitIdsToDelete.add(it)
-                        }
-                        row["provider_file_ids"]?.let { el ->
-                            when (el) {
-                                is JsonArray -> el.forEach { item ->
-                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { imageKitIdsToDelete.add(it) }
-                                }
-                                is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                    .removePrefix("[").removeSuffix("]")
-                                    .split(",").map { it.trim().trim('"') }
-                                    .filter { it.isNotBlank() }
-                                    .forEach { imageKitIdsToDelete.add(it) }
-                                else -> Unit
-                            }
-                        }
+                    val rowImageKitIds = mutableSetOf<String>()
+                    (row["provider_file_id"] as? JsonPrimitive)?.contentOrNull?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?.let { rowImageKitIds.add(it) }
+                    collectIdList(row["provider_file_ids"], rowImageKitIds)
+
+                    val isRowImageKit = rowProvider.equals(com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT, ignoreCase = true) ||
+                        rowContainsImageKitUrl(row, listOf("media_url", "photo_url", "video_url", "voice_note_url", "video_note_url", "audio_url")) ||
+                        rowImageKitIds.isNotEmpty()
+                    if (isRowImageKit) {
+                        sawImageKitMedia = true
+                        imageKitIdsToDelete.addAll(rowImageKitIds)
                     } else {
                         (row["cloudinary_public_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
                             cloudIdsToDelete.add(it)
                         }
-                        row["cloudinary_public_ids"]?.let { el ->
-                            when (el) {
-                                is JsonArray -> el.forEach { item ->
-                                    (item as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { cloudIdsToDelete.add(it) }
-                                }
-                                is JsonPrimitive -> el.contentOrNull.orEmpty()
-                                    .removePrefix("[").removeSuffix("]")
-                                    .split(",").map { it.trim().trim('"') }
-                                    .filter { it.isNotBlank() }
-                                    .forEach { cloudIdsToDelete.add(it) }
-                                else -> Unit
-                            }
-                        }
+                        collectIdList(row["cloudinary_public_ids"], cloudIdsToDelete)
                     }
                     listOf("media_url", "photo_url", "video_url", "voice_note_url", "video_note_url", "audio_url").forEach { col ->
                         (row[col] as? JsonPrimitive)?.contentOrNull?.split(",")?.forEach { url ->
@@ -25234,17 +25338,31 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+            }.onFailure { err ->
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteWavePost($postId): failed to query remote media IDs: ${err.message}"
+                )
             }
 
             if (imageKitIdsToDelete.isNotEmpty()) {
-                com.example.network.CloudinaryHelper.deleteMediaByProvider(
-                    context = getApplication(),
-                    mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
-                    providerFileIds = imageKitIdsToDelete.toList()
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByProvider(
+                        context = getApplication(),
+                        mediaProvider = com.example.network.CloudinaryHelper.MEDIA_PROVIDER_IMAGEKIT,
+                        providerFileIds = imageKitIdsToDelete.toList()
+                    )
+                }
+            } else if (sawImageKitMedia) {
+                android.util.Log.w(
+                    com.example.network.CloudinaryHelper.IMAGEKIT_DEBUG_TAG,
+                    "deleteWavePost($postId): ImageKit media missing provider_file_id; proceeding with DB delete"
                 )
             }
             if (cloudIdsToDelete.isNotEmpty()) {
-                com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                runCatching {
+                    com.example.network.CloudinaryHelper.deleteMediaByIds(getApplication(), cloudIdsToDelete.toList())
+                }
             }
 
             runCatching {

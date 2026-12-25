@@ -7048,8 +7048,14 @@ object SupabaseClient {
     }
 
     suspend fun deleteImageKitAssets(fileIds: List<String>): Pair<Int, String> = withContext(Dispatchers.IO) {
-        val uniqueIds = fileIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        if (uniqueIds.isEmpty()) return@withContext (400 to "No ImageKit file IDs provided")
+        val uniqueIds = fileIds
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            .distinct()
+        if (uniqueIds.isEmpty()) {
+            android.util.Log.w("ImageKitDebug", "imagekit-delete skipped: no fileId provided")
+            return@withContext (400 to "No ImageKit file IDs provided")
+        }
         if (!isConfigured()) return@withContext (503 to "Supabase not configured")
         runCatching {
             ensureValidAccessToken(forceRefresh = false)
@@ -7057,38 +7063,64 @@ object SupabaseClient {
             val anonKey = Supabase.supabaseKey
             var activeToken = currentAccessToken?.takeIf { it.isNotBlank() }
                 ?: return@runCatching (401 to "Missing authenticated Supabase session")
-            val bodyJson = buildJsonObject {
-                put("file_id", uniqueIds.first())
-                putJsonArray("file_ids") {
-                    uniqueIds.forEach { add(JsonPrimitive(it)) }
-                }
-            }.toString()
             val client = OkHttpClient.Builder()
                 .connectTimeout(12000, TimeUnit.MILLISECONDS)
                 .writeTimeout(12000, TimeUnit.MILLISECONDS)
                 .readTimeout(12000, TimeUnit.MILLISECONDS)
                 .build()
             val url = "$baseUrl/functions/v1/imagekit-delete"
-            fun buildReq(token: String) = Request.Builder()
+            fun buildReq(token: String, payload: String) = Request.Builder()
                 .url(url)
                 .header("apikey", anonKey)
                 .header("Authorization", "Bearer $token")
                 .header("Content-Type", "application/json")
-                .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
 
-            client.newCall(buildReq(activeToken)).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
-                if (resp.code == 401 || resp.code == 403) {
-                    val refreshed = ensureValidAccessToken(forceRefresh = true)
-                    if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
-                        activeToken = refreshed
-                        return@use client.newCall(buildReq(activeToken)).execute().use { r2 ->
-                            r2.code to r2.body?.string().orEmpty()
+            var lastSuccessCode = 200
+            var lastFailure: Pair<Int, String>? = null
+            var deletedCount = 0
+
+            for (fileId in uniqueIds) {
+                val bodyJson = buildJsonObject {
+                    put("file_id", fileId)
+                    putJsonArray("file_ids") { add(JsonPrimitive(fileId)) }
+                }.toString()
+                val result = runCatching {
+                    client.newCall(buildReq(activeToken, bodyJson)).execute().use { resp ->
+                        val respBody = resp.body?.string().orEmpty()
+                        if (resp.code == 401 || resp.code == 403) {
+                            val refreshed = ensureValidAccessToken(forceRefresh = true)
+                            if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                                activeToken = refreshed
+                                return@use client.newCall(buildReq(activeToken, bodyJson)).execute().use { r2 ->
+                                    r2.code to r2.body?.string().orEmpty()
+                                }
+                            }
                         }
+                        resp.code to respBody
                     }
+                }.getOrElse { e ->
+                    0 to (e.message ?: "ImageKit delete exception")
                 }
-                resp.code to respBody
+
+                if (result.first in 200..299) {
+                    deletedCount++
+                    lastSuccessCode = result.first
+                } else {
+                    lastFailure = result
+                    android.util.Log.w(
+                        "ImageKitDebug",
+                        "imagekit-delete failed for fileId=$fileId HTTP ${result.first}: ${result.second.take(200)}"
+                    )
+                }
+            }
+
+            if (deletedCount == uniqueIds.size) {
+                lastSuccessCode to "Deleted $deletedCount/${uniqueIds.size} file(s)"
+            } else {
+                val fail = lastFailure ?: (500 to "Partial delete ($deletedCount/${uniqueIds.size})")
+                fail.first to "Deleted $deletedCount/${uniqueIds.size}: ${fail.second}"
             }
         }.getOrElse { e ->
             0 to (e.message ?: "ImageKit delete exception")

@@ -1668,22 +1668,36 @@ object CloudinaryHelper {
     ): Int = withContext(Dispatchers.IO) {
         when (resolveDeleteTarget(mediaProvider)) {
             MediaDeleteTarget.IMAGEKIT -> {
-                val uniqueIds = providerFileIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-                if (uniqueIds.isEmpty()) return@withContext 0
-                val (status, body) = SupabaseClient.deleteImageKitAssets(uniqueIds)
-                val safeMsg = body.take(260).replace(Regex("[\r\n]+"), " ")
-                if (status in 200..299) {
-                    Log.d(IMAGEKIT_DEBUG_TAG, "imagekit-delete HTTP $status: deleted ${uniqueIds.size} file(s)")
-                } else {
-                    Log.e(IMAGEKIT_DEBUG_TAG, "imagekit-delete failed HTTP $status: $safeMsg")
+                val uniqueIds = providerFileIds
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    .distinct()
+                if (uniqueIds.isEmpty()) {
+                    Log.w(IMAGEKIT_DEBUG_TAG, "imagekit-delete skipped: missing provider fileId(s)")
+                    return@withContext 0
                 }
+                var deletedCount = 0
                 val mediaDir = File(context.filesDir, "chat_media")
-                if (mediaDir.exists()) {
-                    uniqueIds.forEach { fid ->
-                        mediaDir.listFiles()?.filter { it.name.contains(fid) }?.forEach { it.delete() }
+                for (fid in uniqueIds) {
+                    val (status, body) = runCatching {
+                        SupabaseClient.deleteImageKitAssets(listOf(fid))
+                    }.getOrElse { e ->
+                        0 to (e.message ?: "ImageKit delete exception")
+                    }
+                    val safeMsg = body.take(260).replace(Regex("[\r\n]+"), " ")
+                    if (status in 200..299) {
+                        deletedCount++
+                        Log.d(IMAGEKIT_DEBUG_TAG, "imagekit-delete HTTP $status: deleted fileId=$fid")
+                    } else {
+                        Log.w(IMAGEKIT_DEBUG_TAG, "imagekit-delete failed HTTP $status fileId=$fid: $safeMsg")
+                    }
+                    if (mediaDir.exists()) {
+                        runCatching {
+                            mediaDir.listFiles()?.filter { it.name.contains(fid) }?.forEach { it.delete() }
+                        }
                     }
                 }
-                if (status in 200..299) uniqueIds.size else 0
+                deletedCount
             }
             MediaDeleteTarget.CLOUDINARY -> {
                 deleteMediaByIds(context, cloudinaryPublicIds)
