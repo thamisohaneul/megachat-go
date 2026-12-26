@@ -35,6 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -42,12 +44,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -363,6 +367,7 @@ fun FullScreenViewOnceViewer(
 
     val mediaUrl = message.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
     val isVideo = message.mediaType == MessageMediaType.VIDEO.name
+    val isVoiceNote = message.mediaType == MessageMediaType.VOICE_NOTE.name
     val isPhoto = (message.mediaType == MessageMediaType.IMAGE.name || message.mediaType == MessageMediaType.CAROUSEL.name) && mediaUrl.isNotBlank()
     val bubbleSpec = remember(message.bubbleStyle, message.isOwner) {
         MegaAppearanceCatalog.resolveDisplayChatBubble(
@@ -378,6 +383,128 @@ fun FullScreenViewOnceViewer(
             .testTag("view_once_fullscreen_viewer")
     ) {
         when {
+            isVoiceNote && mediaUrl.isNotBlank() -> {
+                var isPlaying by remember { mutableStateOf(false) }
+                var hasStarted by remember { mutableStateOf(false) }
+                var isBuffering by remember { mutableStateOf(false) }
+                var progress by remember { mutableStateOf(0f) }
+                val exoPlayer = remember(mediaUrl) {
+                    ExoPlayer.Builder(context).build().apply {
+                        setMediaItem(MediaItem.fromUri(mediaUrl))
+                        repeatMode = Player.REPEAT_MODE_OFF
+                        playWhenReady = false
+                        prepare()
+                    }
+                }
+                DisposableEffect(exoPlayer) {
+                    val listener = object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            isBuffering = playbackState == Player.STATE_BUFFERING
+                            if (playbackState == Player.STATE_ENDED) {
+                                triggerCloseOnce()
+                            }
+                        }
+
+                        override fun onIsPlayingChanged(playing: Boolean) {
+                            isPlaying = playing
+                        }
+                    }
+                    exoPlayer.addListener(listener)
+                    onDispose {
+                        exoPlayer.removeListener(listener)
+                        exoPlayer.release()
+                    }
+                }
+                LaunchedEffect(isPlaying, exoPlayer) {
+                    while (isPlaying) {
+                        val dur = exoPlayer.duration
+                        val pos = exoPlayer.currentPosition
+                        if (dur > 0L) {
+                            progress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                        }
+                        kotlinx.coroutines.delay(100L)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    DottedCircleOneIcon(
+                        tint = Color(0xFFA78BFA),
+                        opened = false,
+                        size = 44.dp
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "View once voice note",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (hasStarted) "Closes automatically when finished" else "Tap play to listen once",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 13.sp
+                    )
+                    Spacer(modifier = Modifier.height(28.dp))
+                    androidx.compose.material3.Surface(
+                        onClick = {
+                            if (!hasStarted) {
+                                hasStarted = true
+                                exoPlayer.play()
+                            } else if (isPlaying) {
+                                exoPlayer.pause()
+                            } else {
+                                exoPlayer.play()
+                            }
+                        },
+                        shape = androidx.compose.foundation.shape.CircleShape,
+                        color = Color(0xFF5B21B6),
+                        modifier = Modifier
+                            .size(84.dp)
+                            .testTag("view_once_voice_play_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isBuffering) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play voice note",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { progress },
+                        color = Color(0xFFA78BFA),
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(999.dp))
+                    )
+                    if (message.mediaSubtitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = message.mediaSubtitle,
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
             isVideo && mediaUrl.isNotBlank() -> {
                 var isBuffering by remember { mutableStateOf(true) }
                 val exoPlayer = remember(mediaUrl) {

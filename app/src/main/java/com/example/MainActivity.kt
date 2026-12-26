@@ -1,5 +1,8 @@
 package com.example
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.res.Resources
 import android.os.Build
@@ -8,6 +11,8 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -195,6 +200,19 @@ import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.MegaChatGoTheme
 import com.example.viewmodel.MegaBottomTab
 import com.example.viewmodel.MegaViewModel
+import com.example.backup.DriveAuthInitResult
+import com.example.backup.GoogleDriveAppDataClient
+import com.example.network.BackupDestination
+import com.example.network.BackupLocalPrefs
+import com.example.services.BackupOperationMode
+import com.example.services.ChatBackupForegroundService
+import com.example.ui.screens.BackupDestinationScreen
+import com.example.ui.screens.BackupFoundVaultScreen
+import com.example.ui.screens.BackupProgressScreen
+import com.example.ui.screens.ChatBackupMainScreen
+import com.example.ui.screens.DeleteBackupDialog
+import com.example.ui.screens.EncryptedBackupScreen
+import com.google.android.gms.auth.api.identity.Identity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -233,6 +251,16 @@ object MegaNavRoutes {
     const val ROUTE_USER_WARNINGS = "user_warnings"
     const val ROUTE_STORY_SELECT_MEDIA = "story_select_media"
     const val ROUTE_LIVE_SPECTRUM_STORY = "live_spectrum_story?mediaUris={mediaUris}&mediaType={mediaType}"
+    const val ROUTE_SECURITY_ALERTS = "security_alerts"
+    const val ROUTE_SECURITY_GUIDE = "security_guide"
+    const val ROUTE_CHANGE_PASSWORD = "change_password"
+    const val ROUTE_SET_NEW_PASSWORD = "set_new_password"
+    const val ROUTE_CHAT_LOCK_SETTINGS = "chat_lock_settings"
+    const val ROUTE_CHAT_BACKUP = "chat_backup"
+    const val ROUTE_BACKUP_DESTINATION = "backup_destination"
+    const val ROUTE_ENCRYPTED_BACKUP = "encrypted_backup"
+    const val ROUTE_BACKUP_PROGRESS = "backup_progress"
+    const val ROUTE_BACKUP_FOUND = "backup_found"
 
     fun chatRoomRoute(chatId: String): String = "chat/$chatId"
     fun peepProfileRoute(peepId: String): String = "peep_profile/$peepId"
@@ -269,7 +297,7 @@ data class ChatRoute(val chatId: String = "chat_lesego")
 @Serializable
 object ProfileRoute
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
     private var safeResources: Resources? = null
 
     override fun getResources(): Resources {
@@ -335,9 +363,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var lastBackgroundedAtMs: Long = 0L
+
     override fun onStart() {
         super.onStart()
         megaViewModel.startPresenceTracking()
+        val leftAt = lastBackgroundedAtMs
+        if (leftAt > 0L) {
+            val timeoutSec = megaViewModel.chatLockSettings.value?.lock_timeout_seconds ?: 30
+            if ((System.currentTimeMillis() - leftAt) >= timeoutSec * 1000L) {
+                megaViewModel.panicLockAllNow()
+            }
+            lastBackgroundedAtMs = 0L
+        }
     }
 
     override fun onResume() {
@@ -404,6 +442,7 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         com.example.ui.components.releaseActiveExoPlayer()
         if (!isChangingConfigurations) {
+            lastBackgroundedAtMs = System.currentTimeMillis()
             megaViewModel.setUserRecentlyLeft()
             megaViewModel.autoEndLiveIfHostBackgrounded()
             val callState = megaViewModel.activeCall.value
@@ -463,8 +502,25 @@ class MainActivity : ComponentActivity() {
 
         com.example.maintenance.MaintenanceManager.hydrate(this)
         com.example.seasonal.SeasonalLiveFrameManager.hydrate(this)
-        val handledBroadcastDetails = handleBroadcastPushIntent(intent)
-        val rawInitialDeepLink: String? = if (handledBroadcastDetails) null else parseIntentToInternalLink(intent)
+        com.example.ui.components.SecurityAlertNotificationHelper.ensureChannel(this)
+        val handledResetDeepLink = handlePasswordResetIntent(intent)
+        val handledSecurityAlertPush = if (handledResetDeepLink) false else handleSecurityAlertPushIntent(intent)
+        val handledBroadcastDetails = if (handledResetDeepLink || handledSecurityAlertPush) true else handleBroadcastPushIntent(intent)
+        val handledMuteFallback = if (!handledResetDeepLink && intent?.getStringExtra("notification_action") == "open_mute_sheet") {
+            megaViewModel.requestOpenMuteSheet(
+                peerId = intent.getStringExtra("peer_id").orEmpty(),
+                chatId = intent.getStringExtra("chat_id").orEmpty(),
+                peerName = intent.getStringExtra("sender_name").orEmpty()
+            )
+            true
+        } else false
+        val rawInitialDeepLink: String? = when {
+            handledResetDeepLink -> null
+            handledSecurityAlertPush -> "/security_alerts"
+            handledBroadcastDetails -> null
+            handledMuteFallback -> null
+            else -> parseIntentToInternalLink(intent)
+        }
         val initialDeepLink: String? = when (rawInitialDeepLink) {
             "/notifications" -> {
                 megaViewModel.triggerOpenNotifications()
@@ -488,6 +544,10 @@ class MainActivity : ComponentActivity() {
                 )
                 null
             }
+            "backup_progress" -> {
+                megaViewModel.triggerOpenBackupProgress()
+                null
+            }
             else -> rawInitialDeepLink
         }
         megaViewModel.handleIncomingCallIntent(intent)
@@ -504,6 +564,7 @@ class MainActivity : ComponentActivity() {
     }
 
     fun extractDeepLinkFromIntent(intent: android.content.Intent?): String? {
+        intent?.getStringExtra("megachat_deep_link")?.let { if (it.isNotBlank()) return it }
         intent?.getStringExtra("deep_link")?.let { if (it.isNotBlank()) return it }
         intent?.getStringExtra("link_url")?.let { if (it.isNotBlank()) return it }
         intent?.getStringExtra("linkUrl")?.let { if (it.isNotBlank()) return it }
@@ -573,6 +634,7 @@ class MainActivity : ComponentActivity() {
             return "renew_premium"
         }
         return when {
+            path == "/backup_progress" || path == "backup_progress" -> "backup_progress"
             path == "/notifications_settings" || path == "notifications_settings" -> "notifications_settings"
             path == "/verification_insight" || path == "verification_insight" -> "verification_insight"
             path == "/renew_premium" || path == "renew_premium" -> "renew_premium"
@@ -694,10 +756,44 @@ class MainActivity : ComponentActivity() {
         return false
     }
 
+    private fun handlePasswordResetIntent(intent: android.content.Intent?): Boolean {
+        val uri = intent?.data ?: return false
+        if (!com.example.network.SecurityAuthApi.isResetPasswordUri(uri)) return false
+        val parsed = com.example.network.SecurityAuthApi.parseResetPasswordUri(uri)
+        megaViewModel.setPendingPasswordResetLink(parsed)
+        return true
+    }
+
+    private fun handleSecurityAlertPushIntent(intent: android.content.Intent?): Boolean {
+        val deepLinkExtra = intent?.getStringExtra("deep_link").orEmpty()
+        val typeExtra = intent?.getStringExtra("type").orEmpty()
+        if (deepLinkExtra == "/security_alerts" || deepLinkExtra == "security_alerts" || typeExtra == "security_alert") {
+            val alertId = intent?.getStringExtra("highlight_alert_id")
+            megaViewModel.setHighlightSecurityAlertId(alertId)
+            return true
+        }
+        return false
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (handlePasswordResetIntent(intent)) {
+            return
+        }
+        if (handleSecurityAlertPushIntent(intent)) {
+            megaViewModel.triggerOpenSecurityAlerts(intent.getStringExtra("highlight_alert_id"))
+            return
+        }
         if (handleBroadcastPushIntent(intent)) {
+            return
+        }
+        if (intent.getStringExtra("notification_action") == "open_mute_sheet") {
+            megaViewModel.requestOpenMuteSheet(
+                peerId = intent.getStringExtra("peer_id").orEmpty(),
+                chatId = intent.getStringExtra("chat_id").orEmpty(),
+                peerName = intent.getStringExtra("sender_name").orEmpty()
+            )
             return
         }
         if (megaViewModel.handleIncomingCallIntent(intent) ||
@@ -720,6 +816,10 @@ class MainActivity : ComponentActivity() {
                 bannedUntil = intent.getStringExtra("banned_until"),
                 reason = intent.getStringExtra("moderation_body")
             )
+            return
+        }
+        if (link == "backup_progress") {
+            megaViewModel.triggerOpenBackupProgress()
             return
         }
         if (link != null) {
@@ -886,6 +986,96 @@ fun MegaChatGoApp(
     val officialMuteState by megaViewModel.officialMuteState.collectAsStateWithLifecycle()
     val megaAiQuota by megaViewModel.megaAiQuota.collectAsStateWithLifecycle()
     val savedAccounts by megaViewModel.savedAccounts.collectAsStateWithLifecycle()
+    val securityAlerts by megaViewModel.securityAlerts.collectAsStateWithLifecycle()
+    val deviceSessions by megaViewModel.deviceSessions.collectAsStateWithLifecycle()
+    val unhandledSecurityAlertsCount by megaViewModel.unhandledSecurityAlertsCount.collectAsStateWithLifecycle()
+    val securityAlertsRefreshing by megaViewModel.securityAlertsRefreshing.collectAsStateWithLifecycle()
+    val currentDeviceId by megaViewModel.currentDeviceId.collectAsStateWithLifecycle()
+    val forcedLogoutDialogVisible by megaViewModel.forcedLogoutDialogVisible.collectAsStateWithLifecycle()
+    val pendingPasswordResetLink by megaViewModel.pendingPasswordResetLink.collectAsStateWithLifecycle()
+    val highlightSecurityAlertId by megaViewModel.highlightSecurityAlertId.collectAsStateWithLifecycle()
+    val chatLockRows by megaViewModel.chatLockRows.collectAsStateWithLifecycle()
+    val chatLockSettings by megaViewModel.chatLockSettings.collectAsStateWithLifecycle()
+    val chatDeletions by megaViewModel.chatDeletions.collectAsStateWithLifecycle()
+    val mutedChats by megaViewModel.mutedChats.collectAsStateWithLifecycle()
+    val chatDisappearingRows by megaViewModel.chatDisappearingRows.collectAsStateWithLifecycle()
+    val pendingMuteSheetTarget by megaViewModel.pendingMuteSheetTarget.collectAsStateWithLifecycle()
+    val chatBackupRow by megaViewModel.chatBackupRow.collectAsStateWithLifecycle()
+    val showBackupFoundVaultPrompt by megaViewModel.showBackupFoundVaultPrompt.collectAsStateWithLifecycle()
+    val backupServiceUiState by ChatBackupForegroundService.uiState.collectAsStateWithLifecycle()
+
+    var isAuthorizingDrive by remember { mutableStateOf(false) }
+
+    fun handleDriveAccessToken(token: String) {
+        coroutineScope.launch {
+            val profileRes = GoogleDriveAppDataClient.fetchDriveUserProfile(token)
+            isAuthorizingDrive = false
+            profileRes.onSuccess { info ->
+                BackupLocalPrefs.saveGoogleDriveSession(
+                    context = context,
+                    userId = userProfile.id,
+                    accessToken = token,
+                    email = info.email,
+                    displayName = info.displayName,
+                    avatarUrl = info.avatarUrl
+                )
+                megaViewModel.updateBackupDestination(BackupDestination.GOOGLE_DRIVE, info.email)
+                megaViewModel.showToast("Connected Google Drive (${info.email})")
+            }.onFailure { err ->
+                megaViewModel.showToast(err.localizedMessage ?: "Could not verify Google account")
+            }
+        }
+    }
+
+    val driveAuthLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val activity = context.findActivity()
+        if (result.resultCode == Activity.RESULT_OK && result.data != null && activity != null) {
+            runCatching {
+                Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(result.data)
+            }.onSuccess { authResult ->
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank()) {
+                    handleDriveAccessToken(token)
+                } else {
+                    isAuthorizingDrive = false
+                    megaViewModel.showToast("Google Drive access was not granted")
+                }
+            }.onFailure { err ->
+                isAuthorizingDrive = false
+                megaViewModel.showToast(err.localizedMessage ?: "Google Drive authorization failed")
+            }
+        } else {
+            isAuthorizingDrive = false
+        }
+    }
+
+    fun launchGoogleDriveAuth() {
+        val activity = context.findActivity()
+        if (activity == null) {
+            megaViewModel.showToast("Unable to start Google Drive authorization")
+            return
+        }
+        coroutineScope.launch {
+            isAuthorizingDrive = true
+            when (val res = GoogleDriveAppDataClient.requestDriveAuthorization(activity)) {
+                is DriveAuthInitResult.Authorized -> handleDriveAccessToken(res.accessToken)
+                is DriveAuthInitResult.NeedsResolution -> {
+                    runCatching {
+                        driveAuthLauncher.launch(IntentSenderRequest.Builder(res.pendingIntent.intentSender).build())
+                    }.onFailure { err ->
+                        isAuthorizingDrive = false
+                        megaViewModel.showToast(err.localizedMessage ?: "Could not open Google sign-in")
+                    }
+                }
+                is DriveAuthInitResult.Failed -> {
+                    isAuthorizingDrive = false
+                    megaViewModel.showToast(res.message)
+                }
+            }
+        }
+    }
 
     val appPrefs = remember(context) {
         context.getSharedPreferences("megachat_app_prefs", android.content.Context.MODE_PRIVATE)
@@ -1510,7 +1700,28 @@ fun MegaChatGoApp(
         currentRoute == MegaNavRoutes.ROUTE_OFFICIAL_CHAT ||
         currentRoute == MegaNavRoutes.ROUTE_USER_WARNINGS ||
         currentRoute == MegaNavRoutes.ROUTE_STORY_SELECT_MEDIA ||
+        currentRoute == MegaNavRoutes.ROUTE_SECURITY_ALERTS ||
+        currentRoute == MegaNavRoutes.ROUTE_SECURITY_GUIDE ||
+        currentRoute == MegaNavRoutes.ROUTE_CHANGE_PASSWORD ||
+        currentRoute == MegaNavRoutes.ROUTE_SET_NEW_PASSWORD ||
+        currentRoute == MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS ||
+        currentRoute == MegaNavRoutes.ROUTE_CHAT_BACKUP ||
+        currentRoute == MegaNavRoutes.ROUTE_BACKUP_DESTINATION ||
+        currentRoute == MegaNavRoutes.ROUTE_ENCRYPTED_BACKUP ||
+        currentRoute == MegaNavRoutes.ROUTE_BACKUP_PROGRESS ||
+        currentRoute == MegaNavRoutes.ROUTE_BACKUP_FOUND ||
         currentRoute?.startsWith("live_spectrum_story") == true
+
+    LaunchedEffect(showBackupFoundVaultPrompt, userProfile.isAuthenticated) {
+        if (showBackupFoundVaultPrompt && userProfile.isAuthenticated) {
+            showSplashScreen = false
+            if (currentRoute != MegaNavRoutes.ROUTE_BACKUP_FOUND) {
+                navController.navigate(MegaNavRoutes.ROUTE_BACKUP_FOUND) {
+                    launchSingleTop = true
+                }
+            }
+        }
+    }
 
     LaunchedEffect(initialDeepLink) {
         if (initialDeepLink.isNotBlank()) {
@@ -1562,6 +1773,18 @@ fun MegaChatGoApp(
                     }
                     initialDeepLink == "messages" -> {
                         navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "/security_alerts" || initialDeepLink == "security_alerts" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_SECURITY_ALERTS) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "backup_progress" || initialDeepLink == "/backup_progress" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
                             launchSingleTop = true
                         }
                     }
@@ -1626,6 +1849,12 @@ fun MegaChatGoApp(
                             launchSingleTop = true
                         }
                     }
+                    pending == "backup_progress" || pending == "/backup_progress" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                            launchSingleTop = true
+                        }
+                    }
                 }
             }
         }
@@ -1670,6 +1899,48 @@ fun MegaChatGoApp(
             }
             megaViewModel.clearNavigationRoute()
         }
+    }
+
+    LaunchedEffect(pendingPasswordResetLink) {
+        if (pendingPasswordResetLink != null) {
+            showSplashScreen = false
+            navController.navigate(MegaNavRoutes.ROUTE_SET_NEW_PASSWORD) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    if (forcedLogoutDialogVisible) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { megaViewModel.dismissForcedLogoutDialog() },
+            title = {
+                androidx.compose.material3.Text(
+                    text = "Logged out",
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+            },
+            text = {
+                androidx.compose.material3.Text("You were logged out from another device")
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        megaViewModel.dismissForcedLogoutDialog()
+                        megaViewModel.setShowAuthScreen(true)
+                        navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                            popUpTo(0) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = com.example.ui.theme.DeepPurplePrimary,
+                        contentColor = Color.White
+                    )
+                ) {
+                    androidx.compose.material3.Text("OK")
+                }
+            }
+        )
     }
 
     val errorMessage by megaViewModel.errorMessage.collectAsStateWithLifecycle()
@@ -2956,6 +3227,13 @@ fun MegaChatGoApp(
                     val renderChatsHome: @Composable () -> Unit = {
                         val totalWarningsCount by megaViewModel.totalWarningsCount.collectAsStateWithLifecycle()
                         val unreadWarningsCount by megaViewModel.unreadWarningsCount.collectAsStateWithLifecycle()
+                        val sessionUnlockedPeerIds by megaViewModel.sessionUnlockedPeerIds.collectAsStateWithLifecycle()
+                        val isHiddenChatsRevealed by megaViewModel.isHiddenChatsRevealed.collectAsStateWithLifecycle()
+                        val isDecoyChatsRevealed by megaViewModel.isDecoyChatsRevealed.collectAsStateWithLifecycle()
+                        val pendingScheduledMap by megaViewModel.pendingScheduledMessagesByChat.collectAsStateWithLifecycle()
+                        val pendingScheduledChatIds = remember(pendingScheduledMap) {
+                            pendingScheduledMap.filterValues { it.isNotEmpty() }.keys
+                        }
                         LaunchedEffect(userProfile.id) {
                             megaViewModel.refreshUserWarningCounts()
                             megaViewModel.refreshOfficialChannel()
@@ -3056,6 +3334,47 @@ fun MegaChatGoApp(
                                 navController.navigate(MegaNavRoutes.ROUTE_USER_WARNINGS) {
                                     launchSingleTop = true
                                 }
+                            },
+                            chatLockRows = chatLockRows,
+                            chatLockSettings = chatLockSettings,
+                            chatDeletions = chatDeletions,
+                            sessionUnlockedPeerIds = sessionUnlockedPeerIds,
+                            isHiddenChatsRevealed = isHiddenChatsRevealed,
+                            isDecoyChatsRevealed = isDecoyChatsRevealed,
+                            pendingScheduledChatIds = pendingScheduledChatIds,
+                            onSaveMasterPin = { pin, onDone -> megaViewModel.saveMasterChatLockPin(pin, onDone) },
+                            onLockChatPeer = { peerId, isHidden -> megaViewModel.lockChatPeer(peerId, isHidden) },
+                            onUnlockChatPeer = { peerId -> megaViewModel.unlockChatPeer(peerId) },
+                            onDeleteChatPersisted = { peerId, chatId -> megaViewModel.deleteChatPersistedForMe(peerId, chatId) },
+                            onMarkPeerUnlocked = { peerId -> megaViewModel.markPeerUnlockedForSession(peerId) },
+                            onRevealHiddenChats = { megaViewModel.revealHiddenChats() },
+                            onRevealDecoyChats = { megaViewModel.revealDecoyChats() },
+                            onHideRevealedChats = { megaViewModel.hideRevealedLockedChats() },
+                            onRemoveAllChatLocks = { megaViewModel.removeAllChatLocksAndCodes() },
+                            mutedChats = mutedChats,
+                            onMuteChatPeer = { peerId, peerName, mutedUntilIso ->
+                                megaViewModel.muteChatPeer(peerId, peerName, mutedUntilIso)
+                            },
+                            onUnmuteChatPeer = { peerId, peerName ->
+                                megaViewModel.unmuteChatPeer(peerId, peerName)
+                            },
+                            chatDisappearingRows = chatDisappearingRows,
+                            onOpenBackupProgress = {
+                                navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onRetryInterruptedBackup = {
+                                megaViewModel.startManualBackupNow()
+                                navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onDismissInterruptedBackup = {
+                                megaViewModel.dismissInterruptedBackupBanner()
+                            },
+                            onConfirmMobileDataBackup = { allow ->
+                                megaViewModel.confirmMobileDataBackupAndRun(allow)
                             },
                             onDisposeCleanup = { megaViewModel.cancelChatRealtime() }
                         )
@@ -3893,6 +4212,11 @@ fun MegaChatGoApp(
                                     customAvatarUri = avatarUri
                                 )
                             },
+                            onChangePassword = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_PROFILE)
@@ -3924,6 +4248,11 @@ fun MegaChatGoApp(
                             },
                             onOpenAccountScreen = {
                                 navController.navigate(MegaNavRoutes.ROUTE_ACCOUNT_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onChangePassword = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
                                     launchSingleTop = true
                                 }
                             },
@@ -4288,6 +4617,11 @@ fun MegaChatGoApp(
                                 navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
                                     popUpTo(0) { inclusive = true }
                                 }
+                            },
+                            onChangePassword = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -4314,9 +4648,141 @@ fun MegaChatGoApp(
                             onUpdateGroupsPrivacy = { anyoneAdd, nonPeepsMsg ->
                                 megaViewModel.updateGroupsPrivacy(anyoneAdd, nonPeepsMsg)
                             },
+                            unhandledSecurityAlertsCount = unhandledSecurityAlertsCount,
+                            onOpenSecurityAlerts = {
+                                megaViewModel.setHighlightSecurityAlertId(null)
+                                navController.navigate(MegaNavRoutes.ROUTE_SECURITY_ALERTS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenChatLockSettings = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    // Chat Lock Settings Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS) {
+                        com.example.ui.screens.ChatLockSettingsScreen(
+                            settings = chatLockSettings,
+                            lockedRows = chatLockRows,
+                            allChats = mainChats,
+                            userEmail = userProfile.email,
+                            onSaveMasterPin = { pin -> megaViewModel.saveMasterChatLockPin(pin) },
+                            onSaveSecretCode = { code -> megaViewModel.saveSecretCode(code) },
+                            onSaveDecoyCode = { code -> megaViewModel.saveDecoyCode(code) },
+                            onUpdateTimeoutSeconds = { secs -> megaViewModel.updateChatLockTimeoutSeconds(secs) },
+                            onRemoveChatLockCompletely = { megaViewModel.removeAllChatLocksAndCodes() },
+                            onOpenLockedChatInfo = { peerId ->
+                                val matchChat = mainChats.firstOrNull {
+                                    com.example.network.resolveChatLockPeerId(it.id, userProfile.id) == peerId || it.id == peerId
+                                }
+                                if (matchChat != null) {
+                                    navController.navigate(MegaNavRoutes.chatRoomRoute(matchChat.id)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PRIVACY_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    // Security Alerts Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_SECURITY_ALERTS) {
+                        com.example.ui.screens.SecurityAlertsScreen(
+                            alerts = securityAlerts,
+                            sessions = deviceSessions,
+                            currentDeviceId = currentDeviceId,
+                            isRefreshing = securityAlertsRefreshing,
+                            highlightAlertId = highlightSecurityAlertId,
+                            onRefresh = { megaViewModel.refreshSecurityAlertsAndSessions() },
+                            onBack = {
+                                megaViewModel.setHighlightSecurityAlertId(null)
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PRIVACY_SETTINGS)
+                                }
+                            },
+                            onOpenGuide = {
+                                navController.navigate(MegaNavRoutes.ROUTE_SECURITY_GUIDE) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onChangePassword = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onTrustDevice = { sessionId, alertId, deviceId ->
+                                megaViewModel.trustDeviceSession(sessionId, alertId, deviceId)
+                            },
+                            onLogoutDevice = { sessionId, alertId, deviceId, _, onDone ->
+                                megaViewModel.revokeOtherDeviceSession(
+                                    sessionId = sessionId,
+                                    alertId = alertId,
+                                    deviceId = deviceId,
+                                    onSuccess = onDone
+                                )
+                            }
+                        )
+                    }
+
+                    // Security Guide / MegaGuide Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_SECURITY_GUIDE) {
+                        com.example.ui.screens.SecurityGuideScreen(
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_SECURITY_ALERTS)
+                                }
+                            },
+                            onViewSecurityAlerts = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_SECURITY_ALERTS) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    // Change Password Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
+                        com.example.ui.screens.ChangePasswordScreen(
+                            userEmail = userProfile.email,
+                            userId = userProfile.id,
+                            currentDeviceId = currentDeviceId,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_EDIT_PROFILE)
+                                }
+                            },
+                            onPasswordChanged = {
+                                megaViewModel.refreshSecurityAlertsAndSessions()
+                            }
+                        )
+                    }
+
+                    // Set New Password Deep-Link Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_SET_NEW_PASSWORD) {
+                        com.example.ui.screens.SetNewPasswordScreen(
+                            recoveryData = pendingPasswordResetLink,
+                            onBackToLogin = {
+                                megaViewModel.setPendingPasswordResetLink(null)
+                                megaViewModel.logoutCurrentAccount()
+                                megaViewModel.setShowAuthScreen(true)
+                                navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                                    popUpTo(0) { inclusive = true }
+                                    launchSingleTop = true
                                 }
                             }
                         )
@@ -4344,6 +4810,13 @@ fun MegaChatGoApp(
                             },
                             onUpdateGroupsPrivacy = { anyoneAdd, nonPeepsMsg ->
                                 megaViewModel.updateGroupsPrivacy(anyoneAdd, nonPeepsMsg)
+                            },
+                            unhandledSecurityAlertsCount = unhandledSecurityAlertsCount,
+                            onOpenSecurityAlerts = {
+                                navController.navigate(MegaNavRoutes.ROUTE_SECURITY_ALERTS) { launchSingleTop = true }
+                            },
+                            onOpenChatLockSettings = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS) { launchSingleTop = true }
                             },
                             onBack = {
                                 if (!navController.popBackStack()) {
@@ -4401,10 +4874,17 @@ fun MegaChatGoApp(
                         )
                     }
 
-                    // Storage and Data Settings View (Full-screen Data Saver, Network Usage, Media Upload Quality, Auto Download Quality)
+                    // Storage and Data Settings View (Full-screen redesigned Storage & Data + Chat Backup)
                     composable(MegaNavRoutes.ROUTE_STORAGE_SETTINGS) {
+                        var showDeleteBackupFromStorageDialog by remember { mutableStateOf(false) }
+
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshChatBackupMetadata()
+                        }
+
                         StorageAndDataSettingsScreen(
                             profile = userProfile,
+                            backupRow = chatBackupRow,
                             onSetDataSaver = { enabled ->
                                 megaViewModel.setDataSaverEnabled(enabled)
                             },
@@ -4417,9 +4897,200 @@ fun MegaChatGoApp(
                             onResetStorageAndDataSettings = {
                                 megaViewModel.resetStorageAndDataSettings()
                             },
+                            onOpenChatBackup = {
+                                navController.navigate(MegaNavRoutes.ROUTE_CHAT_BACKUP) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onDeleteBackupRequest = {
+                                if (chatBackupRow?.hasCompletedBackup == true) {
+                                    showDeleteBackupFromStorageDialog = true
+                                }
+                            },
+                            onOpenHelpGuide = {
+                                navController.navigate(MegaNavRoutes.ROUTE_SECURITY_GUIDE) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
+                                }
+                            }
+                        )
+
+                        val activeBackup = chatBackupRow
+                        if (showDeleteBackupFromStorageDialog && activeBackup != null) {
+                            DeleteBackupDialog(
+                                backupRow = activeBackup,
+                                onConfirmDelete = { pw, onResult ->
+                                    megaViewModel.deleteRemoteBackup(pw) { ok, err ->
+                                        onResult(ok, err)
+                                        if (ok) showDeleteBackupFromStorageDialog = false
+                                    }
+                                },
+                                onDismiss = { showDeleteBackupFromStorageDialog = false }
+                            )
+                        }
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_CHAT_BACKUP) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshChatBackupMetadata()
+                        }
+                        ChatBackupMainScreen(
+                            profile = userProfile,
+                            backupRow = chatBackupRow,
+                            hasSessionPassword = megaViewModel.hasSessionBackupPassword(),
+                            isServiceRunning = backupServiceUiState.isRunning,
+                            onRefreshMetadata = { megaViewModel.refreshChatBackupMetadata() },
+                            onBackUpNow = { pw ->
+                                if (!backupServiceUiState.isRunning) {
+                                    megaViewModel.startManualBackupNow(pw)
+                                }
+                                navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onRestoreBackup = { pw ->
+                                if (!backupServiceUiState.isRunning) {
+                                    megaViewModel.startManualRestoreNow(pw)
+                                }
+                                navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenDestination = {
+                                navController.navigate(MegaNavRoutes.ROUTE_BACKUP_DESTINATION) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onUpdateAutoBackup = { freq, wifiOnly ->
+                                megaViewModel.updateAutoBackupFrequency(freq, wifiOnly)
+                            },
+                            onToggleIncludeVideos = { include ->
+                                megaViewModel.updateBackupIncludeVideos(include)
+                            },
+                            onOpenEncryptedBackup = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ENCRYPTED_BACKUP) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onDeleteBackupConfirmed = { pw, onResult ->
+                                megaViewModel.deleteRemoteBackup(pw, onResult)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_STORAGE_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_BACKUP_DESTINATION) {
+                        BackupDestinationScreen(
+                            profile = userProfile,
+                            backupRow = chatBackupRow,
+                            isAuthorizingDrive = isAuthorizingDrive,
+                            onSelectDestination = { dest, email ->
+                                megaViewModel.updateBackupDestination(dest, email)
+                            },
+                            onConnectGoogleAccount = { launchGoogleDriveAuth() },
+                            onDisconnectGoogleDrive = { deleteFile, onDone ->
+                                megaViewModel.disconnectGoogleDrive(deleteFile, onDone)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHAT_BACKUP)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ENCRYPTED_BACKUP) {
+                        EncryptedBackupScreen(
+                            profile = userProfile,
+                            backupRow = chatBackupRow,
+                            onEnableOrChangePassword = { newPw, curPw, onResult ->
+                                megaViewModel.enableOrChangeEncryptedBackup(newPw, curPw, onResult)
+                            },
+                            onTurnOffEncryption = { curPw, onResult ->
+                                megaViewModel.turnOffEncryptedBackup(curPw, onResult)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHAT_BACKUP)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                        BackupProgressScreen(
+                            profile = userProfile,
+                            serviceState = backupServiceUiState,
+                            onCancel = { megaViewModel.cancelActiveBackupJob() },
+                            onContinueUsingApp = {
+                                if (!navController.popBackStack()) {
+                                    megaViewModel.selectTab(MegaBottomTab.CHATS)
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onRetry = {
+                                if (backupServiceUiState.mode == BackupOperationMode.RESTORING) {
+                                    megaViewModel.startManualRestoreNow()
+                                } else {
+                                    megaViewModel.startManualBackupNow()
+                                }
+                            },
+                            onSwitchToMegaChatCloud = {
+                                megaViewModel.switchToMegaChatCloudAndRetryBackup()
+                            },
+                            onReconnectDrive = {
+                                megaViewModel.clearBackupUiTerminalState()
+                                launchGoogleDriveAuth()
+                            },
+                            onDone = {
+                                megaViewModel.clearBackupUiTerminalState()
+                                if (!navController.popBackStack()) {
+                                    megaViewModel.selectTab(MegaBottomTab.CHATS)
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_BACKUP_FOUND) {
+                        BackupFoundVaultScreen(
+                            profile = userProfile,
+                            backupRow = chatBackupRow,
+                            serviceState = backupServiceUiState,
+                            isAuthorizingDrive = isAuthorizingDrive,
+                            onConnectGoogleAccount = { launchGoogleDriveAuth() },
+                            onRestore = { pw ->
+                                megaViewModel.startManualRestoreNow(pw)
+                            },
+                            onSkip = {
+                                megaViewModel.markBackupVaultSkipped()
+                                if (!navController.popBackStack()) {
+                                    megaViewModel.selectTab(MegaBottomTab.CHATS)
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                        popUpTo(0) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onContinueAfterRestore = {
+                                megaViewModel.clearBackupUiTerminalState()
+                                megaViewModel.dismissBackupFoundVaultPrompt()
+                                megaViewModel.selectTab(MegaBottomTab.CHATS)
+                                navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                    popUpTo(0) { inclusive = true }
+                                    launchSingleTop = true
                                 }
                             }
                         )
@@ -5538,6 +6209,12 @@ fun MegaChatGoApp(
                 onLikeMessage = { likeChatId, likeMessageId ->
                     megaViewModel.likeLatestMessageFromNotification(likeChatId, likeMessageId)
                 },
+                onMarkAsRead = { readChatId, readPeerId ->
+                    megaViewModel.markChatReadFromNotification(readChatId, readPeerId)
+                },
+                onMuteChat = { muteChatId, mutePeerId, mutePeerName ->
+                    megaViewModel.requestOpenMuteSheet(mutePeerId, muteChatId, mutePeerName)
+                },
                 onOpenNotificationSettings = {
                     navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
                         launchSingleTop = true
@@ -5554,6 +6231,18 @@ fun MegaChatGoApp(
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(WindowInsets.statusBars)
             )
+
+            pendingMuteSheetTarget?.let { target ->
+                com.example.ui.components.MuteChatSheet(
+                    peerName = target.peerName,
+                    onDismiss = { megaViewModel.clearPendingMuteSheet() },
+                    onConfirmMute = { option ->
+                        val untilIso = option.computeMutedUntilIso()
+                        megaViewModel.clearPendingMuteSheet()
+                        megaViewModel.muteChatPeer(target.peerId, target.peerName, untilIso)
+                    }
+                )
+            }
 
             // Global celebration popup when user verification activates anywhere in the app
             val celebrationMessage by megaViewModel.verificationCelebrationEvent.collectAsStateWithLifecycle()
@@ -6077,3 +6766,10 @@ private suspend fun <T> com.google.android.gms.tasks.Task<T>.await(): T = kotlin
         }
     }
 }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+

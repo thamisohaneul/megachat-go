@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -116,6 +117,9 @@ fun PrivacySettingsScreen(
     onUpdateStoryPrivacy: (Boolean, AudiencePrivacyOption, Set<String>) -> Unit = { _, _, _ -> },
     onUpdateGroupsPrivacy: (Boolean, Boolean) -> Unit = { _, _ -> },
     initialSubScreen: String = "MAIN",
+    unhandledSecurityAlertsCount: Int = 0,
+    onOpenSecurityAlerts: () -> Unit = {},
+    onOpenChatLockSettings: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var currentSubScreen by remember(initialSubScreen) {
@@ -352,26 +356,10 @@ fun PrivacySettingsScreen(
 
     when (currentSubScreen) {
         PrivacySubScreen.CHAT_LOCK -> {
-            ChatLockSubScreen(
-                isDarkMode = profile.isDarkMode,
-                lockedChatPins = localLockedChatPins,
-                initialFavouriteColor = profile.globalChatLockBackupAnswer,
-                availableChats = availableChats,
-                availablePeeps = availablePeeps,
-                onLockChat = { chatId, pin, favouriteColor ->
-                    localLockedChatPins = localLockedChatPins.toMutableMap().apply { put(chatId, pin) }
-                    if (onSetChatLockPinWithSecurity != null) {
-                        onSetChatLockPinWithSecurity(chatId, pin, "What is your favourite color?", favouriteColor)
-                    } else {
-                        onSetChatLockPin(chatId, pin)
-                    }
-                },
-                onUnlockChat = { chatId ->
-                    localLockedChatPins = localLockedChatPins.toMutableMap().apply { remove(chatId) }
-                    onRemoveChatLockPin(chatId)
-                },
-                onBack = { currentSubScreen = PrivacySubScreen.MAIN }
-            )
+            LaunchedEffect(Unit) {
+                currentSubScreen = PrivacySubScreen.MAIN
+                onOpenChatLockSettings()
+            }
             return
         }
 
@@ -518,17 +506,9 @@ fun PrivacySettingsScreen(
         }
 
         PrivacySubScreen.GROUPS -> {
-            GroupsPrivacySubScreen(
-                isDarkMode = profile.isDarkMode,
-                anyoneCanAddWithRequest = localGroupsAnyoneAdd,
-                nonPeepsCanMessage = localGroupsNonPeepsMsg,
-                onUpdateGroupsPrivacy = { anyoneAdd, nonPeepsMsg ->
-                    localGroupsAnyoneAdd = anyoneAdd
-                    localGroupsNonPeepsMsg = nonPeepsMsg
-                    onUpdateGroupsPrivacy(anyoneAdd, nonPeepsMsg)
-                },
-                onBack = { currentSubScreen = PrivacySubScreen.MAIN }
-            )
+            LaunchedEffect(Unit) {
+                currentSubScreen = PrivacySubScreen.MAIN
+            }
             return
         }
 
@@ -675,20 +655,94 @@ fun PrivacySettingsScreen(
                 testTag = "privacy_section_story"
             )
 
-            // 5. Groups (Tapping opens Groups request & non-peeps messaging toggles)
+            // 5. Security alerts (replaces Groups; opens full-screen Security alerts with no bottom nav)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cardColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenSecurityAlerts)
+                    .testTag("privacy_section_security_alerts")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (profile.isDarkMode) Color(0xFF2B1B4D) else SoftPurpleTint),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = "Security alerts",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Security alerts",
+                            fontFamily = InterFontFamily,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryTextColor
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = if (unhandledSecurityAlertsCount > 0) {
+                                "$unhandledSecurityAlertsCount new login ${if (unhandledSecurityAlertsCount == 1) "alert" else "alerts"}"
+                            } else {
+                                "Manage logged-in devices and alerts"
+                            },
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.5.sp,
+                            color = if (unhandledSecurityAlertsCount > 0) Color(0xFFDC2626) else secondaryTextColor
+                        )
+                    }
+                    if (unhandledSecurityAlertsCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = unhandledSecurityAlertsCount.coerceAtMost(9).let {
+                                    if (unhandledSecurityAlertsCount > 9) "9+" else it.toString()
+                                },
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = secondaryTextColor
+                    )
+                }
+            }
+
+            // 6. Chat Lock (Fingerprint/Face, Master PIN, Secret/Decoy code, Panic Lock)
             PrivacySectionNavCard(
-                title = "Groups",
-                subtitle = buildString {
-                    append(if (localGroupsAnyoneAdd) "Anyone (with group request)" else "Peeps only")
-                    append(" • ")
-                    append(if (localGroupsNonPeepsMsg) "Non-Peeps in groups can message" else "Only Peeps can message")
-                },
-                icon = Icons.Filled.Group,
+                title = "Chat Lock",
+                subtitle = "Fingerprint, master PIN, secret code & panic lock",
+                icon = Icons.Filled.Lock,
                 cardColor = cardColor,
                 primaryTextColor = primaryTextColor,
                 secondaryTextColor = secondaryTextColor,
-                onClick = { currentSubScreen = PrivacySubScreen.GROUPS },
-                testTag = "privacy_section_groups"
+                onClick = onOpenChatLockSettings,
+                testTag = "privacy_section_chat_lock"
             )
         }
     }

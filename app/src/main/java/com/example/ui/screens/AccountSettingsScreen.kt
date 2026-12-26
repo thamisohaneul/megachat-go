@@ -71,6 +71,7 @@ fun AccountSettingsScreen(
     onVerifyPassword: suspend (String) -> Boolean = { false },
     onDeleteAccount: suspend (String) -> Result<Unit> = { Result.failure(Exception("Account deletion unavailable")) },
     onAccountDeleted: () -> Unit = {},
+    onChangePassword: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var currentSubScreen by remember { mutableStateOf(AccountSubScreen.MAIN) }
@@ -235,6 +236,20 @@ fun AccountSettingsScreen(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false }
                 ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Change password",
+                                fontFamily = InterFontFamily,
+                                fontSize = 15.sp
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            onChangePassword()
+                        },
+                        modifier = Modifier.testTag("account_change_password_menu_item")
+                    )
                     DropdownMenuItem(
                         text = {
                             Text(

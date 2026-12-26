@@ -145,7 +145,8 @@ data class InAppNotificationBannerState(
     val timeText: String = "",
     val groupedMessages: List<String> = emptyList(),
     val notificationId: Int = 0,
-    val notificationType: String = ""
+    val notificationType: String = "",
+    val peerUserId: String = ""
 )
 
 data class NotificationMessageEntry(
@@ -387,10 +388,10 @@ object MegaNotificationHelper {
             normType.contains("repost") -> listOf("Like", "Comment")
             normType.contains("comment") -> listOf("Like", "Reply")
             normType == "post" || normType == "new_post" -> listOf("Like", "Comment", "Repost")
-            normMsgType == "video_note" -> listOf("Like", "Video note")
-            normMsgType in setOf("voice_note", "text", "voice", "audio", "photo", "image", "video") -> listOf("Like", "Reply")
-            normType in setOf("text", "message", "chat", "chat_message", "direct_message") -> listOf("Like", "Reply")
-            shouldShowMessageLikeAndReplyActions(type) -> listOf("Like", "Reply")
+            normMsgType == "video_note" -> listOf("Reply", "Mark as read", "Mute")
+            normMsgType in setOf("voice_note", "text", "voice", "audio", "photo", "image", "video") -> listOf("Reply", "Mark as read", "Mute")
+            normType in setOf("text", "message", "chat", "chat_message", "direct_message") -> listOf("Reply", "Mark as read", "Mute")
+            shouldShowMessageLikeAndReplyActions(type) -> listOf("Reply", "Mark as read", "Mute")
             else -> emptyList()
         }
     }
@@ -1004,20 +1005,20 @@ object MegaNotificationHelper {
         timeLabel: String,
         avatarWithBadgeBitmap: Bitmap,
         bodyPendingIntent: PendingIntent,
-        likePendingIntent: PendingIntent,
         replyExpandPendingIntent: PendingIntent,
-        isOngoing: Boolean,
-        isLiked: Boolean
+        markReadPendingIntent: PendingIntent,
+        mutePendingIntent: PendingIntent,
+        isOngoing: Boolean
     ): RemoteViews {
         return RemoteViews(context.packageName, R.layout.notification_megachat_custom).apply {
             setImageViewBitmap(R.id.notification_exact_icon, avatarWithBadgeBitmap)
             setTextViewText(R.id.notification_title, title)
             setTextViewText(R.id.notification_meta, timeLabel)
             setTextViewText(R.id.notification_body, body)
-            setTextViewText(R.id.notification_like_button, if (isLiked) "Liked 💜" else "Like")
             setOnClickPendingIntent(R.id.notification_body_container, bodyPendingIntent)
-            setOnClickPendingIntent(R.id.notification_like_button, likePendingIntent)
             setOnClickPendingIntent(R.id.notification_reply_button, replyExpandPendingIntent)
+            setOnClickPendingIntent(R.id.notification_mark_read_button, markReadPendingIntent)
+            setOnClickPendingIntent(R.id.notification_mute_button, mutePendingIntent)
             val actionVisibility = if (isOngoing) View.GONE else View.VISIBLE
             setViewVisibility(R.id.notification_actions_divider, actionVisibility)
             setViewVisibility(R.id.notification_collapsed_actions_row, actionVisibility)
@@ -1198,19 +1199,26 @@ object MegaNotificationHelper {
                 putExtra("peer_user_id", peerUserId)
                 putExtra("my_user_id", myUserId)
                 putExtra("timestamp_ms", timestampMillis)
+                if (peerUserId.isNotBlank()) putExtra("notification_tag", "message_$peerUserId")
             }
         }
 
-        val likePendingIntent = PendingIntent.getBroadcast(
-            context,
-            notificationId + 10001,
-            buildBroadcastActionIntent(NotificationActionReceiver.ACTION_LIKE_MESSAGE),
-            immutableFlags
-        )
         val expandReplyPendingIntent = PendingIntent.getBroadcast(
             context,
             notificationId + 20001,
             buildBroadcastActionIntent(NotificationActionReceiver.ACTION_EXPAND_NOTIFICATION),
+            immutableFlags
+        )
+        val markReadPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId + 25001,
+            buildBroadcastActionIntent(NotificationActionReceiver.ACTION_MARK_CHAT_READ),
+            immutableFlags
+        )
+        val mutePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notificationId + 26001,
+            buildBroadcastActionIntent(NotificationActionReceiver.ACTION_MUTE_CHAT),
             immutableFlags
         )
         val clearPendingIntent = PendingIntent.getBroadcast(
@@ -1241,10 +1249,10 @@ object MegaNotificationHelper {
                 timeLabel = timeLabel,
                 avatarWithBadgeBitmap = avatarWithBadge,
                 bodyPendingIntent = contentPendingIntent,
-                likePendingIntent = likePendingIntent,
                 replyExpandPendingIntent = expandReplyPendingIntent,
-                isOngoing = isOngoing,
-                isLiked = isLiked
+                markReadPendingIntent = markReadPendingIntent,
+                mutePendingIntent = mutePendingIntent,
+                isOngoing = isOngoing
             )
         }
         val headsUpViews = collapsedViews
@@ -1307,14 +1315,6 @@ object MegaNotificationHelper {
             .setAutoCancel(!isOngoing)
 
         if (!isOngoing) {
-            val likeAction = NotificationCompat.Action.Builder(
-                NOTIFICATION_TRANSPARENT_ICON_RES,
-                if (isLiked) "Liked 💜" else "Like",
-                likePendingIntent
-            ).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_THUMBS_UP)
-                .setShowsUserInterface(false)
-                .build()
-
             val replyAction = buildReplyAction(
                 context = context,
                 chatId = chatId,
@@ -1324,8 +1324,25 @@ object MegaNotificationHelper {
                 myUserId = myUserId,
                 notificationId = notificationId
             )
-            builder.addAction(likeAction)
+            val markReadAction = NotificationCompat.Action.Builder(
+                NOTIFICATION_TRANSPARENT_ICON_RES,
+                "Mark as read",
+                markReadPendingIntent
+            )
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+                .setShowsUserInterface(false)
+                .build()
+            val muteAction = NotificationCompat.Action.Builder(
+                NOTIFICATION_TRANSPARENT_ICON_RES,
+                "Mute",
+                mutePendingIntent
+            )
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MUTE)
+                .setShowsUserInterface(false)
+                .build()
             builder.addAction(replyAction)
+            builder.addAction(markReadAction)
+            builder.addAction(muteAction)
         }
         return builder
     }
@@ -1442,15 +1459,19 @@ object MegaNotificationHelper {
         appendSelfReplyText: String? = null,
         recordInHistory: Boolean = true,
         dataActions: List<PushActionSpec> = emptyList(),
-        chatThumbnail: String? = null
+        chatThumbnail: String? = null,
+        notificationTag: String? = null,
+        isLockedChat: Boolean = false
     ): NotificationCompat.Builder {
         ensureChannels(context)
+        val effectiveSenderName = if (isLockedChat) "MegaChat Go" else senderName
+        val effectiveAvatarUrl = if (isLockedChat) "" else senderAvatar
         val avatarBitmap = createMessengerAvatarWithBadgeBitmap(
             context = context,
-            senderName = senderName,
-            senderAvatar = senderAvatar,
+            senderName = effectiveSenderName,
+            senderAvatar = effectiveAvatarUrl,
             sizePx = 192,
-            peerUserId = peerUserId,
+            peerUserId = if (isLockedChat) "" else peerUserId,
             allowUnloadedPrivacy = true
         )
 
@@ -1594,6 +1615,11 @@ object MegaNotificationHelper {
             putExtra("action_3", action3.orEmpty())
             putExtra("is_liked", isLiked)
             putExtra("is_reposted", isReposted)
+            putExtra(
+                "notification_tag",
+                notificationTag?.takeIf { it.isNotBlank() }
+                    ?: if (!isSocialNotification && peerUserId.isNotBlank()) "message_$peerUserId" else ""
+            )
         }
 
         val isPostLikeTarget = resolvedPostId.isNotBlank() && (
@@ -1884,6 +1910,76 @@ object MegaNotificationHelper {
             val normId = spec.id.trim().lowercase(Locale.US)
             val normTitle = spec.title.trim().lowercase(Locale.US)
             return when {
+                normId == "reply" -> {
+                    val label = spec.title.ifBlank { "Reply" }
+                    val remoteInput = RemoteInput.Builder(KEY_REPLY_TEXT)
+                        .setLabel(label)
+                        .build()
+                    val replyIntent = Intent(context, MessageReplyReceiver::class.java).apply {
+                        action = MessageReplyReceiver.ACTION_MEGACHAT_REPLY
+                        putCommonNotificationExtras()
+                        putExtra("receiver_id", peerUserId)
+                        putExtra("sender_id", myUserId)
+                    }
+                    val replyPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        notificationId + 50001 + actionIndex,
+                        replyIntent,
+                        mutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        label,
+                        replyPendingIntent
+                    )
+                        .addRemoteInput(remoteInput)
+                        .setAllowGeneratedReplies(true)
+                        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+                        .setShowsUserInterface(false)
+                        .build()
+                }
+                normId == "mark_read" -> {
+                    val label = spec.title.ifBlank { "Mark as read" }
+                    val readIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_MARK_CHAT_READ
+                        putCommonNotificationExtras()
+                    }
+                    val readPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        notificationId + 25001 + actionIndex,
+                        readIntent,
+                        immutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        label,
+                        readPendingIntent
+                    )
+                        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+                        .setShowsUserInterface(false)
+                        .build()
+                }
+                normId == "mute" -> {
+                    val label = spec.title.ifBlank { "Mute" }
+                    val muteIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_MUTE_CHAT
+                        putCommonNotificationExtras()
+                    }
+                    val mutePendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        notificationId + 26001 + actionIndex,
+                        muteIntent,
+                        immutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        label,
+                        mutePendingIntent
+                    )
+                        .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MUTE)
+                        .setShowsUserInterface(false)
+                        .build()
+                }
                 normId == "view_insight" || normTitle == "view insight" || normTitle == "view_insight" -> {
                     val insightIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -2058,58 +2154,79 @@ object MegaNotificationHelper {
                     )
             }
             else -> {
-                val effectiveActionSpecs = if (dataActions.isNotEmpty()) {
-                    dataActions
-                } else {
-                    resolveNotificationActions(
-                        type = type,
-                        msgType = msgType,
-                        action1 = action1,
-                        action2 = action2,
-                        action3 = action3
-                    ).map { label ->
-                        PushActionSpec(
-                            id = label.trim().lowercase(Locale.US).replace(" ", "_"),
-                            title = label
-                        )
-                    }
-                }
-                val isPhotoOrVideo = !isSocialNotification && (
-                    normMsgType.contains("photo") ||
-                        normMsgType.contains("image") ||
-                        (normMsgType.contains("video") && !normMsgType.contains("video_note")) ||
-                        resolvedThumbUrl.isNotBlank()
-                    )
-                val bigBitmap = if (appendSelfReplyText.isNullOrBlank() && isPhotoOrVideo && resolvedThumbUrl.isNotBlank()) {
-                    loadNotificationBitmapWithCoil(context, resolvedThumbUrl)
-                } else {
-                    null
-                }
-                if (bigBitmap != null) {
+                if (isLockedChat) {
                     builder
-                        .setStyle(
-                            NotificationCompat.BigPictureStyle()
-                                .bigPicture(bigBitmap)
-                                .setBigContentTitle(senderName)
-                                .setSummaryText(previewText)
-                        )
+                        .setContentTitle("MegaChat Go")
+                        .setContentText("New message")
+                        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 } else {
-                    val isChatLike = !isSocialNotification && (!chatId.isNullOrBlank() || normMsgType in setOf("text", "voice_note", "voice", "audio", "video_note", "photo", "image", "video", "media"))
-                    if (isChatLike) {
+                    val rawSpecs = if (dataActions.isNotEmpty()) {
+                        dataActions
+                    } else {
+                        resolveNotificationActions(
+                            type = type,
+                            msgType = msgType,
+                            action1 = action1,
+                            action2 = action2,
+                            action3 = action3
+                        ).map { label ->
+                            val norm = label.trim().lowercase(Locale.US)
+                            val stableId = when {
+                                norm.startsWith("reply") -> "reply"
+                                norm.contains("mark") && norm.contains("read") -> "mark_read"
+                                norm == "mute" -> "mute"
+                                else -> norm.replace(" ", "_")
+                            }
+                            PushActionSpec(id = stableId, title = label)
+                        }
+                    }
+                    val effectiveActionSpecs = if (!isSocialNotification && !normType.contains("wave") && !normType.contains("channel")) {
+                        rawSpecs.filterNot {
+                            val id = it.id.trim().lowercase(Locale.US)
+                            val title = it.title.trim().lowercase(Locale.US)
+                            id == "like" || title == "like"
+                        }
+                    } else {
+                        rawSpecs
+                    }
+                    val isPhotoOrVideo = !isSocialNotification && (
+                        normMsgType.contains("photo") ||
+                            normMsgType.contains("image") ||
+                            (normMsgType.contains("video") && !normMsgType.contains("video_note")) ||
+                            resolvedThumbUrl.isNotBlank()
+                        )
+                    val bigBitmap = if (appendSelfReplyText.isNullOrBlank() && isPhotoOrVideo && resolvedThumbUrl.isNotBlank()) {
+                        loadNotificationBitmapWithCoil(context, resolvedThumbUrl)
+                    } else {
+                        null
+                    }
+                    if (bigBitmap != null) {
                         builder
-                            .setStyle(messagingStyle)
+                            .setStyle(
+                                NotificationCompat.BigPictureStyle()
+                                    .bigPicture(bigBitmap)
+                                    .setBigContentTitle(senderName)
+                                    .setSummaryText(previewText)
+                            )
                             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     } else {
-                        builder
-                            .setStyle(NotificationCompat.BigTextStyle().bigText(previewText))
-                            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                        val isChatLike = !isSocialNotification && (!chatId.isNullOrBlank() || normMsgType in setOf("text", "voice_note", "voice", "audio", "video_note", "photo", "image", "video", "media"))
+                        if (isChatLike) {
+                            builder
+                                .setStyle(messagingStyle)
+                                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                        } else {
+                            builder
+                                .setStyle(NotificationCompat.BigTextStyle().bigText(previewText))
+                                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                        }
                     }
+                    effectiveActionSpecs.take(3).forEachIndexed { idx, spec ->
+                        builder.addAction(buildActionForSpec(spec, idx))
+                    }
+                    builder
                 }
-                effectiveActionSpecs.take(3).forEachIndexed { idx, spec ->
-                    builder.addAction(buildActionForSpec(spec, idx))
-                }
-                builder
             }
         }
     }
@@ -2137,7 +2254,8 @@ object MegaNotificationHelper {
         onlyAlertOnce: Boolean = true,
         isLiked: Boolean = false,
         isReposted: Boolean = false,
-        chatThumbnail: String? = null
+        chatThumbnail: String? = null,
+        notificationTag: String? = null
     ) {
         val builder = buildFcmSystemMessageNotification(
             context = context,
@@ -2163,7 +2281,8 @@ object MegaNotificationHelper {
             isLiked = isLiked,
             isReposted = isReposted,
             recordInHistory = false,
-            chatThumbnail = chatThumbnail
+            chatThumbnail = chatThumbnail,
+            notificationTag = notificationTag
         )
         runCatching {
             val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2173,7 +2292,12 @@ object MegaNotificationHelper {
                 ) == PackageManager.PERMISSION_GRANTED
             } else true
             if (hasPermission) {
-                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+                val mgr = NotificationManagerCompat.from(context)
+                if (!notificationTag.isNullOrBlank()) {
+                    mgr.notify(notificationTag, notificationId, builder.build())
+                } else {
+                    mgr.notify(notificationId, builder.build())
+                }
             }
         }
     }
@@ -2196,9 +2320,12 @@ object MegaNotificationHelper {
         action3: String? = null,
         mediaUrl: String? = null,
         isGroup: Boolean = false,
-        chatThumbnail: String? = null
+        chatThumbnail: String? = null,
+        notificationTag: String? = null
     ) {
         val nowMs = System.currentTimeMillis()
+        val resolvedTag = notificationTag?.takeIf { it.isNotBlank() }
+            ?: if (peerUserId.isNotBlank()) "message_$peerUserId" else null
         val builder = buildFcmSystemMessageNotification(
             context = context,
             senderName = senderName,
@@ -2221,7 +2348,8 @@ object MegaNotificationHelper {
             onlyAlertOnce = true,
             appendSelfReplyText = replyText,
             recordInHistory = true,
-            chatThumbnail = chatThumbnail
+            chatThumbnail = chatThumbnail,
+            notificationTag = resolvedTag
         )
         runCatching {
             val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2231,7 +2359,12 @@ object MegaNotificationHelper {
                 ) == PackageManager.PERMISSION_GRANTED
             } else true
             if (hasPermission) {
-                NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+                val mgr = NotificationManagerCompat.from(context)
+                if (!resolvedTag.isNullOrBlank()) {
+                    mgr.notify(resolvedTag, notificationId, builder.build())
+                } else {
+                    mgr.notify(notificationId, builder.build())
+                }
             }
         }
     }
@@ -2653,6 +2786,8 @@ fun MegaHeadsUpNotificationOverlay(
     onOpenProfile: ((userId: String, handle: String) -> Unit)? = null,
     onFollowBack: ((userId: String, name: String, handle: String, avatar: String) -> Unit)? = null,
     onLikeMessage: ((chatId: String, messageId: String) -> Unit)? = null,
+    onMarkAsRead: ((chatId: String, peerUserId: String) -> Unit)? = null,
+    onMuteChat: ((chatId: String, peerUserId: String, peerName: String) -> Unit)? = null,
     onOpenNotificationSettings: (() -> Unit)? = null,
     onClearNotification: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -2918,38 +3053,30 @@ fun MegaHeadsUpNotificationOverlay(
                         }
                     }
 
-                    // Collapsed Bottom Row: [ Like ] | [ Reply ] divided by thin vertical line
+                    // Collapsed Bottom Row: [ Reply ] | [ Mark as read ] | [ Mute ] divided by thin vertical lines
                     if (isChatNotif && !isExpanded) {
                         HorizontalDivider(thickness = 1.dp, color = dividerColor)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
+                                .height(48.dp)
                                 .testTag("heads_up_notification_collapsed_actions"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
-                                    .clickable {
-                                        if (!isLiked) {
-                                            isLiked = true
-                                            onLikeMessage?.invoke(
-                                                bannerState.chatId.orEmpty(),
-                                                bannerState.messageId
-                                            )
-                                        }
-                                    }
-                                    .testTag("heads_up_notification_like_button"),
+                                    .height(48.dp)
+                                    .clickable { isExpanded = true }
+                                    .testTag("heads_up_notification_reply_button"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (isLiked) "Liked 💜" else "Like",
+                                    text = "Reply",
                                     fontFamily = InterFontFamily,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isLiked) Color(0xFFA855F7) else actionTextColor
+                                    color = actionTextColor
                                 )
                             }
 
@@ -2962,16 +3089,51 @@ fun MegaHeadsUpNotificationOverlay(
 
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(42.dp)
-                                    .clickable { isExpanded = true }
-                                    .testTag("heads_up_notification_reply_button"),
+                                    .weight(1.25f)
+                                    .height(48.dp)
+                                    .clickable {
+                                        val cId = bannerState.chatId.orEmpty()
+                                        val pId = bannerState.peerUserId
+                                        onMarkAsRead?.invoke(cId, pId)
+                                        onDismiss()
+                                    }
+                                    .testTag("heads_up_notification_mark_read_button"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Reply",
+                                    text = "Mark as read",
                                     fontFamily = InterFontFamily,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = actionTextColor
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(20.dp)
+                                    .background(dividerColor)
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .height(48.dp)
+                                    .clickable {
+                                        val cId = bannerState.chatId.orEmpty()
+                                        val pId = bannerState.peerUserId
+                                        val pName = bannerState.title
+                                        onMuteChat?.invoke(cId, pId, pName)
+                                        onDismiss()
+                                    }
+                                    .testTag("heads_up_notification_mute_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Mute",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = actionTextColor
                                 )

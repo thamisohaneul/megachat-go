@@ -51,8 +51,227 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val action3Extra = intent.getStringExtra("action_3").orEmpty()
         val wasLiked = intent.getBooleanExtra("is_liked", false)
         val wasReposted = intent.getBooleanExtra("is_reposted", false)
+        val notificationTagExtra = intent.getStringExtra("notification_tag").orEmpty()
 
         when (action) {
+            ACTION_MARK_CHAT_READ -> {
+                val resolvedUid = myUserIdExtra.ifBlank {
+                    EncryptedPrefs(context.applicationContext).get("current_uid").orEmpty()
+                }.ifBlank {
+                    SupabaseClient.currentAuthUserId().orEmpty()
+                }
+                val resolvedPeerId = peerUserId.trim().ifBlank {
+                    com.example.network.resolveChatLockPeerId(chatId, resolvedUid)
+                }
+                val mgr = NotificationManagerCompat.from(context.applicationContext)
+                if (notificationId != -1) {
+                    runCatching { mgr.cancel(notificationId) }
+                    if (notificationTagExtra.isNotBlank()) {
+                        runCatching { mgr.cancel(notificationTagExtra, notificationId) }
+                    }
+                    if (resolvedPeerId.isNotBlank()) {
+                        runCatching { mgr.cancel("message_$resolvedPeerId", notificationId) }
+                    }
+                    MegaNotificationHelper.clearConversationHistory(notificationId)
+                }
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        SupabaseClient.initSessionContext(context.applicationContext)
+                        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+                        if (chatId.isNotBlank()) {
+                            runCatching {
+                                MegaDatabase.getInstance(context.applicationContext).megaDao().markChatRead(chatId)
+                            }
+                        }
+                        if (resolvedUid.isNotBlank() && resolvedPeerId.isNotBlank()) {
+                            com.example.network.MutedChatsApi.markConversationMessagesRead(
+                                currentUserId = resolvedUid,
+                                peerId = resolvedPeerId
+                            )
+                            ChatReadActionEventBus.emit(resolvedPeerId)
+                        }
+                    } catch (e: Exception) {
+                        Log.e("NotificationAction", "Failed mark chat read: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
+                }
+            }
+
+            ACTION_MUTE_CHAT -> {
+                val resolvedUid = myUserIdExtra.ifBlank {
+                    EncryptedPrefs(context.applicationContext).get("current_uid").orEmpty()
+                }.ifBlank {
+                    SupabaseClient.currentAuthUserId().orEmpty()
+                }
+                val resolvedPeerId = peerUserId.trim().ifBlank {
+                    com.example.network.resolveChatLockPeerId(chatId, resolvedUid)
+                }
+                val mgr = NotificationManagerCompat.from(context.applicationContext)
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        SupabaseClient.initSessionContext(context.applicationContext)
+                        val validToken = runCatching {
+                            SupabaseClient.ensureValidAccessToken(forceRefresh = false)
+                        }.getOrNull()
+                        val uidForMute = resolvedUid.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+                        if (validToken.isNullOrBlank() || uidForMute.isBlank() || resolvedPeerId.isBlank()) {
+                            withContext(Dispatchers.Main) {
+                                openMuteSheetFallback(
+                                    context = context.applicationContext,
+                                    peerId = resolvedPeerId,
+                                    chatId = chatId,
+                                    peerName = senderName
+                                )
+                            }
+                            return@launch
+                        }
+                        val mutedUntilIso = com.example.network.MuteDurationOption.EIGHT_HOURS.computeMutedUntilIso()
+                        when (val result = com.example.network.MutedChatsApi.upsertMute(uidForMute, resolvedPeerId, mutedUntilIso)) {
+                            is com.example.network.MuteOperationResult.Success -> {
+                                com.example.network.MutedChatsCache.upsertLocalRow(
+                                    context = context.applicationContext,
+                                    userId = uidForMute,
+                                    peerId = resolvedPeerId,
+                                    mutedUntilIso = mutedUntilIso
+                                )
+                                if (notificationId != -1) {
+                                    runCatching { mgr.cancel(notificationId) }
+                                    if (notificationTagExtra.isNotBlank()) {
+                                        runCatching { mgr.cancel(notificationTagExtra, notificationId) }
+                                    }
+                                    runCatching { mgr.cancel("message_$resolvedPeerId", notificationId) }
+                                }
+                                MutedChatsActionEventBus.emit(resolvedPeerId)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context.applicationContext,
+                                        "${senderName.ifBlank { "Chat" }} muted",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                            is com.example.network.MuteOperationResult.SessionExpired -> {
+                                withContext(Dispatchers.Main) {
+                                    openMuteSheetFallback(
+                                        context = context.applicationContext,
+                                        peerId = resolvedPeerId,
+                                        chatId = chatId,
+                                        peerName = senderName
+                                    )
+                                }
+                            }
+                            is com.example.network.MuteOperationResult.Failure -> {
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context.applicationContext,
+                                        "Could not mute chat",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e("NotificationAction", "Failed mute chat: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
+                }
+            }
+            ACTION_SECURITY_LOGOUT_DEVICE -> {
+                val alertId = intent.getStringExtra("alert_id").orEmpty()
+                val sessionId = intent.getStringExtra("session_id").orEmpty()
+                val deviceId = intent.getStringExtra("device_id").orEmpty()
+                val resolvedUid = myUserIdExtra.ifBlank {
+                    EncryptedPrefs(context.applicationContext).get("current_uid").orEmpty()
+                }
+                val mgr = NotificationManagerCompat.from(context.applicationContext)
+                if (notificationId != -1) {
+                    runCatching { mgr.cancel(notificationId) }
+                    val key = alertId.ifBlank { sessionId.ifBlank { deviceId } }
+                    if (key.isNotBlank()) runCatching { mgr.cancel("security_alert_$key", notificationId) }
+                }
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        SupabaseClient.initSessionContext(context.applicationContext)
+                        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+                        val revoked = when {
+                            sessionId.isNotBlank() -> com.example.network.SecurityAuthApi.revokeDeviceSession(sessionId)
+                            resolvedUid.isNotBlank() && deviceId.isNotBlank() ->
+                                com.example.network.SecurityAuthApi.revokeDeviceSessionByDeviceId(resolvedUid, deviceId)
+                            else -> false
+                        }
+                        if (alertId.isNotBlank()) {
+                            runCatching { com.example.network.SecurityAuthApi.updateAlertAction(alertId, "logged_out") }
+                        } else if (resolvedUid.isNotBlank() && deviceId.isNotBlank()) {
+                            runCatching {
+                                com.example.network.SecurityAuthApi.updateAlertsActionForDevice(resolvedUid, deviceId, "logged_out")
+                            }
+                        }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context.applicationContext,
+                                if (revoked) "Device logged out" else "Could not log out device",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } catch (e: Exception) {
+                        Log.e("NotificationAction", "Failed security logout device: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
+                }
+            }
+
+            ACTION_SECURITY_TRUST_DEVICE -> {
+                val alertId = intent.getStringExtra("alert_id").orEmpty()
+                val sessionId = intent.getStringExtra("session_id").orEmpty()
+                val deviceId = intent.getStringExtra("device_id").orEmpty()
+                val resolvedUid = myUserIdExtra.ifBlank {
+                    EncryptedPrefs(context.applicationContext).get("current_uid").orEmpty()
+                }
+                val mgr = NotificationManagerCompat.from(context.applicationContext)
+                if (notificationId != -1) {
+                    runCatching { mgr.cancel(notificationId) }
+                    val key = alertId.ifBlank { sessionId.ifBlank { deviceId } }
+                    if (key.isNotBlank()) runCatching { mgr.cancel("security_alert_$key", notificationId) }
+                }
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        SupabaseClient.initSessionContext(context.applicationContext)
+                        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+                        val trusted = when {
+                            sessionId.isNotBlank() -> com.example.network.SecurityAuthApi.markSessionTrusted(sessionId)
+                            resolvedUid.isNotBlank() && deviceId.isNotBlank() ->
+                                com.example.network.SecurityAuthApi.markDeviceTrustedByDeviceId(resolvedUid, deviceId)
+                            else -> false
+                        }
+                        if (alertId.isNotBlank()) {
+                            runCatching { com.example.network.SecurityAuthApi.updateAlertAction(alertId, "trusted") }
+                        } else if (resolvedUid.isNotBlank() && deviceId.isNotBlank()) {
+                            runCatching {
+                                com.example.network.SecurityAuthApi.updateAlertsActionForDevice(resolvedUid, deviceId, "trusted")
+                            }
+                        }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context.applicationContext,
+                                if (trusted) "Device trusted" else "Could not trust device",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } catch (e: Exception) {
+                        Log.e("NotificationAction", "Failed security trust device: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
+                }
+            }
+
             ACTION_DECLINE_CALL -> {
                 val callId = intent.getStringExtra("call_id").orEmpty()
                 val callerId = intent.getStringExtra("caller_id").orEmpty()
@@ -545,6 +764,22 @@ class NotificationActionReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun openMuteSheetFallback(
+        context: Context,
+        peerId: String,
+        chatId: String,
+        peerName: String
+    ) {
+        val fallbackIntent = Intent(context, com.example.MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("notification_action", "open_mute_sheet")
+            putExtra("peer_id", peerId)
+            putExtra("chat_id", chatId)
+            putExtra("sender_name", peerName)
+        }
+        runCatching { context.startActivity(fallbackIntent) }
+    }
+
     companion object {
         const val ACTION_MEGACHAT_LIKE = "MEGACHAT_LIKE"
         const val ACTION_LIKE_POST = "MEGACHAT_LIKE_POST"
@@ -552,10 +787,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_LIKE_COMMENT = "com.example.ACTION_LIKE_COMMENT"
         const val ACTION_MEGACHAT_REPOST = "MEGACHAT_REPOST"
         const val ACTION_LIKE_MESSAGE = "com.example.ACTION_LIKE_MESSAGE"
+        const val ACTION_MARK_CHAT_READ = "com.example.ACTION_MARK_CHAT_READ"
+        const val ACTION_MUTE_CHAT = "com.example.ACTION_MUTE_CHAT"
         const val ACTION_EXPAND_NOTIFICATION = "com.example.ACTION_EXPAND_NOTIFICATION"
         const val ACTION_CLEAR_NOTIFICATION = "com.example.ACTION_CLEAR_NOTIFICATION"
         const val ACTION_DECLINE_CALL = "com.example.ACTION_DECLINE_CALL"
         const val ACTION_END_CALL = "com.example.ACTION_END_CALL"
+        const val ACTION_SECURITY_LOGOUT_DEVICE = "com.example.ACTION_SECURITY_LOGOUT_DEVICE"
+        const val ACTION_SECURITY_TRUST_DEVICE = "com.example.ACTION_SECURITY_TRUST_DEVICE"
     }
 }
 
@@ -563,5 +802,17 @@ object CommentLikeActionEventBus {
     private val _events = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 64)
     val events: kotlinx.coroutines.flow.SharedFlow<String> = _events.asSharedFlow()
     fun emit(commentId: String) { _events.tryEmit(commentId) }
+}
+
+object MutedChatsActionEventBus {
+    private val _events = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val events: kotlinx.coroutines.flow.SharedFlow<String> = _events.asSharedFlow()
+    fun emit(peerId: String) { _events.tryEmit(peerId) }
+}
+
+object ChatReadActionEventBus {
+    private val _events = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val events: kotlinx.coroutines.flow.SharedFlow<String> = _events.asSharedFlow()
+    fun emit(peerId: String) { _events.tryEmit(peerId) }
 }
 

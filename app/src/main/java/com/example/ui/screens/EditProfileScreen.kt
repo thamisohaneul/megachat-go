@@ -101,6 +101,7 @@ fun EditProfileScreen(
         customAvatarUri: String
     ) -> Unit,
     onImpersonationAttempt: ((attemptedName: String, attemptedUsername: String) -> Unit)? = null,
+    onChangePassword: () -> Unit = {},
     onBack: () -> Unit
 ) {
     // Populate directly from the currently logged-in user's profile state (Username is locked and non-editable)
@@ -576,7 +577,7 @@ fun EditProfileScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Surface(
-                    onClick = { /* TODO: Trigger password reset */ },
+                    onClick = onChangePassword,
                     color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth().testTag("change_password_button")
                 ) {

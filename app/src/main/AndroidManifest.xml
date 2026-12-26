@@ -81,6 +81,14 @@
                 <data android:scheme="megachat" />
                 <data android:scheme="megachatgo" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="megachat-go"
+                    android:host="reset-password" />
+            </intent-filter>
 
             <!-- MegaChat Go Deep Links -->
             <intent-filter android:autoVerify="true">
@@ -129,6 +137,10 @@
             android:foregroundServiceType="dataSync|microphone|camera|phoneCall"
             android:exported="false" />
         <service
+            android:name=".services.ChatBackupForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+        <service
             android:name=".services.CallFloatingOverlayService"
             android:exported="false" />
         <receiver android:name=".receiver.NotificationReplyReceiver" android:exported="false" />
@@ -139,6 +151,8 @@
                 <action android:name="MEGACHAT_REPOST" />
                 <action android:name="com.example.ACTION_DECLINE_CALL" />
                 <action android:name="com.example.ACTION_END_CALL" />
+                <action android:name="com.example.ACTION_MARK_CHAT_READ" />
+                <action android:name="com.example.ACTION_MUTE_CHAT" />
             </intent-filter>
         </receiver>
         <receiver android:name=".MessageReplyReceiver" android:exported="false">

@@ -7605,78 +7605,9 @@ fun MegaChatGoLoginScreen(
     }
 
     if (showForgotPasswordDialog) {
-        var recoveryEmail by remember(emailOrUsername) { mutableStateOf(emailOrUsername) }
-        var isCheckingRecovery by remember { mutableStateOf(false) }
-        val recoveryScope = rememberCoroutineScope()
-        AlertDialog(
-            onDismissRequest = { if (!isCheckingRecovery) showForgotPasswordDialog = false },
-            title = {
-                Text(
-                    text = "Reset Password",
-                    fontFamily = InterFontFamily,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Enter your email address and we'll send you a password reset link.",
-                        fontFamily = InterFontFamily,
-                        fontSize = 13.5.sp
-                    )
-                    OutlinedTextField(
-                        value = recoveryEmail,
-                        onValueChange = { recoveryEmail = it },
-                        singleLine = true,
-                        enabled = !isCheckingRecovery,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            keyboardType = KeyboardType.Email
-                        ),
-                        label = { Text("Email address") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isCheckingRecovery,
-                    onClick = {
-                        val target = recoveryEmail.trim()
-                        if (target.isBlank()) {
-                            resetFeedbackBanner = "Enter your email address"
-                            showForgotPasswordDialog = false
-                            return@Button
-                        }
-                        if (com.example.network.OfficialChannelApi.isReservedOfficialUsername(target)) {
-                            resetFeedbackBanner = "Password reset is not available for this account"
-                            showForgotPasswordDialog = false
-                            return@Button
-                        }
-                        isCheckingRecovery = true
-                        recoveryScope.launch {
-                            val isOfficialTarget = runCatching {
-                                com.example.network.OfficialChannelApi.isOfficialEmailOrHandle(target)
-                            }.getOrDefault(false)
-                            isCheckingRecovery = false
-                            resetFeedbackBanner = if (isOfficialTarget) {
-                                "Password reset is not available for this account"
-                            } else {
-                                "Password reset link sent to $target ✨"
-                            }
-                            showForgotPasswordDialog = false
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6214EB))
-                ) {
-                    Text("Send Reset Link", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showForgotPasswordDialog = false }) {
-                    Text("Cancel")
-                }
-            }
+        ForgotPasswordResetSheet(
+            initialEmail = emailOrUsername,
+            onDismiss = { showForgotPasswordDialog = false }
         )
     }
 }

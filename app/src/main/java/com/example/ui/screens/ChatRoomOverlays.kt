@@ -81,6 +81,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropRotate
 import androidx.compose.material.icons.filled.Delete
@@ -101,9 +102,13 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -118,7 +123,7 @@ import com.example.data.allMedia
 import com.example.data.getChatMediaUrls
 import com.example.data.isVideoUrlString
 import com.example.ui.components.FullScreenMediaViewerModal
-import com.example.ui.components.HoldSendFloatingMenu
+import com.example.ui.components.HoldSendFloatingMenuOverlay
 import com.example.ui.components.ScheduleMessageBottomSheet
 import com.example.ui.components.ViewableMediaItem
 import com.example.ui.components.VideoPlayer
@@ -163,6 +168,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -1515,6 +1524,10 @@ fun ChatPhotoEditorScreen(
         }
     }
 
+    val focusManager = LocalFocusManager.current
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var sendButtonBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
+
     Surface(
         color = Color(0xFF0A0614),
         modifier = Modifier
@@ -1524,6 +1537,11 @@ fun ChatPhotoEditorScreen(
             .imePadding()
             .testTag("chat_photo_editor_screen")
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() }
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -2258,7 +2276,11 @@ fun ChatPhotoEditorScreen(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Box {
+                Box(
+                    modifier = Modifier.onGloballyPositioned {
+                        sendButtonBoundsInWindow = it.boundsInWindow()
+                    }
+                ) {
                     Surface(
                         color = themeButtonColor,
                         shape = CircleShape,
@@ -2296,23 +2318,27 @@ fun ChatPhotoEditorScreen(
                             }
                         }
                     }
-
-                    HoldSendFloatingMenu(
-                        visible = showHoldSendMenu && supportsHoldSendMenu,
-                        isDarkMode = isDarkMode,
-                        accentColor = themeButtonColor,
-                        onDismiss = { showHoldSendMenu = false },
-                        onSelectViewOnce = {
-                            onSendViewOncePhotos?.let { cb ->
-                                processAndDeliverPhotos(cb)
-                            }
-                        },
-                        onSelectSchedule = {
-                            showScheduleBottomSheet = true
-                        }
-                    )
                 }
             }
+        }
+
+        HoldSendFloatingMenuOverlay(
+            visible = showHoldSendMenu && supportsHoldSendMenu,
+            anchorBoundsInWindow = sendButtonBoundsInWindow,
+            rootOriginInWindow = rootOriginInWindow,
+            isDarkMode = isDarkMode,
+            accentColor = themeButtonColor,
+            onDismiss = { showHoldSendMenu = false },
+            onSelectViewOnce = {
+                onSendViewOncePhotos?.let { cb ->
+                    processAndDeliverPhotos(cb)
+                }
+            },
+            onSelectSchedule = {
+                focusManager.clearFocus(force = true)
+                showScheduleBottomSheet = true
+            }
+        )
         }
 
         ScheduleMessageBottomSheet(
@@ -2377,6 +2403,9 @@ fun ChatVideoEditorScreen(
     var showHoldSendMenu by remember { mutableStateOf(false) }
     var showScheduleBottomSheet by remember { mutableStateOf(false) }
     val supportsHoldSendMenu = onSendViewOnceVideos != null || onScheduleVideos != null
+    val focusManager = LocalFocusManager.current
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var sendButtonBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
 
     Surface(
         color = Color(0xFF0A0614),
@@ -2387,6 +2416,11 @@ fun ChatVideoEditorScreen(
             .imePadding()
             .testTag("chat_video_editor_screen")
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() }
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -2601,7 +2635,11 @@ fun ChatVideoEditorScreen(
 
                 Spacer(modifier = Modifier.width(10.dp))
 
-                Box {
+                Box(
+                    modifier = Modifier.onGloballyPositioned {
+                        sendButtonBoundsInWindow = it.boundsInWindow()
+                    }
+                ) {
                     Surface(
                         color = themeButtonColor,
                         shape = CircleShape,
@@ -2639,27 +2677,31 @@ fun ChatVideoEditorScreen(
                             )
                         }
                     }
-
-                    HoldSendFloatingMenu(
-                        visible = showHoldSendMenu && supportsHoldSendMenu,
-                        isDarkMode = isDarkMode,
-                        accentColor = themeButtonColor,
-                        onDismiss = { showHoldSendMenu = false },
-                        onSelectViewOnce = {
-                            if (!hasSentVideos) {
-                                hasSentVideos = true
-                                val finalPairs = orderedVideos.toList().map { vid ->
-                                    vid to captionsByVideo[vid.id].orEmpty().trim()
-                                }
-                                onSendViewOnceVideos?.invoke(finalPairs)
-                            }
-                        },
-                        onSelectSchedule = {
-                            showScheduleBottomSheet = true
-                        }
-                    )
                 }
             }
+        }
+
+        HoldSendFloatingMenuOverlay(
+            visible = showHoldSendMenu && supportsHoldSendMenu,
+            anchorBoundsInWindow = sendButtonBoundsInWindow,
+            rootOriginInWindow = rootOriginInWindow,
+            isDarkMode = isDarkMode,
+            accentColor = themeButtonColor,
+            onDismiss = { showHoldSendMenu = false },
+            onSelectViewOnce = {
+                if (!hasSentVideos) {
+                    hasSentVideos = true
+                    val finalPairs = orderedVideos.toList().map { vid ->
+                        vid to captionsByVideo[vid.id].orEmpty().trim()
+                    }
+                    onSendViewOnceVideos?.invoke(finalPairs)
+                }
+            },
+            onSelectSchedule = {
+                focusManager.clearFocus(force = true)
+                showScheduleBottomSheet = true
+            }
+        )
         }
 
         ScheduleMessageBottomSheet(
@@ -6046,7 +6088,21 @@ fun FullScreenPeepProfileDetailScreen(
     onMuteGroup: ((String) -> Unit)? = null,
     onUnmuteGroup: (() -> Unit)? = null,
     onAddMembersToGroup: ((String) -> Unit)? = null,
-    onSendSystemMessage: ((String) -> Unit)? = null
+    onSendSystemMessage: ((String) -> Unit)? = null,
+    isChatLocked: Boolean = false,
+    isChatHidden: Boolean = false,
+    isMediaLocked: Boolean = false,
+    onToggleChatLock: ((Boolean) -> Unit)? = null,
+    onToggleHideFromChats: ((Boolean) -> Unit)? = null,
+    isChatMuted: Boolean = false,
+    muteSubtitle: String = "None",
+    onMuteClick: (() -> Unit)? = null,
+    disappearingDurationSeconds: Int? = null,
+    keptMessagesCount: Int = 0,
+    onDisappearingClick: (() -> Unit)? = null,
+    onKeptMessagesClick: (() -> Unit)? = null,
+    scheduledMessagesCount: Int = 0,
+    onScheduledMessagesClick: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onClose)
     var showOptionsMenu by remember { mutableStateOf(false) }
@@ -6054,7 +6110,6 @@ fun FullScreenPeepProfileDetailScreen(
     var showEditNameDialog by remember { mutableStateOf(false) }
     var draftNameInput by remember(editedPeepName) { mutableStateOf(editedPeepName) }
     var showSharePeepFullScreen by remember { mutableStateOf(false) }
-    var showGroupsInCommonModal by remember { mutableStateOf(false) }
     var activeFullScreenMediaDrawable by remember { mutableStateOf<String?>(null) }
     var showGroupPermissionsScreen by remember { mutableStateOf(false) }
     var showGroupInfoScreen by remember { mutableStateOf(false) }
@@ -7456,7 +7511,7 @@ fun FullScreenPeepProfileDetailScreen(
                         modifier = Modifier.testTag("peep_profile_media_title")
                     )
                     Text(
-                        text = "${peepMediaItems.size} ${if (peepMediaItems.size == 1) "item" else "items"} >",
+                        text = if (isMediaLocked) "" else "${peepMediaItems.size} ${if (peepMediaItems.size == 1) "item" else "items"} >",
                         fontSize = 13.5.sp,
                         color = subtleColor,
                         modifier = Modifier.testTag("peep_profile_media_count")
@@ -7465,7 +7520,36 @@ fun FullScreenPeepProfileDetailScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (peepMediaItems.isEmpty()) {
+                if (isMediaLocked) {
+                    Surface(
+                        color = if (isDarkMode) Color(0xFF1E1535) else SoftPurpleTint.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("peep_profile_media_locked_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 22.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Locked media",
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Unlock to view media",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DeepPurplePrimary
+                            )
+                        }
+                    }
+                } else if (peepMediaItems.isEmpty()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                         shape = RoundedCornerShape(12.dp),
@@ -7670,74 +7754,249 @@ fun FullScreenPeepProfileDetailScreen(
                     }
                 }
             } else if (!isMegaAi && !isSelfAccount) {
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // 9. Groups in Common Section (hidden for MegaAI Copilot)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showGroupsInCommonModal = true }
-                ) {
+                // Mute notifications row
+                if (onMuteClick != null) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onMuteClick() }
+                            .padding(vertical = 10.dp)
+                            .testTag("chat_info_mute_row"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Groups in common",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = textColor,
-                            modifier = Modifier.testTag("peep_profile_groups_title")
+                        Icon(
+                            imageVector = if (isChatMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications,
+                            contentDescription = "Mute notifications",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(22.dp)
                         )
-                        Text(
-                            text = if (mutualGroups.isEmpty()) "No groups in common" else "${mutualGroups.size} groups in common",
-                            fontSize = 13.5.sp,
-                            color = subtleColor,
-                            modifier = Modifier.testTag("peep_profile_groups_count")
-                        )
-                    }
-
-                    if (mutualGroups.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clickable { showGroupsInCommonModal = true }
-                                .testTag("peep_profile_groups_avatars")
-                        ) {
-                            mutualGroups.take(2).forEachIndexed { idx, grp ->
-                                Box(
-                                    modifier = Modifier
-                                        .then(if (idx > 0) Modifier.offset(x = (-10).dp) else Modifier)
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .border(2.dp, Color.White, CircleShape)
-                                ) {
-                                    MegaAvatar(
-                                        avatarResName = grp.avatarResName,
-                                        name = grp.name,
-                                        size = 38.dp,
-                                        isGroup = true
-                                    )
-                                }
-                            }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mute notifications",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = textColor
+                            )
+                            Text(
+                                text = muteSubtitle.ifBlank { "None" },
+                                fontSize = 12.5.sp,
+                                color = subtleColor
+                            )
                         }
-                    } else {
-                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                // Chat Lock toggle (exact order after Media — NO Groups in common, NO gap)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("chat_info_lock_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "No groups in common with $editedPeepName",
+                            text = "Chat Lock",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = textColor
+                        )
+                        Text(
+                            text = "Lock this chat with fingerprint or PIN",
                             fontSize = 12.5.sp,
                             color = subtleColor
                         )
                     }
+                    Switch(
+                        checked = isChatLocked,
+                        onCheckedChange = { desired -> onToggleChatLock?.invoke(desired) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = DeepPurplePrimary
+                        ),
+                        modifier = Modifier.testTag("chat_info_lock_toggle")
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(28.dp))
+                // Hide from Chats toggle (disabled grey when Chat Lock OFF)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("chat_info_hide_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VisibilityOff,
+                        contentDescription = null,
+                        tint = if (isChatLocked) DeepPurplePrimary else subtleColor.copy(alpha = 0.5f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hide from Chats",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isChatLocked) textColor else subtleColor.copy(alpha = 0.6f)
+                        )
+                        Text(
+                            text = "Only show after typing secret code in search",
+                            fontSize = 12.5.sp,
+                            color = if (isChatLocked) subtleColor else subtleColor.copy(alpha = 0.5f)
+                        )
+                    }
+                    Switch(
+                        checked = isChatLocked && isChatHidden,
+                        enabled = isChatLocked,
+                        onCheckedChange = { desired -> onToggleHideFromChats?.invoke(desired) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = DeepPurplePrimary
+                        ),
+                        modifier = Modifier.testTag("chat_info_hide_toggle")
+                    )
+                }
 
-                // 10. Report & Block Actions (hidden for MegaAI Copilot and self account)
+                // Disappearing messages row (exact order after Hide from Chats — purple Timer vector icon)
+                if (onDisappearingClick != null) {
+                    val disappLabel = com.example.network.formatDisappearingShort(disappearingDurationSeconds)
+                    val isDisappOn = disappearingDurationSeconds != null && disappearingDurationSeconds > 0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onDisappearingClick() }
+                            .padding(vertical = 12.dp)
+                            .testTag("chat_info_disappearing_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.Timer,
+                            contentDescription = "Disappearing messages",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = "Disappearing messages",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = textColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = disappLabel,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (isDisappOn) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isDisappOn) DeepPurplePrimary else subtleColor
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = subtleColor,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Kept messages row (exact order after Disappearing messages — purple Bookmark outline vector icon)
+                if (onKeptMessagesClick != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onKeptMessagesClick() }
+                            .padding(vertical = 12.dp)
+                            .testTag("chat_info_kept_messages_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Outlined.BookmarkBorder,
+                            contentDescription = "Kept messages",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = "Kept messages",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = textColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (keptMessagesCount > 0) {
+                            Text(
+                                text = keptMessagesCount.toString(),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = subtleColor
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = subtleColor,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Scheduled messages row (shows count and opens full screen scheduled messages)
+                if (onScheduledMessagesClick != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onScheduledMessagesClick() }
+                            .padding(vertical = 12.dp)
+                            .testTag("chat_info_scheduled_messages_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.Schedule,
+                            contentDescription = "Scheduled messages",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Text(
+                            text = "Scheduled messages",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = textColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (scheduledMessagesCount > 0) {
+                            Text(
+                                text = scheduledMessagesCount.toString(),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = subtleColor
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = subtleColor,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Report & Block Actions (hidden for MegaAI Copilot and self account)
     if (!isMegaAi && !isSelfAccount) {
                 Surface(
                     onClick = onReport,
@@ -7842,93 +8101,6 @@ fun FullScreenPeepProfileDetailScreen(
                 }
             }
         )
-    }
-
-    if (showGroupsInCommonModal) {
-        ModalBottomSheet(
-            onDismissRequest = { showGroupsInCommonModal = false },
-            containerColor = bgColor,
-            modifier = Modifier.testTag("peep_groups_in_common_sheet")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-            ) {
-                Text(
-                    text = "Groups in common with $editedPeepName",
-                    fontSize = 17.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = textColor
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Groups that both you and $editedPeepName are in",
-                    fontSize = 12.5.sp,
-                    color = subtleColor
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                if (mutualGroups.isEmpty()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "You and $editedPeepName have no groups in common yet.",
-                                fontSize = 13.5.sp,
-                                color = subtleColor
-                            )
-                        }
-                    }
-                } else {
-                    mutualGroups.forEach { group ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 5.dp)
-                                .testTag("mutual_group_item_${group.id}")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                MegaAvatar(
-                                    avatarResName = group.avatarResName,
-                                    name = group.name,
-                                    size = 44.dp,
-                                    isGroup = true,
-                                    groupInitials = group.groupMemberInitials
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = group.name,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp,
-                                        color = textColor
-                                    )
-                                    Text(
-                                        text = "Members: You, $editedPeepName & others",
-                                        fontSize = 12.sp,
-                                        color = subtleColor
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-            }
-        }
     }
 }
 }

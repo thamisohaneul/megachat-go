@@ -28,6 +28,12 @@ interface MegaDao {
     @Query("SELECT * FROM chat_threads")
     suspend fun getAllChats(): List<ChatThreadEntity>
 
+    @Query("SELECT * FROM chat_threads WHERE ownerUserId = :ownerUserId")
+    suspend fun getChatsForOwnerSync(ownerUserId: String): List<ChatThreadEntity>
+
+    @Query("SELECT * FROM chat_messages WHERE ownerUserId = :ownerUserId ORDER BY createdAt ASC")
+    suspend fun getAllMessagesForOwnerSync(ownerUserId: String): List<ChatMessageEntity>
+
     @Query("SELECT * FROM chat_threads WHERE id IN (:chatIds) AND ownerUserId = :ownerUserId ORDER BY sortOrder DESC LIMIT 1")
     suspend fun getChatByAliasesForOwner(chatIds: List<String>, ownerUserId: String): ChatThreadEntity?
 

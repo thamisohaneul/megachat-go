@@ -6,10 +6,12 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,9 +19,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,13 +49,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -60,10 +70,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.zIndex
 import com.example.data.ChatMessageEntity
 import com.example.data.MessageMediaType
 import java.time.Instant
@@ -92,13 +104,27 @@ fun triggerStrongHoldSendHaptic(context: Context) {
             context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
         }
         if (vibrator?.hasVibrator() == true) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(45L, 220))
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(45L)
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+                    val effect = VibrationEffect.createOneShot(55L, 255)
+                    val attrs = android.os.VibrationAttributes.Builder()
+                        .setUsage(android.os.VibrationAttributes.USAGE_TOUCH)
+                        .build()
+                    vibrator.vibrate(effect, attrs)
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                    val effect = VibrationEffect.createOneShot(55L, 255)
+                    val attrs = android.media.AudioAttributes.Builder()
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .build()
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(effect, attrs)
+                }
+                else -> {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(55L)
+                }
             }
         }
     }
@@ -217,6 +243,146 @@ fun DottedCircleOneIcon(
 }
 
 /**
+ * In-window anchored floating menu shown above the send button on tap-and-hold.
+ * Rendered inside the root Box (avoiding separate WindowManager Pop-Up Window syncs and IME focus steals).
+ */
+@Composable
+fun HoldSendFloatingMenuOverlay(
+    visible: Boolean,
+    anchorBoundsInWindow: Rect?,
+    rootOriginInWindow: Offset,
+    isDarkMode: Boolean,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onSelectViewOnce: () -> Unit,
+    onSelectSchedule: () -> Unit
+) {
+    if (!visible) return
+    BackHandler(enabled = true) { onDismiss() }
+
+    val density = LocalDensity.current
+    val gapPx = with(density) { 10.dp.toPx() }
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(40f)
+            .onSizeChanged { containerSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            }
+    ) {
+        val cardModifier = if (anchorBoundsInWindow != null && menuSize.width > 0 && menuSize.height > 0) {
+            val localRight = (anchorBoundsInWindow.right - rootOriginInWindow.x).toInt()
+            val localTop = (anchorBoundsInWindow.top - rootOriginInWindow.y - gapPx).toInt()
+            val maxX = (containerSize.width - menuSize.width - marginPx).coerceAtLeast(marginPx)
+            val maxY = (containerSize.height - menuSize.height - marginPx).coerceAtLeast(marginPx)
+            val x = (localRight - menuSize.width).coerceIn(marginPx, maxX)
+            val y = (localTop - menuSize.height).coerceIn(marginPx, maxY)
+            Modifier
+                .align(Alignment.TopStart)
+                .offset { IntOffset(x, y) }
+        } else {
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = 78.dp)
+        }
+
+        HoldSendMenuCard(
+            isDarkMode = isDarkMode,
+            accentColor = accentColor,
+            onDismiss = onDismiss,
+            onSelectViewOnce = onSelectViewOnce,
+            onSelectSchedule = onSelectSchedule,
+            modifier = cardModifier.onSizeChanged { menuSize = it }
+        )
+    }
+}
+
+@Composable
+private fun HoldSendMenuCard(
+    isDarkMode: Boolean,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onSelectViewOnce: () -> Unit,
+    onSelectSchedule: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (isDarkMode) Color(0xFF1F2230) else Color(0xFFFFFFFF)
+    val borderColor = if (isDarkMode) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val textColor = if (isDarkMode) Color.White else Color(0xFF111827)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bgColor,
+        shadowElevation = 10.dp,
+        tonalElevation = 4.dp,
+        modifier = modifier
+            .width(184.dp)
+            .border(0.8.dp, borderColor, RoundedCornerShape(18.dp))
+            .pointerInput(Unit) { detectTapGestures { /* consume taps on menu background */ } }
+            .testTag("hold_send_floating_menu")
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        onDismiss()
+                        onSelectViewOnce()
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("hold_send_option_view_once"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DottedCircleOneIcon(tint = accentColor, size = 20.dp)
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "View once",
+                    color = textColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            HorizontalDivider(
+                color = borderColor,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clickable {
+                        onDismiss()
+                        onSelectSchedule()
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .testTag("hold_send_option_schedule"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Schedule,
+                    contentDescription = "Schedule",
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = "Schedule",
+                    color = textColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+/**
  * Floating menu anchored right above the send button on tap-and-hold.
  * Contains EXACTLY 2 options: View once & Schedule.
  */
@@ -230,87 +396,29 @@ fun HoldSendFloatingMenu(
     onSelectSchedule: () -> Unit
 ) {
     if (!visible) return
+    BackHandler(enabled = true) { onDismiss() }
     val density = LocalDensity.current
     val yOffsetPx = with(density) { (-62).dp.roundToPx() }
     val xOffsetPx = with(density) { (-4).dp.roundToPx() }
-    val bgColor = if (isDarkMode) Color(0xFF1F2230) else Color(0xFFFFFFFF)
-    val borderColor = if (isDarkMode) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val textColor = if (isDarkMode) Color.White else Color(0xFF111827)
 
     Popup(
         alignment = Alignment.BottomEnd,
         offset = IntOffset(xOffsetPx, yOffsetPx),
         onDismissRequest = onDismiss,
         properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
+            focusable = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = true,
+            clippingEnabled = false
         )
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = bgColor,
-            shadowElevation = 12.dp,
-            tonalElevation = 6.dp,
-            modifier = Modifier
-                .width(184.dp)
-                .border(0.8.dp, borderColor, RoundedCornerShape(18.dp))
-                .testTag("hold_send_floating_menu")
-        ) {
-            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .clickable {
-                            onDismiss()
-                            onSelectViewOnce()
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .testTag("hold_send_option_view_once"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DottedCircleOneIcon(tint = accentColor, size = 20.dp)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "View once",
-                        color = textColor,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                HorizontalDivider(
-                    color = borderColor,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .clickable {
-                            onDismiss()
-                            onSelectSchedule()
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .testTag("hold_send_option_schedule"),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Schedule,
-                        contentDescription = "Schedule",
-                        tint = accentColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Schedule",
-                        color = textColor,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
+        HoldSendMenuCard(
+            isDarkMode = isDarkMode,
+            accentColor = accentColor,
+            onDismiss = onDismiss,
+            onSelectViewOnce = onSelectViewOnce,
+            onSelectSchedule = onSelectSchedule
+        )
     }
 }
 
@@ -376,6 +484,116 @@ fun ViewOnceToggleCircle(
 }
 
 /**
+ * In-window anchored Schedule-only overlay shown above the Send icon for locked voice/video notes.
+ */
+@Composable
+fun ScheduleOnlyFloatingMenuOverlay(
+    visible: Boolean,
+    anchorBoundsInWindow: Rect?,
+    rootOriginInWindow: Offset,
+    isDarkMode: Boolean,
+    accentColor: Color,
+    gapDp: Dp = 10.dp,
+    onDismiss: () -> Unit,
+    onSelectSchedule: () -> Unit
+) {
+    if (!visible) return
+    BackHandler(enabled = true) { onDismiss() }
+
+    val density = LocalDensity.current
+    val gapPx = with(density) { gapDp.toPx() }
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var menuSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(40f)
+            .onSizeChanged { containerSize = it }
+            .pointerInput(Unit) {
+                detectTapGestures { onDismiss() }
+            }
+    ) {
+        val cardModifier = if (anchorBoundsInWindow != null && menuSize.width > 0 && menuSize.height > 0) {
+            val localRight = (anchorBoundsInWindow.right - rootOriginInWindow.x).toInt()
+            val localTop = (anchorBoundsInWindow.top - rootOriginInWindow.y - gapPx).toInt()
+            val maxX = (containerSize.width - menuSize.width - marginPx).coerceAtLeast(marginPx)
+            val maxY = (containerSize.height - menuSize.height - marginPx).coerceAtLeast(marginPx)
+            val x = (localRight - menuSize.width).coerceIn(marginPx, maxX)
+            val y = (localTop - menuSize.height).coerceIn(marginPx, maxY)
+            Modifier
+                .align(Alignment.TopStart)
+                .offset { IntOffset(x, y) }
+        } else {
+            Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 12.dp, bottom = 92.dp)
+        }
+
+        ScheduleOnlyMenuCard(
+            isDarkMode = isDarkMode,
+            accentColor = accentColor,
+            onDismiss = onDismiss,
+            onSelectSchedule = onSelectSchedule,
+            modifier = cardModifier.onSizeChanged { menuSize = it }
+        )
+    }
+}
+
+@Composable
+private fun ScheduleOnlyMenuCard(
+    isDarkMode: Boolean,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onSelectSchedule: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (isDarkMode) Color(0xFF1F2230) else Color(0xFFFFFFFF)
+    val borderColor = if (isDarkMode) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val textColor = if (isDarkMode) Color.White else Color(0xFF111827)
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = bgColor,
+        shadowElevation = 10.dp,
+        tonalElevation = 4.dp,
+        modifier = modifier
+            .width(176.dp)
+            .border(0.8.dp, borderColor, RoundedCornerShape(18.dp))
+            .pointerInput(Unit) { detectTapGestures { /* consume taps on menu background */ } }
+            .testTag("schedule_only_floating_menu")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .clickable {
+                    onDismiss()
+                    onSelectSchedule()
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .testTag("hold_send_option_schedule_note"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Schedule,
+                contentDescription = "Schedule",
+                tint = accentColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = "Schedule",
+                color = textColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+/**
  * Floating Schedule-only popup anchored above the Send icon for locked voice/video notes.
  */
 @Composable
@@ -388,60 +606,28 @@ fun ScheduleOnlyFloatingMenu(
     onSelectSchedule: () -> Unit
 ) {
     if (!visible) return
+    BackHandler(enabled = true) { onDismiss() }
     val density = LocalDensity.current
     val yOffsetPx = with(density) { yOffsetDp.roundToPx() }
     val xOffsetPx = with(density) { (-4).dp.roundToPx() }
-    val bgColor = if (isDarkMode) Color(0xFF1F2230) else Color(0xFFFFFFFF)
-    val borderColor = if (isDarkMode) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val textColor = if (isDarkMode) Color.White else Color(0xFF111827)
 
     Popup(
         alignment = Alignment.BottomEnd,
         offset = IntOffset(xOffsetPx, yOffsetPx),
         onDismissRequest = onDismiss,
         properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
+            focusable = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = true,
+            clippingEnabled = false
         )
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = bgColor,
-            shadowElevation = 12.dp,
-            tonalElevation = 6.dp,
-            modifier = Modifier
-                .width(176.dp)
-                .border(0.8.dp, borderColor, RoundedCornerShape(18.dp))
-                .testTag("schedule_only_floating_menu")
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .clickable {
-                        onDismiss()
-                        onSelectSchedule()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .testTag("hold_send_option_schedule_note"),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Schedule,
-                    contentDescription = "Schedule",
-                    tint = accentColor,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Schedule",
-                    color = textColor,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
+        ScheduleOnlyMenuCard(
+            isDarkMode = isDarkMode,
+            accentColor = accentColor,
+            onDismiss = onDismiss,
+            onSelectSchedule = onSelectSchedule
+        )
     }
 }
 

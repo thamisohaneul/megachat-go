@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,17 +27,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.DataUsage
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,30 +68,43 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.cache.LocalStorageAndNetworkManager
 import com.example.cache.RealMediaBucketType
 import com.example.cache.RealStorageSnapshot
 import com.example.cache.formatBytesReadable
-import com.example.data.MegaDatabase
-import kotlinx.coroutines.launch
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.AutoDownloadQuality
 import com.example.data.MediaUploadQuality
+import com.example.data.MegaDatabase
 import com.example.data.UserProfileState
+import com.example.network.BackupLocalPrefs
+import com.example.network.ChatBackupRow
+import com.example.network.MediaAutoDownloadSettings
+import com.example.network.parseIsoToMillis
 import com.example.ui.theme.DeepPurplePrimary
+import com.example.ui.theme.DeepPurpleSecondary
 import com.example.ui.theme.InterFontFamily
-import com.example.ui.theme.OnlineGreen
+import com.example.ui.theme.MissedCallRed
+import com.example.ui.theme.SoftPurpleTint
 import com.example.viewmodel.MegaViewModel
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private data class NetworkUsageCategoryItem(
     val id: String,
@@ -94,23 +117,33 @@ private data class NetworkUsageCategoryItem(
     val progressFraction: Float
 )
 
-/**
- * Full-screen Storage and data settings screen displaying:
- * 1. Top-right 3 dots menu -> "Reset settings"
- * 2. Data Saver toggle (ON to save data which will compress photos; OFF enables quality photos)
- * 3. Network usage (opens full-screen Network usage view showing real Sent and
- *    Received bytes, and WhatsApp-style list of Media, Messages, Storage, and Roaming)
- * 4. Media upload quality (opens half-screen bottom sheet: Standard quality vs HD quality)
- * 5. Auto download quality (opens half-screen bottom sheet: Auto, Standard quality, HD quality)
- */
+internal fun formatBackupTimestampLabel(iso: String?): String {
+    val ms = parseIsoToMillis(iso) ?: return "Not backed up yet"
+    val nowCal = java.util.Calendar.getInstance()
+    val targetCal = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+    val sameDay = nowCal.get(java.util.Calendar.YEAR) == targetCal.get(java.util.Calendar.YEAR) &&
+        nowCal.get(java.util.Calendar.DAY_OF_YEAR) == targetCal.get(java.util.Calendar.DAY_OF_YEAR)
+    if (sameDay) return "Today $timeStr"
+    nowCal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+    val yesterday = nowCal.get(java.util.Calendar.YEAR) == targetCal.get(java.util.Calendar.YEAR) &&
+        nowCal.get(java.util.Calendar.DAY_OF_YEAR) == targetCal.get(java.util.Calendar.DAY_OF_YEAR)
+    if (yesterday) return "Yesterday $timeStr"
+    return SimpleDateFormat("d MMM • HH:mm", Locale.getDefault()).format(Date(ms))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StorageAndDataSettingsScreen(
     profile: UserProfileState,
+    backupRow: ChatBackupRow? = null,
     onSetDataSaver: (Boolean) -> Unit = {},
     onSetMediaUploadQuality: (MediaUploadQuality) -> Unit = {},
     onSetAutoDownloadQuality: (AutoDownloadQuality) -> Unit = {},
     onResetStorageAndDataSettings: () -> Unit = {},
+    onOpenChatBackup: () -> Unit = {},
+    onDeleteBackupRequest: () -> Unit = {},
+    onOpenHelpGuide: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -127,12 +160,16 @@ fun StorageAndDataSettingsScreen(
     var autoDownloadQuality by remember(profile.autoDownloadQuality) {
         mutableStateOf(profile.autoDownloadQuality)
     }
+    var mediaAutoDownload by remember(profile.id) {
+        mutableStateOf(BackupLocalPrefs.loadMediaAutoDownloadSettings(context, profile.id))
+    }
 
     var showNetworkUsageScreen by remember { mutableStateOf(false) }
     var showCleanupWizardScreen by remember { mutableStateOf(false) }
     var cleanupSelectedCategory by remember { mutableStateOf(CleanupCategory.ALL) }
     var showMediaUploadQualitySheet by remember { mutableStateOf(false) }
     var showAutoDownloadQualitySheet by remember { mutableStateOf(false) }
+    var showMediaAutoDownloadSheet by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
@@ -170,9 +207,7 @@ fun StorageAndDataSettingsScreen(
         }
     }
 
-    var deletedCleanupIds by remember {
-        mutableStateOf(emptySet<String>())
-    }
+    var deletedCleanupIds by remember { mutableStateOf(emptySet<String>()) }
     var lastFreedBannerMessage by remember { mutableStateOf<String?>(null) }
 
     val remainingCleanupItems = remember(allCatalogCleanupItems, deletedCleanupIds) {
@@ -220,10 +255,18 @@ fun StorageAndDataSettingsScreen(
         onSetAutoDownloadQuality(quality)
     }
 
+    val saveMediaAutoDownload: (MediaAutoDownloadSettings) -> Unit = { next ->
+        mediaAutoDownload = next
+        BackupLocalPrefs.saveMediaAutoDownloadSettings(context, profile.id, next)
+    }
+
     val resetAllStorageSettings: () -> Unit = {
         isDataSaverEnabled = true
         mediaUploadQuality = MediaUploadQuality.STANDARD
         autoDownloadQuality = AutoDownloadQuality.AUTO
+        val defaultAutoDl = MediaAutoDownloadSettings()
+        mediaAutoDownload = defaultAutoDl
+        BackupLocalPrefs.saveMediaAutoDownloadSettings(context, profile.id, defaultAutoDl)
         deletedCleanupIds = emptySet()
         lastFreedBannerMessage = null
         asyncPrefs.edit()
@@ -245,6 +288,7 @@ fun StorageAndDataSettingsScreen(
         when {
             showMediaUploadQualitySheet -> showMediaUploadQualitySheet = false
             showAutoDownloadQualitySheet -> showAutoDownloadQualitySheet = false
+            showMediaAutoDownloadSheet -> showMediaAutoDownloadSheet = false
             showMoreMenu -> showMoreMenu = false
             showCleanupWizardScreen -> showCleanupWizardScreen = false
             showNetworkUsageScreen -> showNetworkUsageScreen = false
@@ -252,15 +296,11 @@ fun StorageAndDataSettingsScreen(
         }
     }
 
-    val backgroundColor = MaterialTheme.colorScheme.background
-    val cardColor = MaterialTheme.colorScheme.surfaceVariant.copy(
-        alpha = if (profile.isDarkMode) 0.55f else 0.45f
-    )
-    val primaryTextColor = MaterialTheme.colorScheme.onBackground
-    val secondaryTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val dividerColor = MaterialTheme.colorScheme.outline.copy(
-        alpha = if (profile.isDarkMode) 0.3f else 0.25f
-    )
+    val backgroundColor = if (profile.isDarkMode) Color(0xFF0E0819) else Color(0xFFF6F4FB)
+    val cardColor = if (profile.isDarkMode) Color(0xFF1A102D) else Color.White
+    val primaryTextColor = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E)
+    val secondaryTextColor = if (profile.isDarkMode) Color(0xFFB5A9D4) else Color(0xFF6B6280)
+    val dividerColor = if (profile.isDarkMode) Color(0xFF2D1E4D) else Color(0xFFECE6F8)
 
     if (showCleanupWizardScreen) {
         CleanupWizardFullScreen(
@@ -310,226 +350,441 @@ fun StorageAndDataSettingsScreen(
         return
     }
 
+    val isRestoreAvailableBadge = remember(backupRow, profile.id) {
+        BackupLocalPrefs.isBackupRestoreAvailableSkipped(context, profile.id, backupRow?.last_backup_at)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(backgroundColor)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .testTag("storage_and_data_settings_screen")
     ) {
-        // Top Header Bar with Back button, Title, and 3-dot menu at top-right corner
-        Surface(
-            color = if (profile.isDarkMode) Color(0xFF1A0B2E) else Color.White,
-            tonalElevation = 1.dp
+        // Redesigned MegaChat Header: circular back icon, title + subtitle, 3-dot overflow
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Row(
+            Surface(
+                shape = CircleShape,
+                color = if (profile.isDarkMode) Color(0xFF23163D) else Color.White,
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(48.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .fillMaxSize()
+                        .testTag("storage_settings_back_button")
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("storage_settings_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    Text(
-                        text = com.example.data.LocalAppLanguage.current.localizedStrings.storageTitle,
-                        fontFamily = InterFontFamily,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("storage_settings_header_title")
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = primaryTextColor
                     )
+                }
+            }
 
-                    Box {
-                        IconButton(
-                            onClick = { showMoreMenu = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("storage_more_menu_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "More options",
-                                tint = if (profile.isDarkMode) Color.White else Color(0xFF1A0B2E)
-                            )
-                        }
+            Spacer(modifier = Modifier.width(12.dp))
 
-                        DropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                            modifier = Modifier.testTag("storage_more_dropdown_menu")
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Reset settings",
-                                        fontFamily = InterFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 15.sp
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.RestartAlt,
-                                        contentDescription = null,
-                                        tint = DeepPurplePrimary
-                                    )
-                                },
-                                onClick = {
-                                    showMoreMenu = false
-                                    resetAllStorageSettings()
-                                },
-                                modifier = Modifier.testTag("storage_reset_settings_menu_item")
-                            )
-                        }
-                    }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = com.example.data.LocalAppLanguage.current.localizedStrings.storageTitle,
+                    fontFamily = InterFontFamily,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryTextColor,
+                    modifier = Modifier.testTag("storage_settings_header_title")
+                )
+                Text(
+                    text = "Your space, your control",
+                    fontFamily = InterFontFamily,
+                    fontSize = 12.5.sp,
+                    color = secondaryTextColor
+                )
+            }
+
+            Box {
+                IconButton(
+                    onClick = { showMoreMenu = true },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("storage_more_menu_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options",
+                        tint = primaryTextColor
+                    )
                 }
 
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                )
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false },
+                    modifier = Modifier.testTag("storage_more_dropdown_menu")
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Help",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                                contentDescription = null,
+                                tint = DeepPurplePrimary
+                            )
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            onOpenHelpGuide()
+                        },
+                        modifier = Modifier.testTag("storage_help_menu_item")
+                    )
+                    if (backupRow?.hasCompletedBackup == true) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Delete backup",
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 15.sp,
+                                    color = MissedCallRed
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = MissedCallRed
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                onDeleteBackupRequest()
+                            },
+                            modifier = Modifier.testTag("storage_delete_backup_menu_item")
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = "Reset settings",
+                                fontFamily = InterFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 15.sp
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.RestartAlt,
+                                contentDescription = null,
+                                tint = DeepPurplePrimary
+                            )
+                        },
+                        onClick = {
+                            showMoreMenu = false
+                            resetAllStorageSettings()
+                        },
+                        modifier = Modifier.testTag("storage_reset_settings_menu_item")
+                    )
+                }
             }
         }
 
-        // Scrollable Full-Screen Content
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Data Saver Section
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Data Saver",
-                    fontFamily = InterFontFamily,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = DeepPurplePrimary,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-
-                Surface(
-                    color = cardColor,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
+            // 1. Deep Purple Gradient Hero Card ("YOUR SPACE" + real storage ring + Chat Backup shield pill)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("storage_hero_space_card")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF3E187C),
+                                    DeepPurplePrimary,
+                                    DeepPurpleSecondary
+                                )
+                            )
+                        )
+                        .padding(18.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { saveDataSaver(!isDataSaverEnabled) }
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                            .testTag("storage_data_saver_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isDataSaverEnabled) OnlineGreen.copy(alpha = 0.16f)
-                                        else DeepPurplePrimary.copy(alpha = 0.14f)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DataSaverOn,
-                                    contentDescription = null,
-                                    tint = if (isDataSaverEnabled) OnlineGreen else DeepPurplePrimary
+                            Column(modifier = Modifier.weight(1f)) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = "YOUR SPACE",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.9.sp,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(
+                                    text = formatBytesReadable(realSnapshot.totalAppStorageBytes),
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    modifier = Modifier.testTag("storage_hero_used_value")
+                                )
+                                Text(
+                                    text = "storage used by MegaChat Go",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 12.5.sp,
+                                    color = Color.White.copy(alpha = 0.84f)
                                 )
                             }
 
                             Spacer(modifier = Modifier.width(12.dp))
 
-                            Column {
-                                Text(
-                                    text = "Data Saver",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryTextColor
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = if (isDataSaverEnabled) {
-                                        "ON • Saves data by compressing photos"
-                                    } else {
-                                        "OFF • Quality photos enabled"
-                                    },
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isDataSaverEnabled) OnlineGreen else DeepPurplePrimary,
-                                    modifier = Modifier.testTag("storage_data_saver_status")
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Toggle ON to save data which will compress photos, or toggle OFF to enable quality photos",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = secondaryTextColor
-                                )
+                            // Real space ring visualization (no fake plan limit)
+                            val usedFraction = remember(realSnapshot.totalAppStorageBytes, realSnapshot.deviceTotalBytes) {
+                                val denom = realSnapshot.deviceTotalBytes.takeIf { it > 0L } ?: (1024L * 1024L * 1024L)
+                                ((realSnapshot.totalAppStorageBytes.toFloat() / denom.toFloat()) * 4f)
+                                    .coerceIn(if (realSnapshot.totalAppStorageBytes > 0L) 0.10f else 0.04f, 0.94f)
+                            }
+                            Box(
+                                modifier = Modifier.size(84.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val stroke = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
+                                    drawArc(
+                                        color = Color.White.copy(alpha = 0.22f),
+                                        startAngle = -90f,
+                                        sweepAngle = 360f,
+                                        useCenter = false,
+                                        style = stroke
+                                    )
+                                    drawArc(
+                                        color = Color.White,
+                                        startAngle = -90f,
+                                        sweepAngle = 360f * usedFraction,
+                                        useCenter = false,
+                                        style = stroke
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = formatBytesReadable(realSnapshot.totalAppStorageBytes),
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = "Used",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 10.sp,
+                                        color = Color.White.copy(alpha = 0.78f)
+                                    )
+                                }
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(12.dp))
+                        // Embedded White Shield Pill for Chat Backup
+                        Surface(
+                            onClick = onOpenChatBackup,
+                            color = Color.White,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("storage_chat_backup_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(SoftPurpleTint),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shield,
+                                        contentDescription = "Chat backup shield",
+                                        tint = DeepPurplePrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
 
-                        Switch(
-                            checked = isDataSaverEnabled,
-                            onCheckedChange = { saveDataSaver(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = DeepPurplePrimary
-                            ),
-                            modifier = Modifier.testTag("storage_data_saver_switch")
-                        )
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Chat backup",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF1A0B2E)
+                                        )
+                                        if (isRestoreAvailableBadge) {
+                                            Surface(
+                                                color = SoftPurpleTint,
+                                                shape = RoundedCornerShape(999.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Restore available",
+                                                    fontFamily = InterFontFamily,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = DeepPurplePrimary,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = if (backupRow?.hasCompletedBackup == true) {
+                                            "Protected • ${formatBackupTimestampLabel(backupRow.last_backup_at)}"
+                                        } else {
+                                            "Not backed up yet"
+                                        },
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 12.5.sp,
+                                        color = DeepPurplePrimary,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("storage_chat_backup_status_text")
+                                    )
+                                }
+
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Open Chat backup",
+                                    tint = DeepPurplePrimary
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // 2. Network Usage Section
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Network",
-                    fontFamily = InterFontFamily,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = DeepPurplePrimary,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
+            // 2. Compact Single Data Saver Card (Purple accents ONLY)
+            Surface(
+                color = cardColor,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(0.6.dp, dividerColor),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { saveDataSaver(!isDataSaverEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("storage_data_saver_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(DeepPurplePrimary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DataSaverOn,
+                            contentDescription = null,
+                            tint = DeepPurplePrimary
+                        )
+                    }
 
-                Surface(
-                    color = cardColor,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Data Saver",
+                            fontFamily = InterFontFamily,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryTextColor
+                        )
+                        Text(
+                            text = if (isDataSaverEnabled) {
+                                "ON • Compresses photos"
+                            } else {
+                                "OFF • Quality photos enabled"
+                            },
+                            fontFamily = InterFontFamily,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = DeepPurplePrimary,
+                            modifier = Modifier.testTag("storage_data_saver_status")
+                        )
+                    }
+
+                    Switch(
+                        checked = isDataSaverEnabled,
+                        onCheckedChange = { saveDataSaver(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = DeepPurplePrimary,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = secondaryTextColor.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.testTag("storage_data_saver_switch")
+                    )
+                }
+            }
+
+            // 3. Network Usage Card (3 real columns: Total / Sent / Received)
+            Surface(
+                color = cardColor,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(0.6.dp, dividerColor),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showNetworkUsageScreen = true }
+                        .padding(horizontal = 16.dp, vertical = 15.dp)
+                        .testTag("storage_network_usage_row")
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showNetworkUsageScreen = true }
-                            .padding(horizontal = 16.dp, vertical = 15.dp)
-                            .testTag("storage_network_usage_row"),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -552,17 +807,15 @@ fun StorageAndDataSettingsScreen(
                             Text(
                                 text = "Network usage",
                                 fontFamily = InterFontFamily,
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = primaryTextColor
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "${formatBytesReadable(realSnapshot.totalNetworkBytes)} Sent ${formatBytesReadable(realSnapshot.sentBytes)}. Received ${formatBytesReadable(realSnapshot.receivedBytes)}",
+                                text = "Live traffic breakdown",
                                 fontFamily = InterFontFamily,
-                                fontSize = 12.5.sp,
-                                color = secondaryTextColor,
-                                modifier = Modifier.testTag("storage_network_usage_summary")
+                                fontSize = 12.sp,
+                                color = secondaryTextColor
                             )
                         }
 
@@ -572,10 +825,67 @@ fun StorageAndDataSettingsScreen(
                             tint = secondaryTextColor
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = dividerColor)
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("storage_network_usage_summary"),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Total",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.5.sp,
+                                color = secondaryTextColor
+                            )
+                            Text(
+                                text = formatBytesReadable(realSnapshot.totalNetworkBytes),
+                                fontFamily = InterFontFamily,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryTextColor
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sent",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.5.sp,
+                                color = secondaryTextColor
+                            )
+                            Text(
+                                text = formatBytesReadable(realSnapshot.sentBytes),
+                                fontFamily = InterFontFamily,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepPurplePrimary
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Received",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.5.sp,
+                                color = secondaryTextColor
+                            )
+                            Text(
+                                text = formatBytesReadable(realSnapshot.receivedBytes),
+                                fontFamily = InterFontFamily,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryTextColor
+                            )
+                        }
+                    }
                 }
             }
 
-            // 2b. Cleanup Wizard (WhatsApp-style Manage Storage) Section
+            // 4. Cleanup Wizard Card
             CleanupWizardEntryCard(
                 remainingItems = remainingCleanupItems,
                 freedMbTotal = freedMbTotal,
@@ -593,10 +903,10 @@ fun StorageAndDataSettingsScreen(
                 }
             )
 
-            // 3. Media Quality Section (Media upload quality & Auto download quality)
+            // 5. Compact Media Quality + Media Auto-Download Section
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Media quality",
+                    text = "Media & downloads",
                     fontFamily = InterFontFamily,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
@@ -607,90 +917,20 @@ fun StorageAndDataSettingsScreen(
                 Surface(
                     color = cardColor,
                     shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(0.6.dp, dividerColor),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        // Media upload quality row (opens half-screen)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showMediaUploadQualitySheet = true }
-                                .padding(horizontal = 16.dp, vertical = 15.dp)
-                                .testTag("storage_media_upload_quality_row")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(DeepPurplePrimary.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.HighQuality,
-                                        contentDescription = null,
-                                        tint = DeepPurplePrimary
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(12.dp))
-
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Media upload quality",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = primaryTextColor
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "Select the quality for photos to be sent at in chats",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 12.5.sp,
-                                        color = secondaryTextColor
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = "${mediaUploadQuality.label} (${mediaUploadQuality.description})",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = DeepPurplePrimary,
-                                        modifier = Modifier.testTag("storage_media_upload_quality_value")
-                                    )
-                                }
-
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Choose Media upload quality",
-                                    tint = secondaryTextColor
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Column(
-                                modifier = Modifier.padding(start = 52.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "• Standard quality — Faster to send, smaller file size",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = secondaryTextColor
-                                )
-                                Text(
-                                    text = "• HD quality — Slower to send, can be 6 times larger",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = secondaryTextColor
-                                )
-                            }
-                        }
+                        CompactMediaSettingRow(
+                            icon = Icons.Filled.HighQuality,
+                            title = "Media upload quality",
+                            chipLabel = if (mediaUploadQuality == MediaUploadQuality.HD) "HD" else "Standard",
+                            subtitle = mediaUploadQuality.description,
+                            primaryTextColor = primaryTextColor,
+                            secondaryTextColor = secondaryTextColor,
+                            onClick = { showMediaUploadQualitySheet = true },
+                            testTag = "storage_media_upload_quality_row"
+                        )
 
                         HorizontalDivider(
                             thickness = 0.6.dp,
@@ -698,98 +938,38 @@ fun StorageAndDataSettingsScreen(
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
 
-                        // Auto download quality row (opens half-screen)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showAutoDownloadQualitySheet = true }
-                                .padding(horizontal = 16.dp, vertical = 15.dp)
-                                .testTag("storage_auto_download_quality_row")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(DeepPurplePrimary.copy(alpha = 0.14f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.CloudDownload,
-                                        contentDescription = null,
-                                        tint = DeepPurplePrimary
-                                    )
-                                }
+                        CompactMediaSettingRow(
+                            icon = Icons.Filled.CloudDownload,
+                            title = "Auto download quality",
+                            chipLabel = autoDownloadQuality.label.replace(" quality", ""),
+                            subtitle = "Quality for automatically saved photos",
+                            primaryTextColor = primaryTextColor,
+                            secondaryTextColor = secondaryTextColor,
+                            onClick = { showAutoDownloadQualitySheet = true },
+                            testTag = "storage_auto_download_quality_row"
+                        )
 
-                                Spacer(modifier = Modifier.width(12.dp))
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = dividerColor,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
 
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Auto download quality",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = primaryTextColor
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = "Photos will be automatically downloaded in HD quality",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 12.5.sp,
-                                        color = secondaryTextColor
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = autoDownloadQuality.label,
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = DeepPurplePrimary,
-                                        modifier = Modifier.testTag("storage_auto_download_quality_value")
-                                    )
-                                }
-
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Choose Auto download quality",
-                                    tint = secondaryTextColor
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Column(
-                                modifier = Modifier.padding(start = 52.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "• Auto",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = secondaryTextColor
-                                )
-                                Text(
-                                    text = "• Standard quality",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = secondaryTextColor
-                                )
-                                Text(
-                                    text = "• HD quality",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = secondaryTextColor
-                                )
-                            }
-                        }
+                        CompactMediaSettingRow(
+                            icon = Icons.Filled.Wifi,
+                            title = "Media auto-download",
+                            chipLabel = null,
+                            subtitle = mediaAutoDownload.compactSummary(),
+                            primaryTextColor = primaryTextColor,
+                            secondaryTextColor = secondaryTextColor,
+                            onClick = { showMediaAutoDownloadSheet = true },
+                            testTag = "storage_media_auto_download_row"
+                        )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
         }
     }
 
@@ -826,18 +1006,14 @@ fun StorageAndDataSettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Select the quality for photos to be sent at in chats",
+                            text = "Select the quality for photos sent in chats",
                             fontFamily = InterFontFamily,
                             fontSize = 13.sp,
                             color = secondaryTextColor
                         )
                     }
                     IconButton(onClick = { showMediaUploadQualitySheet = false }) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close",
-                            tint = secondaryTextColor
-                        )
+                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = secondaryTextColor)
                     }
                 }
 
@@ -854,11 +1030,7 @@ fun StorageAndDataSettingsScreen(
                             saveMediaUploadQuality(option)
                             showMediaUploadQualitySheet = false
                         },
-                        color = if (isSelected) {
-                            DeepPurplePrimary.copy(alpha = 0.12f)
-                        } else {
-                            Color.Transparent
-                        },
+                        color = if (isSelected) DeepPurplePrimary.copy(alpha = 0.12f) else Color.Transparent,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -876,9 +1048,7 @@ fun StorageAndDataSettingsScreen(
                                     saveMediaUploadQuality(option)
                                     showMediaUploadQualitySheet = false
                                 },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = DeepPurplePrimary
-                                )
+                                colors = RadioButtonDefaults.colors(selectedColor = DeepPurplePrimary)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
@@ -889,7 +1059,6 @@ fun StorageAndDataSettingsScreen(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                     color = primaryTextColor
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = option.description,
                                     fontFamily = InterFontFamily,
@@ -901,22 +1070,14 @@ fun StorageAndDataSettingsScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(
                         onClick = { showMediaUploadQualitySheet = false },
                         modifier = Modifier.testTag("media_upload_quality_cancel")
                     ) {
-                        Text(
-                            text = "Cancel",
-                            color = DeepPurplePrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("Cancel", color = DeepPurplePrimary, fontWeight = FontWeight.SemiBold)
                     }
                 }
-
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
@@ -955,18 +1116,14 @@ fun StorageAndDataSettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Photos will be automatically downloaded in HD quality",
+                            text = "Choose automatic download resolution",
                             fontFamily = InterFontFamily,
                             fontSize = 13.sp,
                             color = secondaryTextColor
                         )
                     }
                     IconButton(onClick = { showAutoDownloadQualitySheet = false }) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close",
-                            tint = secondaryTextColor
-                        )
+                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = secondaryTextColor)
                     }
                 }
 
@@ -984,11 +1141,7 @@ fun StorageAndDataSettingsScreen(
                             saveAutoDownloadQuality(option)
                             showAutoDownloadQualitySheet = false
                         },
-                        color = if (isSelected) {
-                            DeepPurplePrimary.copy(alpha = 0.12f)
-                        } else {
-                            Color.Transparent
-                        },
+                        color = if (isSelected) DeepPurplePrimary.copy(alpha = 0.12f) else Color.Transparent,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1006,9 +1159,7 @@ fun StorageAndDataSettingsScreen(
                                     saveAutoDownloadQuality(option)
                                     showAutoDownloadQualitySheet = false
                                 },
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = DeepPurplePrimary
-                                )
+                                colors = RadioButtonDefaults.colors(selectedColor = DeepPurplePrimary)
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
@@ -1022,23 +1173,219 @@ fun StorageAndDataSettingsScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(
                         onClick = { showAutoDownloadQualitySheet = false },
                         modifier = Modifier.testTag("auto_download_quality_cancel")
                     ) {
-                        Text(
-                            text = "Cancel",
-                            color = DeepPurplePrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("Cancel", color = DeepPurplePrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Half-screen bottom sheet for Media auto-download rules
+    if (showMediaAutoDownloadSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showMediaAutoDownloadSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            modifier = Modifier.testTag("media_auto_download_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Media auto-download",
+                        fontFamily = InterFontFamily,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryTextColor
+                    )
+                    IconButton(onClick = { showMediaAutoDownloadSheet = false }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close", tint = secondaryTextColor)
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                AutoDownloadGroupSection(
+                    title = "When using mobile data",
+                    photos = mediaAutoDownload.mobilePhotos,
+                    videos = mediaAutoDownload.mobileVideos,
+                    audio = mediaAutoDownload.mobileAudio,
+                    primaryTextColor = primaryTextColor,
+                    onTogglePhotos = { saveMediaAutoDownload(mediaAutoDownload.copy(mobilePhotos = it)) },
+                    onToggleVideos = { saveMediaAutoDownload(mediaAutoDownload.copy(mobileVideos = it)) },
+                    onToggleAudio = { saveMediaAutoDownload(mediaAutoDownload.copy(mobileAudio = it)) }
+                )
+
+                HorizontalDivider(color = dividerColor)
+
+                AutoDownloadGroupSection(
+                    title = "When connected on Wi-Fi",
+                    photos = mediaAutoDownload.wifiPhotos,
+                    videos = mediaAutoDownload.wifiVideos,
+                    audio = mediaAutoDownload.wifiAudio,
+                    primaryTextColor = primaryTextColor,
+                    onTogglePhotos = { saveMediaAutoDownload(mediaAutoDownload.copy(wifiPhotos = it)) },
+                    onToggleVideos = { saveMediaAutoDownload(mediaAutoDownload.copy(wifiVideos = it)) },
+                    onToggleAudio = { saveMediaAutoDownload(mediaAutoDownload.copy(wifiAudio = it)) }
+                )
+
+                HorizontalDivider(color = dividerColor)
+
+                AutoDownloadGroupSection(
+                    title = "When roaming",
+                    photos = mediaAutoDownload.roamingPhotos,
+                    videos = mediaAutoDownload.roamingVideos,
+                    audio = mediaAutoDownload.roamingAudio,
+                    primaryTextColor = primaryTextColor,
+                    onTogglePhotos = { saveMediaAutoDownload(mediaAutoDownload.copy(roamingPhotos = it)) },
+                    onToggleVideos = { saveMediaAutoDownload(mediaAutoDownload.copy(roamingVideos = it)) },
+                    onToggleAudio = { saveMediaAutoDownload(mediaAutoDownload.copy(roamingAudio = it)) }
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactMediaSettingRow(
+    icon: ImageVector,
+    title: String,
+    chipLabel: String?,
+    subtitle: String,
+    primaryTextColor: Color,
+    secondaryTextColor: Color,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(DeepPurplePrimary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = DeepPurplePrimary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontFamily = InterFontFamily,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = primaryTextColor
+            )
+            Text(
+                text = subtitle,
+                fontFamily = InterFontFamily,
+                fontSize = 12.sp,
+                color = secondaryTextColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (!chipLabel.isNullOrBlank()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                color = SoftPurpleTint,
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Text(
+                    text = chipLabel,
+                    fontFamily = InterFontFamily,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = DeepPurplePrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = title,
+            tint = secondaryTextColor
+        )
+    }
+}
+
+@Composable
+private fun AutoDownloadGroupSection(
+    title: String,
+    photos: Boolean,
+    videos: Boolean,
+    audio: Boolean,
+    primaryTextColor: Color,
+    onTogglePhotos: (Boolean) -> Unit,
+    onToggleVideos: (Boolean) -> Unit,
+    onToggleAudio: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = title,
+            fontFamily = InterFontFamily,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = DeepPurplePrimary
+        )
+        listOf(
+            Triple("Photos", photos, onTogglePhotos),
+            Triple("Videos", videos, onToggleVideos),
+            Triple("Audio & voice notes", audio, onToggleAudio)
+        ).forEach { (label, checked, onChange) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onChange(!checked) }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(
+                    checked = checked,
+                    onCheckedChange = onChange,
+                    colors = CheckboxDefaults.colors(checkedColor = DeepPurplePrimary)
+                )
+                Text(
+                    text = label,
+                    fontFamily = InterFontFamily,
+                    fontSize = 14.5.sp,
+                    color = primaryTextColor
+                )
             }
         }
     }

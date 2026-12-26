@@ -175,10 +175,26 @@ data class ChatMessageEntity(
     val isScheduled: Boolean = false,
     val scheduledFor: String? = null,
     val scheduledSentAt: String? = null,
-    val providerFileIdsCsv: String = ""
+    val providerFileIdsCsv: String = "",
+    val expiresAt: String? = null,
+    val keptAt: String? = null,
+    val keptBy: String? = null
 ) {
     val isViewOnceOpened: Boolean
         get() = isViewOnce && !viewOnceOpenedAt.isNullOrBlank()
+
+    val isKept: Boolean
+        get() = !keptAt.isNullOrBlank()
+
+    val hasActiveTimer: Boolean
+        get() = !isViewOnce && !expiresAt.isNullOrBlank()
+
+    val expiresAtMillis: Long?
+        get() = expiresAt?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.let { iso ->
+            runCatching { java.time.Instant.parse(iso).toEpochMilli() }
+                .recoverCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+                .getOrNull()
+        }
 }
 
 @Serializable
@@ -1131,7 +1147,7 @@ data class UserProfileState(
     val lockedChatPins: Map<String, String> = emptyMap(),
     val lockedChatBackupQuestions: Map<String, String> = emptyMap(),
     val lockedChatBackupAnswers: Map<String, String> = emptyMap(),
-    val globalChatLockBackupQuestion: String = "What is your favourite color?",
+    val globalChatLockBackupQuestion: String = "",
     val globalChatLockBackupAnswer: String = "Purple",
     val profilePicPrivacy: AudiencePrivacyOption = AudiencePrivacyOption.PUBLIC,
     val excludedProfilePicPeepIds: Set<String> = emptySet(),

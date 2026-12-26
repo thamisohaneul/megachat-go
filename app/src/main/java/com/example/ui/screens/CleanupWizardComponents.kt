@@ -228,7 +228,7 @@ fun CleanupWizardEntryCard(
                             fontFamily = InterFontFamily,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (remainingItems.isNotEmpty()) DeepPurplePrimary else Color(0xFF10B981),
+                            color = DeepPurplePrimary,
                             modifier = Modifier.testTag("storage_cleanup_wizard_summary")
                         )
                     }

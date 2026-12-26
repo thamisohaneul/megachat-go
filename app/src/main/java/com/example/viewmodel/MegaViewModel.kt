@@ -1183,6 +1183,100 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     private var p39PollingJob: Job? = null
     private var p39RealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var deviceSessionsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var securityAlertsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+
+    private val _deviceSessions = MutableStateFlow<List<com.example.network.DeviceSessionRow>>(emptyList())
+    val deviceSessions: StateFlow<List<com.example.network.DeviceSessionRow>> = _deviceSessions.asStateFlow()
+
+    private val _securityAlerts = MutableStateFlow<List<com.example.network.SecurityAlertRow>>(emptyList())
+    val securityAlerts: StateFlow<List<com.example.network.SecurityAlertRow>> = _securityAlerts.asStateFlow()
+
+    val unhandledSecurityAlertsCount: StateFlow<Int> = _securityAlerts
+        .map { list -> list.count { it.isUnhandled } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    private val _securityAlertsRefreshing = MutableStateFlow(false)
+    val securityAlertsRefreshing: StateFlow<Boolean> = _securityAlertsRefreshing.asStateFlow()
+
+    private val _currentDeviceId = MutableStateFlow("")
+    val currentDeviceId: StateFlow<String> = _currentDeviceId.asStateFlow()
+
+    private val _forcedLogoutDialogVisible = MutableStateFlow(false)
+    val forcedLogoutDialogVisible: StateFlow<Boolean> = _forcedLogoutDialogVisible.asStateFlow()
+
+    private val _pendingPasswordResetLink = MutableStateFlow<com.example.network.RecoveryDeepLinkData?>(null)
+    val pendingPasswordResetLink: StateFlow<com.example.network.RecoveryDeepLinkData?> = _pendingPasswordResetLink.asStateFlow()
+
+    private val _highlightSecurityAlertId = MutableStateFlow<String?>(null)
+    val highlightSecurityAlertId: StateFlow<String?> = _highlightSecurityAlertId.asStateFlow()
+
+    // ==================== Chat Lock & Chat Deletions (Supabase-backed) ====================
+    private var chatLocksRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var chatLockSettingsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var chatDeletionsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+
+    private val _chatLockRows = MutableStateFlow<List<com.example.network.ChatLockRow>>(emptyList())
+    val chatLockRows: StateFlow<List<com.example.network.ChatLockRow>> = _chatLockRows.asStateFlow()
+
+    private val _chatLockSettings = MutableStateFlow<com.example.network.ChatLockSettingsRow?>(null)
+    val chatLockSettings: StateFlow<com.example.network.ChatLockSettingsRow?> = _chatLockSettings.asStateFlow()
+
+    private val _chatDeletions = MutableStateFlow<List<com.example.network.ChatDeletionRow>>(emptyList())
+    val chatDeletions: StateFlow<List<com.example.network.ChatDeletionRow>> = _chatDeletions.asStateFlow()
+
+    // ==================== Muted Chats (Supabase-backed) ====================
+    private var mutedChatsRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var mutedChatsEventBusJob: Job? = null
+    private val _mutedChats = MutableStateFlow<List<com.example.network.MutedChatRow>>(emptyList())
+    val mutedChats: StateFlow<List<com.example.network.MutedChatRow>> = _mutedChats.asStateFlow()
+
+    // ==================== Disappearing Messages (Supabase-backed) ====================
+    private var chatDisappearingRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private val _chatDisappearingRows = MutableStateFlow<List<com.example.network.ChatDisappearingRow>>(emptyList())
+    val chatDisappearingRows: StateFlow<List<com.example.network.ChatDisappearingRow>> = _chatDisappearingRows.asStateFlow()
+
+    private val _defaultDisappearingSeconds = MutableStateFlow<Int?>(null)
+    val defaultDisappearingSeconds: StateFlow<Int?> = _defaultDisappearingSeconds.asStateFlow()
+
+    private val _lastCustomDisappearingSeconds = MutableStateFlow<Int?>(null)
+    val lastCustomDisappearingSeconds: StateFlow<Int?> = _lastCustomDisappearingSeconds.asStateFlow()
+
+    // ==================== Chat Backup & Restore (Supabase + Google Drive AppData) ====================
+    private val _chatBackupRow = MutableStateFlow<ChatBackupRow?>(null)
+    val chatBackupRow: StateFlow<ChatBackupRow?> = _chatBackupRow.asStateFlow()
+
+    private val _showBackupFoundVaultPrompt = MutableStateFlow(false)
+    val showBackupFoundVaultPrompt: StateFlow<Boolean> = _showBackupFoundVaultPrompt.asStateFlow()
+
+    @Volatile
+    private var sessionE2eBackupPassword: String? = null
+
+    data class PendingMuteSheetTarget(
+        val peerId: String,
+        val chatId: String,
+        val peerName: String
+    )
+    private val _pendingMuteSheetTarget = MutableStateFlow<PendingMuteSheetTarget?>(null)
+    val pendingMuteSheetTarget: StateFlow<PendingMuteSheetTarget?> = _pendingMuteSheetTarget.asStateFlow()
+    fun requestOpenMuteSheet(peerId: String, chatId: String, peerName: String) {
+        if (peerId.isBlank() && chatId.isBlank()) return
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val resolvedPeer = peerId.trim().ifBlank { com.example.network.resolveChatLockPeerId(chatId, uid) }
+        _pendingMuteSheetTarget.value = PendingMuteSheetTarget(resolvedPeer, chatId, peerName.ifBlank { "Chat" })
+    }
+    fun clearPendingMuteSheet() {
+        _pendingMuteSheetTarget.value = null
+    }
+
+    private val _sessionUnlockedPeerIds = MutableStateFlow<Set<String>>(emptySet())
+    val sessionUnlockedPeerIds: StateFlow<Set<String>> = _sessionUnlockedPeerIds.asStateFlow()
+
+    private val _isHiddenChatsRevealed = MutableStateFlow(false)
+    val isHiddenChatsRevealed: StateFlow<Boolean> = _isHiddenChatsRevealed.asStateFlow()
+
+    private val _isDecoyChatsRevealed = MutableStateFlow(false)
+    val isDecoyChatsRevealed: StateFlow<Boolean> = _isDecoyChatsRevealed.asStateFlow()
     private var dailyExpiryCheckJob: Job? = null
     @Volatile
     private var p39WasAlreadyVerifiedOnEntry: Boolean = false
@@ -1193,7 +1287,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private val _savedAccounts = MutableStateFlow(loadPersistedSavedAccounts(_userProfile.value))
     val savedAccounts: StateFlow<List<SavedAccount>> = _savedAccounts.asStateFlow()
 
-    // Custom Chat Folders & Chat-to-Folder Assignments persisted to megachat_async_storage + Supabase
+    // Custom Chat Folders & Chat-to-Folder Assignments persisted to Supabase (chat_folders, chat_folder_members) + cache
+    private val _dbFolders = MutableStateFlow<List<ChatFolderRow>>(emptyList())
+    val dbFolders: StateFlow<List<ChatFolderRow>> = _dbFolders.asStateFlow()
+
+    private val _dbFolderMembers = MutableStateFlow<List<ChatFolderMemberRow>>(emptyList())
+    val dbFolderMembers: StateFlow<List<ChatFolderMemberRow>> = _dbFolderMembers.asStateFlow()
+
     private val _customFolders = MutableStateFlow(DEFAULT_CHAT_FOLDERS)
     val customFolders: StateFlow<List<String>> = _customFolders.asStateFlow()
 
@@ -1202,179 +1302,324 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var hasLocalFolderMutationsThisSession: Boolean = false
+    private var chatFoldersRealtimeChannel: SupabaseClient.SupabaseChannel? = null
 
     private fun folderStorageKey(baseKey: String, ownerKey: String): String {
         val cleanOwner = ownerKey.trim().ifBlank { "local_default" }
         return "${baseKey}_$cleanOwner"
     }
 
-    private fun parseFoldersJsonArray(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return DEFAULT_CHAT_FOLDERS
-        return runCatching {
-            val arr = org.json.JSONArray(raw)
-            val loaded = buildList {
-                for (i in 0 until arr.length()) {
-                    arr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
-                }
-            }
-            (DEFAULT_CHAT_FOLDERS + loaded).distinct()
-        }.getOrDefault(DEFAULT_CHAT_FOLDERS)
-    }
+    private fun recomputeComputedFolderState(
+        folders: List<ChatFolderRow>,
+        members: List<ChatFolderMemberRow>
+    ) {
+        val folderNames = folders.map { it.name.trim() }.filter { it.isNotBlank() }
+        val allFoldersList = (listOf("All", "Unread", "Calls") + folderNames).distinct()
+        _customFolders.value = allFoldersList
 
-    private fun parseAssignmentsJsonObject(raw: String?): Map<String, String> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        return runCatching {
-            val obj = org.json.JSONObject(raw)
-            buildMap {
-                val keys = obj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val v = obj.optString(k).trim()
-                    if (k.isNotBlank() && v.isNotBlank()) {
-                        put(k, v)
-                    }
-                }
+        val folderMap = folders.associateBy { it.id }
+        val nextAssignments = mutableMapOf<String, String>()
+        members.forEach { m ->
+            val f = folderMap[m.folder_id]
+            if (f != null && !nextAssignments.containsKey(m.peer_id)) {
+                nextAssignments[m.peer_id] = f.name
+                nextAssignments["chat_${m.peer_id}"] = f.name
             }
-        }.getOrDefault(emptyMap())
+        }
+        _chatFolderAssignments.value = nextAssignments
     }
 
     private fun loadPersistedChatFolders(ownerKey: String) {
         if (ownerKey == "logged_out" || ownerKey.isBlank()) {
+            _dbFolders.value = emptyList()
+            _dbFolderMembers.value = emptyList()
             _customFolders.value = DEFAULT_CHAT_FOLDERS
             _chatFolderAssignments.value = emptyMap()
             return
         }
-        val foldersKey = folderStorageKey(KEY_CUSTOM_CHAT_FOLDERS, ownerKey)
-        val assignKey = folderStorageKey(KEY_CHAT_FOLDER_ASSIGNMENTS, ownerKey)
-        val rawFolders = prefs.getString(foldersKey, null) ?: prefs.getString(KEY_CUSTOM_CHAT_FOLDERS, null)
-        val rawAssign = prefs.getString(assignKey, null) ?: prefs.getString(KEY_CHAT_FOLDER_ASSIGNMENTS, null)
-        _customFolders.value = parseFoldersJsonArray(rawFolders)
-        _chatFolderAssignments.value = parseAssignmentsJsonObject(rawAssign)
-    }
-
-    private fun persistChatFoldersLocal(
-        ownerKey: String,
-        folders: List<String>,
-        assignments: Map<String, String>,
-        markDirty: Boolean
-    ) {
-        val foldersJson = org.json.JSONArray((DEFAULT_CHAT_FOLDERS + folders).distinct()).toString()
-        val assignJson = org.json.JSONObject(assignments).toString()
-        val editor = prefs.edit()
-            .putString(KEY_CUSTOM_CHAT_FOLDERS, foldersJson)
-            .putString(KEY_CHAT_FOLDER_ASSIGNMENTS, assignJson)
-        if (ownerKey.isNotBlank() && ownerKey != "logged_out") {
-            editor.putString(folderStorageKey(KEY_CUSTOM_CHAT_FOLDERS, ownerKey), foldersJson)
-                .putString(folderStorageKey(KEY_CHAT_FOLDER_ASSIGNMENTS, ownerKey), assignJson)
-                .putBoolean(folderStorageKey(KEY_CHAT_FOLDERS_DIRTY, ownerKey), markDirty)
+        val cachedFolders = ChatFoldersCache.getFolders(getApplication(), ownerKey)
+        val cachedMembers = ChatFoldersCache.getMembers(getApplication(), ownerKey)
+        if (cachedFolders.isNotEmpty()) {
+            _dbFolders.value = cachedFolders
+            _dbFolderMembers.value = cachedMembers
+            recomputeComputedFolderState(cachedFolders, cachedMembers)
+        } else {
+            val defaults = ChatFoldersApi.DEFAULT_SEED_FOLDERS.mapIndexed { idx, it ->
+                it.copy(id = "default_${it.name.lowercase()}", user_id = ownerKey, sort_order = idx)
+            }
+            _dbFolders.value = defaults
+            _dbFolderMembers.value = emptyList()
+            recomputeComputedFolderState(defaults, emptyList())
         }
-        editor.commit()
     }
 
-    private fun syncChatFoldersToSupabaseAsync(
-        folders: List<String>,
-        assignments: Map<String, String>,
-        ownerKey: String
+    private suspend fun syncChatFoldersFromSupabase(myId: String, ownerKey: String) {
+        if (myId.isBlank() || !SupabaseClient.isValidUuid(myId)) return
+        runCatching {
+            ChatFoldersApi.seedDefaultFoldersIfEmpty(myId)
+            val dbFoldersList = ChatFoldersApi.fetchFolders(myId)
+            val (finalFolders, finalMembers) = ChatFoldersApi.migrateLegacyStorage(
+                getApplication(),
+                myId,
+                dbFoldersList
+            )
+            val sorted = finalFolders.sortedWith(compareBy({ it.sort_order }, { it.created_at }))
+            _dbFolders.value = sorted
+            _dbFolderMembers.value = finalMembers
+            ChatFoldersCache.saveFolders(getApplication(), myId, sorted)
+            ChatFoldersCache.saveMembers(getApplication(), myId, finalMembers)
+            recomputeComputedFolderState(sorted, finalMembers)
+            subscribeChatFoldersRealtime(myId)
+        }.onFailure { err ->
+            Log.w("MegaViewModel", "syncChatFoldersFromSupabase error: ${err.message}")
+        }
+    }
+
+    private fun subscribeChatFoldersRealtime(userId: String) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) return
+        runCatching {
+            chatFoldersRealtimeChannel?.unsubscribe()
+            chatFoldersRealtimeChannel = SupabaseClient.channel("chat_folders_sync_$userId")
+                .addPostgresChange(schema = "public", table = "chat_folders", filter = "user_id=eq.$userId")
+                .addPostgresChange(schema = "public", table = "chat_folder_members", filter = "user_id=eq.$userId")
+                .onPostgresChanges {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        refreshChatFoldersAndMembers(userId)
+                    }
+                }
+                .connect()
+        }
+    }
+
+    suspend fun refreshChatFoldersAndMembers(userId: String) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) return
+        val folders = ChatFoldersApi.fetchFolders(userId)
+            .sortedWith(compareBy({ it.sort_order }, { it.created_at }))
+        val members = ChatFoldersApi.fetchMembers(userId)
+        _dbFolders.value = folders
+        _dbFolderMembers.value = members
+        ChatFoldersCache.saveFolders(getApplication(), userId, folders)
+        ChatFoldersCache.saveMembers(getApplication(), userId, members)
+        recomputeComputedFolderState(folders, members)
+    }
+
+    fun createChatFolder(
+        name: String,
+        icon: String = "folder",
+        color: String = "#4A0E8A",
+        onDone: ((ChatFolderRow?) -> Unit)? = null
+    ) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) {
+            onDone?.invoke(null)
+            return
+        }
+        val systemTabs = setOf("all", "unread", "calls")
+        if (trimmed.lowercase() in systemTabs) {
+            onDone?.invoke(null)
+            return
+        }
+        if (_dbFolders.value.any { it.name.equals(trimmed, ignoreCase = true) }) {
+            onDone?.invoke(null)
+            return
+        }
+        if (_dbFolders.value.count { !it.is_default } >= 10) {
+            onDone?.invoke(null)
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val newRow = ChatFolderRow(
+                id = UUID.randomUUID().toString(),
+                user_id = myId,
+                name = trimmed,
+                icon = icon,
+                color = color,
+                sort_order = _dbFolders.value.size,
+                is_default = false
+            )
+            val created = ChatFoldersApi.createFolder(newRow)
+            if (created != null) {
+                val updated = (_dbFolders.value + created).sortedWith(compareBy({ it.sort_order }, { it.created_at }))
+                _dbFolders.value = updated
+                ChatFoldersCache.saveFolders(getApplication(), myId, updated)
+                recomputeComputedFolderState(updated, _dbFolderMembers.value)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(created)
+            }
+        }
+    }
+
+    fun updateChatFolder(
+        folder: ChatFolderRow,
+        onDone: ((Boolean) -> Unit)? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            val myId = resolveValidSupabaseUserIdOrNull()
-                ?: _userProfile.value.id.takeIf { SupabaseClient.isValidUuid(it) }
-                ?: return@launch
-            runCatching {
-                SupabaseClient.upsertChatFoldersForUser(myId, folders, assignments)
-                if (ownerKey.isNotBlank() && ownerKey != "logged_out") {
-                    prefs.edit().putBoolean(folderStorageKey(KEY_CHAT_FOLDERS_DIRTY, ownerKey), false).apply()
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val ok = ChatFoldersApi.updateFolder(folder.copy(user_id = myId))
+            if (ok) {
+                val updated = _dbFolders.value.map { if (it.id == folder.id) folder else it }
+                _dbFolders.value = updated
+                ChatFoldersCache.saveFolders(getApplication(), myId, updated)
+                recomputeComputedFolderState(updated, _dbFolderMembers.value)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(ok)
+            }
+        }
+    }
+
+    fun deleteChatFolder(
+        folderId: String,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val ok = ChatFoldersApi.deleteFolder(myId, folderId)
+            if (ok) {
+                val updatedFolders = _dbFolders.value.filterNot { it.id == folderId }
+                val updatedMembers = _dbFolderMembers.value.filterNot { it.folder_id == folderId }
+                _dbFolders.value = updatedFolders
+                _dbFolderMembers.value = updatedMembers
+                ChatFoldersCache.saveFolders(getApplication(), myId, updatedFolders)
+                ChatFoldersCache.saveMembers(getApplication(), myId, updatedMembers)
+                recomputeComputedFolderState(updatedFolders, updatedMembers)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(ok)
+            }
+        }
+    }
+
+    fun addPeepsToFolder(
+        folderId: String,
+        peerIds: List<String>,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val cleanPeers = peerIds.map { resolveFolderPeerId(it, myId) }.filter { it.isNotBlank() }.distinct()
+            if (cleanPeers.isEmpty() || folderId.isBlank()) {
+                withContext(Dispatchers.Main) { onDone?.invoke(false) }
+                return@launch
+            }
+            val ok = ChatFoldersApi.addFolderMembers(myId, folderId, cleanPeers)
+            if (ok) {
+                val refreshed = ChatFoldersApi.fetchMembers(myId)
+                _dbFolderMembers.value = refreshed
+                ChatFoldersCache.saveMembers(getApplication(), myId, refreshed)
+                recomputeComputedFolderState(_dbFolders.value, refreshed)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(ok)
+            }
+        }
+    }
+
+    fun removePeepFromFolder(
+        folderId: String,
+        peerId: String,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val normPeer = resolveFolderPeerId(peerId, myId)
+            val ok = ChatFoldersApi.removeFolderMember(myId, folderId, normPeer)
+            if (ok) {
+                val updated = _dbFolderMembers.value.filterNot {
+                    it.folder_id == folderId && it.peer_id.equals(normPeer, ignoreCase = true)
                 }
+                _dbFolderMembers.value = updated
+                ChatFoldersCache.saveMembers(getApplication(), myId, updated)
+                recomputeComputedFolderState(_dbFolders.value, updated)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(ok)
+            }
+        }
+    }
+
+    fun setFolderMembers(
+        folderId: String,
+        targetPeerIds: Set<String>,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val cleanPeers = targetPeerIds.map { resolveFolderPeerId(it, myId) }.toSet()
+            val ok = ChatFoldersApi.setFolderMembers(myId, folderId, cleanPeers, _dbFolderMembers.value)
+            if (ok) {
+                val refreshed = ChatFoldersApi.fetchMembers(myId)
+                _dbFolderMembers.value = refreshed
+                ChatFoldersCache.saveMembers(getApplication(), myId, refreshed)
+                recomputeComputedFolderState(_dbFolders.value, refreshed)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(ok)
+            }
+        }
+    }
+
+    fun setChatFolderMemberships(
+        peerId: String,
+        targetFolderIds: Set<String>,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val normPeer = resolveFolderPeerId(peerId, myId)
+            val ok = ChatFoldersApi.setPeerFolderMemberships(
+                myId,
+                normPeer,
+                targetFolderIds,
+                _dbFolders.value,
+                _dbFolderMembers.value
+            )
+            if (ok) {
+                val refreshed = ChatFoldersApi.fetchMembers(myId)
+                _dbFolderMembers.value = refreshed
+                ChatFoldersCache.saveMembers(getApplication(), myId, refreshed)
+                recomputeComputedFolderState(_dbFolders.value, refreshed)
+            }
+            withContext(Dispatchers.Main) {
+                onDone?.invoke(ok)
             }
         }
     }
 
     fun addCustomChatFolder(rawName: String): Boolean {
-        val trimmed = rawName.trim()
-        if (trimmed.isBlank()) return false
-        val ownerKey = activeOwnerKey()
-        val existing = _customFolders.value
-        if (existing.any { it.equals(trimmed, ignoreCase = true) }) {
-            return false
-        }
-        val nextFolders = (DEFAULT_CHAT_FOLDERS + existing + trimmed).distinct()
-        val currentAssignments = _chatFolderAssignments.value
-        hasLocalFolderMutationsThisSession = true
-        _customFolders.value = nextFolders
-        persistChatFoldersLocal(ownerKey, nextFolders, currentAssignments, markDirty = true)
-        syncChatFoldersToSupabaseAsync(nextFolders, currentAssignments, ownerKey)
+        createChatFolder(rawName)
         return true
     }
 
     fun assignChatToFolder(chatId: String, folderName: String) {
-        if (chatId.isBlank() || folderName.isBlank()) return
-        val ownerKey = activeOwnerKey()
-        val nextFolders = if (folderName.equals("All", ignoreCase = true) ||
-            _customFolders.value.any { it.equals(folderName, ignoreCase = true) }
-        ) {
-            _customFolders.value
-        } else {
-            (DEFAULT_CHAT_FOLDERS + _customFolders.value + folderName.trim()).distinct()
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val targetFolder = _dbFolders.value.firstOrNull { it.name.equals(folderName, ignoreCase = true) }
+            if (targetFolder != null) {
+                addPeepsToFolder(targetFolder.id, listOf(resolveFolderPeerId(chatId, myId)))
+            }
         }
-        val nextAssignments = _chatFolderAssignments.value + (chatId to folderName)
-        hasLocalFolderMutationsThisSession = true
-        _customFolders.value = nextFolders
-        _chatFolderAssignments.value = nextAssignments
-        persistChatFoldersLocal(ownerKey, nextFolders, nextAssignments, markDirty = true)
-        syncChatFoldersToSupabaseAsync(nextFolders, nextAssignments, ownerKey)
     }
 
     fun assignChatsToFolder(chatIds: Collection<String>, folderName: String) {
-        val cleanIds = chatIds.map { it.trim() }.filter { it.isNotBlank() }
-        if (cleanIds.isEmpty() || folderName.isBlank()) return
-        val ownerKey = activeOwnerKey()
-        val nextFolders = if (folderName.equals("All", ignoreCase = true) ||
-            _customFolders.value.any { it.equals(folderName, ignoreCase = true) }
-        ) {
-            _customFolders.value
-        } else {
-            (DEFAULT_CHAT_FOLDERS + _customFolders.value + folderName.trim()).distinct()
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val targetFolder = _dbFolders.value.firstOrNull { it.name.equals(folderName, ignoreCase = true) }
+            if (targetFolder != null) {
+                val pids = chatIds.map { resolveFolderPeerId(it, myId) }
+                addPeepsToFolder(targetFolder.id, pids)
+            }
         }
-        val nextAssignments = _chatFolderAssignments.value.toMutableMap()
-        cleanIds.forEach { cid -> nextAssignments[cid] = folderName }
-        hasLocalFolderMutationsThisSession = true
-        _customFolders.value = nextFolders
-        _chatFolderAssignments.value = nextAssignments
-        persistChatFoldersLocal(ownerKey, nextFolders, nextAssignments, markDirty = true)
-        syncChatFoldersToSupabaseAsync(nextFolders, nextAssignments, ownerKey)
     }
 
     fun removeChatFromFolders(chatId: String) {
-        if (chatId.isBlank()) return
-        assignChatToFolder(chatId, "All")
-    }
-
-    private suspend fun syncChatFoldersFromSupabase(myId: String, ownerKey: String) {
-        if (myId.isBlank() || !SupabaseClient.isValidUuid(myId)) return
-        val isDirty = prefs.getBoolean(folderStorageKey(KEY_CHAT_FOLDERS_DIRTY, ownerKey), false) ||
-            hasLocalFolderMutationsThisSession
-        val remotePair = runCatching { SupabaseClient.fetchChatFoldersForUser(myId) }.getOrNull()
-        val localFolders = _customFolders.value
-        val localAssignments = _chatFolderAssignments.value
-        if (remotePair != null) {
-            val (remoteFolders, remoteAssignments) = remotePair
-            val mergedFolders = (DEFAULT_CHAT_FOLDERS + localFolders + remoteFolders).distinct()
-            val mergedAssignments = if (isDirty) {
-                remoteAssignments + localAssignments
-            } else {
-                localAssignments + remoteAssignments
-            }
-            _customFolders.value = mergedFolders
-            _chatFolderAssignments.value = mergedAssignments
-            persistChatFoldersLocal(ownerKey, mergedFolders, mergedAssignments, markDirty = false)
-            if (isDirty) {
-                runCatching { SupabaseClient.upsertChatFoldersForUser(myId, mergedFolders, mergedAssignments) }
-            }
-        } else if (isDirty || localFolders.size > DEFAULT_CHAT_FOLDERS.size || localAssignments.isNotEmpty()) {
-            runCatching {
-                SupabaseClient.upsertChatFoldersForUser(myId, localFolders, localAssignments)
-                prefs.edit().putBoolean(folderStorageKey(KEY_CHAT_FOLDERS_DIRTY, ownerKey), false).apply()
-            }
+        viewModelScope.launch(Dispatchers.IO) {
+            val myId = resolveValidSupabaseUserIdOrNull() ?: _userProfile.value.id
+            val normPeer = resolveFolderPeerId(chatId, myId)
+            setChatFolderMemberships(normPeer, emptySet())
         }
     }
 
@@ -2578,6 +2823,13 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         _currentOwnerId.value = computeOwnerKey(_userProfile.value)
         MegaNotificationHelper.ensureChannels(application)
+        com.example.services.ChatBackupForegroundService.ensureBackupChannel(application)
+        com.example.services.ChatBackupForegroundService.onBackupMetadataUpdated = { updatedRow ->
+            _chatBackupRow.value = updatedRow
+        }
+        com.example.services.ChatBackupForegroundService.onRestoreDataMerged = {
+            refreshAllChatsAndPreferencesAfterRestore()
+        }
         registerNetworkConnectivityMonitor()
         viewModelScope.launch {
             liveKitManager.incomingCallSignals.collect { sig ->
@@ -2727,12 +2979,23 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     syncChatFoldersFromSupabase(resolvedUuid, resolvedUuid)
+                    val devId = com.example.network.SecurityAuthApi.getOrCreateStableDeviceId(application)
+                    _currentDeviceId.value = devId
+                    val wasRevokedOnStartup = runCatching {
+                        com.example.network.SecurityAuthApi.isCurrentSessionRevoked(resolvedUuid, devId)
+                    }.getOrDefault(false)
+                    if (wasRevokedOnStartup) {
+                        _isAuthSessionRestored.value = true
+                        handleForcedRemoteLogout()
+                        return@launch
+                    }
                     _isAuthSessionRestored.value = true
                     SupabaseClient.launchPushTokenRegistration(
                         context = application,
                         overrideUserId = resolvedUuid,
                         source = "session_restore"
                     )
+                    registerCurrentDeviceAndStartSecuritySync(resolvedUuid)
                     pendingPushRetryAfterAuth.set(false)
                 }
             } else {
@@ -5363,7 +5626,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     isViewOnce = isViewOnceInitial,
                                     viewOnceOpenedAt = remote.view_once_opened_at?.takeIf { it.isNotBlank() },
                                     viewOnceOpenedBy = remote.view_once_opened_by?.takeIf { it.isNotBlank() },
-                                    scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() }
+                                    scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() },
+                                    expiresAt = if (isViewOnceInitial) null else remote.expires_at?.takeIf { it.isNotBlank() },
+                                    keptAt = if (isViewOnceInitial) null else remote.kept_at?.takeIf { it.isNotBlank() },
+                                    keptBy = if (isViewOnceInitial) null else remote.kept_by?.takeIf { it.isNotBlank() }
                                 )
                             )
                         } catch (e: Exception) {
@@ -7489,7 +7755,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     isScheduled = isScheduledNow,
                     scheduledFor = remote.scheduled_for?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledFor,
                     scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledSentAt,
-                    providerFileIdsCsv = if (shouldClearOpenedViewOnceNow) "" else remoteProviderIdsCsv
+                    providerFileIdsCsv = if (shouldClearOpenedViewOnceNow) "" else remoteProviderIdsCsv,
+                    expiresAt = if (isViewOnceMsg) null else remote.expires_at?.takeIf { it.isNotBlank() } ?: if (!remote.kept_at.isNullOrBlank()) null else existingMsg?.expiresAt,
+                    keptAt = if (isViewOnceMsg) null else remote.kept_at?.takeIf { it.isNotBlank() },
+                    keptBy = if (isViewOnceMsg) null else remote.kept_by?.takeIf { it.isNotBlank() }
                 )
             )
 
@@ -7822,7 +8091,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             isScheduled = remote.is_scheduled == true,
             scheduledFor = remote.scheduled_for?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledFor,
             scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledSentAt,
-            providerFileIdsCsv = if (shouldClearOpenedViewOnceNow) "" else remoteProviderIdsCsv
+            providerFileIdsCsv = if (shouldClearOpenedViewOnceNow) "" else remoteProviderIdsCsv,
+            expiresAt = if (isViewOnceMsg) null else remote.expires_at?.takeIf { it.isNotBlank() } ?: if (!remote.kept_at.isNullOrBlank()) null else existingMsg?.expiresAt,
+            keptAt = if (isViewOnceMsg) null else remote.kept_at?.takeIf { it.isNotBlank() },
+            keptBy = if (isViewOnceMsg) null else remote.kept_by?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -8847,7 +9119,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                     isScheduled = isScheduledPoll,
                                     scheduledFor = remote.scheduled_for?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledFor,
                                     scheduledSentAt = remote.scheduled_sent_at?.takeIf { it.isNotBlank() } ?: existingMsg?.scheduledSentAt,
-                                    providerFileIdsCsv = if (shouldClearOpenedViewOncePoll) "" else pollProviderIdsCsv
+                                    providerFileIdsCsv = if (shouldClearOpenedViewOncePoll) "" else pollProviderIdsCsv,
+                                    expiresAt = if (isViewOncePoll) null else remote.expires_at?.takeIf { it.isNotBlank() } ?: if (!remote.kept_at.isNullOrBlank()) null else existingMsg?.expiresAt,
+                                    keptAt = if (isViewOncePoll) null else remote.kept_at?.takeIf { it.isNotBlank() },
+                                    keptBy = if (isViewOncePoll) null else remote.kept_by?.takeIf { it.isNotBlank() }
                                 )
                                 if (existingMsg == null || existingMsg != entity) {
                                     messagesToUpsert.add(entity)
@@ -10485,6 +10760,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         liveStreamRotationOffset = 0
         lastPeepsRefreshMs = 0L
         peepsRefreshInFlight.set(false)
+        _mutedChats.value = emptyList()
+        _pendingMuteSheetTarget.value = null
         prefs.edit().putBoolean(KEY_THEME_MODE_PENDING, false).commit()
     }
 
@@ -10506,6 +10783,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { waveReactionsRealtimeChannel?.unsubscribe(); waveReactionsRealtimeChannel = null }
         runCatching { activeStoriesRealtimeChannel?.unsubscribe(); activeStoriesRealtimeChannel = null }
         runCatching { p39RealtimeChannel?.unsubscribe(); p39RealtimeChannel = null }
+        runCatching { deviceSessionsRealtimeChannel?.unsubscribe(); deviceSessionsRealtimeChannel = null }
+        runCatching { securityAlertsRealtimeChannel?.unsubscribe(); securityAlertsRealtimeChannel = null }
+        runCatching { chatLocksRealtimeChannel?.unsubscribe(); chatLocksRealtimeChannel = null }
+        runCatching { chatLockSettingsRealtimeChannel?.unsubscribe(); chatLockSettingsRealtimeChannel = null }
+        runCatching { chatDeletionsRealtimeChannel?.unsubscribe(); chatDeletionsRealtimeChannel = null }
+        runCatching { mutedChatsRealtimeChannel?.unsubscribe(); mutedChatsRealtimeChannel = null }
+        runCatching { mutedChatsEventBusJob?.cancel(); mutedChatsEventBusJob = null }
+        runCatching { chatDisappearingRealtimeChannel?.unsubscribe(); chatDisappearingRealtimeChannel = null }
     }
 
     private suspend fun clearAccountCachesAndMemoryBlocking(context: Context) {
@@ -10566,6 +10851,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.all.keys.filter { it.startsWith("wave_muted_") }.forEach { editor.remove(it) }
                 editor.commit()
             }
+            runCatching { com.example.network.MutedChatsCache.clear(context) }
+            runCatching { com.example.network.DisappearingCache.clear(context) }
             runCatching { MegaNotificationHelper.clearAllOnLogout(context) }
             runCatching { SupabaseClient.clearInMemoryCaches() }
             runCatching {
@@ -10619,6 +10906,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         com.example.maintenance.MaintenanceManager.clearCachedOwnerSession(appCtx)
         _ownerBypassActive.value = false
         _ownerBypassAuthMode.value = false
+        BackupLocalPrefs.clearOnLogout(appCtx, activeUidSnapshot)
+        _chatBackupRow.value = null
+        _showBackupFoundVaultPrompt.value = false
+        sessionE2eBackupPassword = null
 
         cancelAllAccountJobs()
         unsubscribeAllRealtimeChannels()
@@ -11760,6 +12051,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     source = "signup",
                     force = true
                 )
+                registerCurrentDeviceAndStartSecuritySync(userId)
                 pendingPushRetryAfterAuth.set(false)
                 ensureRealtimeChannels()
                 listenStoriesRealtime()
@@ -11988,6 +12280,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     source = "email_login",
                     force = true
                 )
+                registerCurrentDeviceAndStartSecuritySync(uid)
                 pendingPushRetryAfterAuth.set(false)
 
                 // Switch account immediately to signed-in user
@@ -12225,6 +12518,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 source = "phone_login",
                 force = true
             )
+            registerCurrentDeviceAndStartSecuritySync(dbProfile.id)
             switchToAccount(verifiedAccount, preserveActiveAuthSession = true)
             _showAuthScreen.value = false
             onResult?.invoke(true)
@@ -13665,42 +13959,39 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val chat = mainChats.value.find { it.id == chatId }
-        val chatName = chat?.name ?: "Chat"
-        android.util.Log.d("ChatLock", "Setting PIN for $chatId: $pin, q: $backupQuestion, a: $backupAnswer")
+        // SECURITY: Never log plaintext PINs or backup answers
         _userProfile.update {
             val updatedPins = it.lockedChatPins.toMutableMap().apply {
-                put(chatId, pin)
-            }
-            val resolvedQuestion = backupQuestion.ifBlank { "What is your favourite color?" }
-            val updatedQuestions = it.lockedChatBackupQuestions.toMutableMap().apply {
-                put(chatId, resolvedQuestion)
-            }
-            val updatedAnswers = it.lockedChatBackupAnswers.toMutableMap().apply {
-                if (backupAnswer.isNotBlank()) {
-                    put(chatId, backupAnswer.trim())
-                }
+                put(chatId, "locked")
             }
             val updated = it.copy(
                 lockedChatPins = updatedPins,
-                lockedChatBackupQuestions = updatedQuestions,
-                lockedChatBackupAnswers = updatedAnswers,
-                globalChatLockBackupQuestion = resolvedQuestion,
-                globalChatLockBackupAnswer = if (backupAnswer.isNotBlank()) backupAnswer.trim() else it.globalChatLockBackupAnswer
+                lockedChatBackupQuestions = emptyMap(),
+                lockedChatBackupAnswers = emptyMap(),
+                globalChatLockBackupQuestion = "",
+                globalChatLockBackupAnswer = ""
             )
-            android.util.Log.d("ChatLock", "Updated pins map: $updatedPins")
             persistUserProfile(updated)
             updated
         }
-        showToast("Chat lock PIN set for $chatName 🔒")
-        try {
-            MegaNotificationHelper.postSampleNotification(
-                context = getApplication(),
-                senderName = "Security Alert 🔒",
-                messageText = "Chat lock PIN has been successfully set for $chatName.",
-                categoryLabel = "Chat Lock • Privacy",
-                chatId = chatId
-            )
-        } catch (_: Exception) {}
+        val uid = _userProfile.value.id
+        val peerId = com.example.network.resolveChatLockPeerId(chat?.id ?: chatId, uid)
+        if (uid.isNotBlank() && peerId.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (pin.length == 4 && pin.all { it.isDigit() } && !com.example.network.ChatLockCrypto.isWeakPin(pin)) {
+                    val salt = com.example.network.ChatLockCrypto.generateSaltBase64()
+                    val hash = com.example.network.ChatLockCrypto.hashValue(pin, salt)
+                    val cur = _chatLockSettings.value ?: com.example.network.ChatLockSettingsRow(user_id = uid)
+                    val next = cur.copy(user_id = uid, pin_hash = hash, pin_salt = salt)
+                    if (com.example.network.ChatLockApi.upsertChatLockSettings(next)) {
+                        _chatLockSettings.value = next
+                    }
+                }
+                com.example.network.ChatLockApi.upsertChatLock(uid, peerId, isHidden = false)
+                refreshChatLockAndDeletionStateInternal(uid)
+            }
+        }
+        showToast("Chat locked")
     }
 
     fun removeChatLockPin(chatId: String) {
@@ -14649,7 +14940,15 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 isViewOnce = isViewOnce,
                 isScheduled = isScheduled,
-                scheduledFor = scheduledForIso
+                scheduledFor = scheduledForIso,
+                expiresAt = resolveExpiresAtForSend(
+                    chatId = chatId,
+                    receiverIdHint = currentSenderId,
+                    isViewOnce = isViewOnce,
+                    isScheduled = isScheduled,
+                    scheduledForIso = scheduledForIso,
+                    baseTimeMs = now
+                )
             )
             repository.insertMessage(outgoing)
 
@@ -14847,6 +15146,22 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     if (isScheduled && !scheduledForIso.isNullOrBlank()) {
                         remoteMsg["scheduled_for"] = scheduledForIso
+                    }
+                    val computedExpForRemote = if (isViewOnce) {
+                        null
+                    } else {
+                        val effectivePeerId = receiverId.orEmpty()
+                        val baseMs = if (isScheduled && !scheduledForIso.isNullOrBlank()) {
+                            com.example.ui.components.parseScheduledForMillis(scheduledForIso).takeIf { it > 0L } ?: now
+                        } else now
+                        val dur = ensureDefaultTimerAppliedIfNewChat(myId, effectivePeerId, chatId, existingChat?.name.orEmpty())
+                        com.example.network.computeExpiresAtIso(baseMs, dur)
+                    }
+                    if (!computedExpForRemote.isNullOrBlank()) {
+                        remoteMsg["expires_at"] = computedExpForRemote
+                        if (outgoing.expiresAt != computedExpForRemote) {
+                            repository.insertMessage(outgoing.copy(expiresAt = computedExpForRemote))
+                        }
                     }
                     if (isSelfDestination && !isScheduled) {
                         remoteMsg["read_at"] = isoCreated
@@ -21431,6 +21746,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (normalizedOutgoing.isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
                     messageData["scheduled_for"] = normalizedOutgoing.scheduledFor
                 }
+                if (!normalizedOutgoing.isViewOnce) {
+                    val baseMs = if (normalizedOutgoing.isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
+                        com.example.ui.components.parseScheduledForMillis(normalizedOutgoing.scheduledFor).takeIf { it > 0L } ?: normalizedOutgoing.createdAt
+                    } else normalizedOutgoing.createdAt
+                    val dur = ensureDefaultTimerAppliedIfNewChat(myId, finalReceiverId, targetChatId, existingChat?.name.orEmpty())
+                    val expIso = com.example.network.computeExpiresAtIso(baseMs, dur)
+                    if (!expIso.isNullOrBlank()) messageData["expires_at"] = expIso
+                }
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
                 if (!normalizedOutgoing.replyToSender.isNullOrBlank()) messageData["reply_to_sender"] = normalizedOutgoing.replyToSender
                 if (!normalizedOutgoing.replyToPreview.isNullOrBlank()) messageData["reply_to_preview"] = normalizedOutgoing.replyToPreview
@@ -21858,6 +22181,22 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
                     messageData["scheduled_for"] = normalizedOutgoing.scheduledFor
+                }
+                if (!normalizedOutgoing.isViewOnce) {
+                    val baseMs = if (isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
+                        com.example.ui.components.parseScheduledForMillis(normalizedOutgoing.scheduledFor).takeIf { it > 0L } ?: normalizedOutgoing.createdAt
+                    } else normalizedOutgoing.createdAt
+                    val dur = ensureDefaultTimerAppliedIfNewChat(myId, finalReceiverId, targetChatId, existingChat?.name.orEmpty())
+                    val expIso = com.example.network.computeExpiresAtIso(baseMs, dur)
+                    if (!expIso.isNullOrBlank()) messageData["expires_at"] = expIso
+                }
+                if (!normalizedOutgoing.isViewOnce) {
+                    val baseMs = if (isScheduled && !normalizedOutgoing.scheduledFor.isNullOrBlank()) {
+                        com.example.ui.components.parseScheduledForMillis(normalizedOutgoing.scheduledFor).takeIf { it > 0L } ?: normalizedOutgoing.createdAt
+                    } else normalizedOutgoing.createdAt
+                    val dur = ensureDefaultTimerAppliedIfNewChat(myId, finalReceiverId, targetChatId, existingChat?.name.orEmpty())
+                    val expIso = com.example.network.computeExpiresAtIso(baseMs, dur)
+                    if (!expIso.isNullOrBlank()) messageData["expires_at"] = expIso
                 }
                 if (!normalizedOutgoing.replyToId.isNullOrBlank()) messageData["reply_to_id"] = normalizedOutgoing.replyToId
                 if (!normalizedOutgoing.replyToSender.isNullOrBlank()) messageData["reply_to_sender"] = normalizedOutgoing.replyToSender
@@ -28113,6 +28452,1397 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         _verificationCelebrationEvent.value = "You're Verified! 💜 Welcome to MegaChat Premium!"
+    }
+
+    // ==================== Security Alerts & Device Sessions ====================
+
+    fun dismissForcedLogoutDialog() {
+        _forcedLogoutDialogVisible.value = false
+    }
+
+    fun setPendingPasswordResetLink(data: com.example.network.RecoveryDeepLinkData?) {
+        _pendingPasswordResetLink.value = data
+    }
+
+    fun setHighlightSecurityAlertId(alertId: String?) {
+        _highlightSecurityAlertId.value = alertId?.takeIf { it.isNotBlank() }
+    }
+
+    fun triggerOpenSecurityAlerts(alertId: String? = null) {
+        if (!alertId.isNullOrBlank()) {
+            _highlightSecurityAlertId.value = alertId
+        }
+        refreshSecurityAlertsAndSessions()
+        _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_SECURITY_ALERTS
+    }
+
+    fun registerCurrentDeviceAndStartSecuritySync(userId: String) {
+        if (userId.isBlank()) return
+        val appCtx = getApplication<Application>()
+        val devId = com.example.network.SecurityAuthApi.getOrCreateStableDeviceId(appCtx)
+        _currentDeviceId.value = devId
+        subscribeSecurityRealtime(userId)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.network.SecurityAuthApi.registerDeviceLogin(appCtx)
+            }
+            refreshSecurityAlertsAndSessionsInternal(userId)
+            refreshChatBackupAndCheckPostLogin(appCtx, userId)
+        }
+    }
+
+    fun refreshSecurityAlertsAndSessions(userIdOverride: String? = null) {
+        val uid = userIdOverride?.takeIf { it.isNotBlank() }
+            ?: _userProfile.value.id.takeIf { it.isNotBlank() }
+            ?: EncryptedPrefs(getApplication()).get("current_uid").orEmpty()
+        if (uid.isBlank()) return
+        if (_currentDeviceId.value.isBlank()) {
+            _currentDeviceId.value = com.example.network.SecurityAuthApi.getOrCreateStableDeviceId(getApplication())
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshSecurityAlertsAndSessionsInternal(uid)
+        }
+    }
+
+    private suspend fun refreshSecurityAlertsAndSessionsInternal(userId: String) {
+        _securityAlertsRefreshing.value = true
+        try {
+            val sessions = com.example.network.SecurityAuthApi.fetchDeviceSessions(userId)
+            val alerts = com.example.network.SecurityAuthApi.fetchSecurityAlerts(userId)
+            _deviceSessions.value = sessions
+            _securityAlerts.value = alerts
+            val devId = _currentDeviceId.value
+            val selfRevoked = devId.isNotBlank() && sessions.any { it.device_id == devId && it.is_revoked }
+            if (selfRevoked && _userProfile.value.isAuthenticated) {
+                handleForcedRemoteLogout()
+            }
+        } finally {
+            _securityAlertsRefreshing.value = false
+        }
+    }
+
+    private fun subscribeSecurityRealtime(userId: String) {
+        if (userId.isBlank()) return
+        runCatching { deviceSessionsRealtimeChannel?.unsubscribe() }
+        runCatching { securityAlertsRealtimeChannel?.unsubscribe() }
+
+        val sessionsCh = SupabaseClient.channel("device-sessions-$userId")
+        sessionsCh.addPostgresChange(
+            schema = "public",
+            table = "device_sessions",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges { payload ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val rec = payload["record"] as? JsonObject ?: payload["new"] as? JsonObject
+                val devId = rec?.get("device_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val isRevoked = rec?.get("is_revoked")?.jsonPrimitive?.booleanOrNull == true
+                if (devId.isNotBlank() && devId == _currentDeviceId.value && isRevoked) {
+                    handleForcedRemoteLogout()
+                } else {
+                    refreshSecurityAlertsAndSessionsInternal(userId)
+                }
+            }
+        }.connect()
+        deviceSessionsRealtimeChannel = sessionsCh
+
+        val alertsCh = SupabaseClient.channel("security-alerts-$userId")
+        alertsCh.addPostgresChange(
+            schema = "public",
+            table = "security_alerts",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshSecurityAlertsAndSessionsInternal(userId)
+            }
+        }.connect()
+        securityAlertsRealtimeChannel = alertsCh
+
+        // Subscribe to Chat Lock & Chat Deletions realtime tables
+        subscribeChatLockRealtime(userId)
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshChatLockAndDeletionStateInternal(userId)
+        }
+    }
+
+    private fun subscribeChatLockRealtime(userId: String) {
+        if (userId.isBlank()) return
+        runCatching { chatLocksRealtimeChannel?.unsubscribe() }
+        runCatching { chatLockSettingsRealtimeChannel?.unsubscribe() }
+        runCatching { chatDeletionsRealtimeChannel?.unsubscribe() }
+
+        val locksCh = SupabaseClient.channel("chat-locks-$userId")
+        locksCh.addPostgresChange(
+            schema = "public",
+            table = "chat_locks",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshChatLockAndDeletionStateInternal(userId)
+            }
+        }.connect()
+        chatLocksRealtimeChannel = locksCh
+
+        val settingsCh = SupabaseClient.channel("chat-lock-settings-$userId")
+        settingsCh.addPostgresChange(
+            schema = "public",
+            table = "chat_lock_settings",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshChatLockAndDeletionStateInternal(userId)
+            }
+        }.connect()
+        chatLockSettingsRealtimeChannel = settingsCh
+
+        val delCh = SupabaseClient.channel("chat-deletions-$userId")
+        delCh.addPostgresChange(
+            schema = "public",
+            table = "chat_deletions",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshChatLockAndDeletionStateInternal(userId)
+            }
+        }.connect()
+        chatDeletionsRealtimeChannel = delCh
+
+        // Subscribe to muted_chats realtime
+        runCatching { mutedChatsRealtimeChannel?.unsubscribe() }
+        val mutedCh = SupabaseClient.channel("muted-chats-$userId")
+        mutedCh.addPostgresChange(
+            schema = "public",
+            table = "muted_chats",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshMutedChatsInternal(userId)
+            }
+        }.connect()
+        mutedChatsRealtimeChannel = mutedCh
+
+        // Subscribe to chat_disappearing realtime (both sides get updates immediately)
+        runCatching { chatDisappearingRealtimeChannel?.unsubscribe() }
+        val disappCh = SupabaseClient.channel("chat-disappearing-$userId")
+        disappCh.addPostgresChange(
+            schema = "public",
+            table = "chat_disappearing",
+            filter = ""
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshDisappearingStateInternal(userId)
+            }
+        }.connect()
+        chatDisappearingRealtimeChannel = disappCh
+
+        mutedChatsEventBusJob?.cancel()
+        mutedChatsEventBusJob = viewModelScope.launch(Dispatchers.IO) {
+            launch {
+                com.example.receiver.MutedChatsActionEventBus.events.collect {
+                    refreshMutedChatsInternal(userId)
+                }
+            }
+            launch {
+                com.example.receiver.ChatReadActionEventBus.events.collect { peerId ->
+                    val matchingChatIds = runCatching { repository.getAllChats() }
+                        .getOrDefault(emptyList())
+                        .filter { c ->
+                            com.example.network.resolveChatLockPeerId(c.id, userId)
+                                .equals(peerId, ignoreCase = true) ||
+                                c.id.contains(peerId, ignoreCase = true)
+                        }
+                        .map { it.id }
+                    matchingChatIds.forEach { cid ->
+                        runCatching { repository.markChatRead(cid) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshChatLockAndDeletionState(userIdOverride: String? = null) {
+        val uid = userIdOverride?.takeIf { it.isNotBlank() } ?: _userProfile.value.id
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshChatLockAndDeletionStateInternal(uid)
+        }
+    }
+
+    fun refreshMutedChats(userIdOverride: String? = null) {
+        val uid = userIdOverride?.takeIf { it.isNotBlank() } ?: _userProfile.value.id
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshMutedChatsInternal(uid)
+        }
+    }
+
+    private suspend fun refreshMutedChatsInternal(userId: String) {
+        if (userId.isBlank()) return
+        val rows = com.example.network.MutedChatsApi.fetchMutedChats(userId)
+        _mutedChats.value = rows
+        com.example.network.MutedChatsCache.saveRows(getApplication(), userId, rows)
+    }
+
+    fun isPeerMutedRemote(peerId: String): Boolean {
+        if (peerId.isBlank()) return false
+        return _mutedChats.value.any { it.peer_id.equals(peerId, ignoreCase = true) && it.isActive() }
+    }
+
+    fun getMuteSubtitleForPeer(peerId: String): String {
+        if (peerId.isBlank()) return "None"
+        val row = _mutedChats.value.firstOrNull { it.peer_id.equals(peerId, ignoreCase = true) && it.isActive() }
+        return row?.formatSubtitle() ?: "None"
+    }
+
+    fun muteChatPeer(
+        peerId: String,
+        peerName: String,
+        mutedUntilIso: String?,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val cleanPeerId = peerId.trim()
+        if (uid.isBlank() || cleanPeerId.isBlank()) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            when (com.example.network.MutedChatsApi.upsertMute(uid, cleanPeerId, mutedUntilIso)) {
+                is com.example.network.MuteOperationResult.Success -> {
+                    val updated = _mutedChats.value.toMutableList()
+                    updated.removeAll { it.peer_id.equals(cleanPeerId, ignoreCase = true) }
+                    updated.add(
+                        com.example.network.MutedChatRow(
+                            user_id = uid,
+                            peer_id = cleanPeerId,
+                            muted_until = mutedUntilIso,
+                            updated_at = java.time.Instant.now().toString()
+                        )
+                    )
+                    _mutedChats.value = updated
+                    com.example.network.MutedChatsCache.saveRows(getApplication(), uid, updated)
+                    withContext(Dispatchers.Main) {
+                        showToast("${peerName.ifBlank { "Chat" }} muted")
+                        onDone(true)
+                    }
+                }
+                is com.example.network.MuteOperationResult.SessionExpired -> {
+                    withContext(Dispatchers.Main) {
+                        showToast("Session expired. Please sign in again.")
+                        onDone(false)
+                    }
+                }
+                is com.example.network.MuteOperationResult.Failure -> {
+                    withContext(Dispatchers.Main) {
+                        showToast("Could not mute ${peerName.ifBlank { "chat" }}")
+                        onDone(false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun unmuteChatPeer(
+        peerId: String,
+        peerName: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val cleanPeerId = peerId.trim()
+        if (uid.isBlank() || cleanPeerId.isBlank()) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.MutedChatsApi.deleteMute(uid, cleanPeerId)
+            if (ok) {
+                val updated = _mutedChats.value.filterNot { it.peer_id.equals(cleanPeerId, ignoreCase = true) }
+                _mutedChats.value = updated
+                com.example.network.MutedChatsCache.saveRows(getApplication(), uid, updated)
+                withContext(Dispatchers.Main) {
+                    showToast("${peerName.ifBlank { "Chat" }} unmuted")
+                    onDone(true)
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    showToast("Could not unmute ${peerName.ifBlank { "chat" }}")
+                    onDone(false)
+                }
+            }
+        }
+    }
+
+    fun markChatReadFromNotification(chatId: String, peerUserId: String) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val resolvedPeerId = peerUserId.trim().ifBlank {
+            com.example.network.resolveChatLockPeerId(chatId, uid)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (chatId.isNotBlank()) {
+                runCatching { repository.markChatRead(chatId) }
+                runCatching {
+                    val mgr = androidx.core.app.NotificationManagerCompat.from(getApplication())
+                    mgr.cancel(chatId.hashCode())
+                    if (resolvedPeerId.isNotBlank()) {
+                        mgr.cancel("message_$resolvedPeerId", chatId.hashCode())
+                    }
+                }
+            }
+            if (uid.isNotBlank() && resolvedPeerId.isNotBlank()) {
+                com.example.network.MutedChatsApi.markConversationMessagesRead(uid, resolvedPeerId)
+            }
+        }
+    }
+
+    private suspend fun refreshChatLockAndDeletionStateInternal(userId: String) {
+        val cachedMutes = com.example.network.MutedChatsCache.getRows(getApplication(), userId)
+        if (_mutedChats.value.isEmpty() && cachedMutes.isNotEmpty()) {
+            _mutedChats.value = cachedMutes
+        }
+        val locks = com.example.network.ChatLockApi.fetchChatLocks(userId)
+        val settings = com.example.network.ChatLockApi.fetchChatLockSettings(userId)
+        val deletions = com.example.network.ChatLockApi.fetchChatDeletions(userId)
+        _chatLockRows.value = locks
+        _chatLockSettings.value = settings
+        _chatDeletions.value = deletions
+        refreshMutedChatsInternal(userId)
+        refreshDisappearingStateInternal(userId)
+    }
+
+    // ==================== Disappearing Messages Helpers & Actions ====================
+
+    private suspend fun refreshDisappearingStateInternal(userId: String) {
+        if (userId.isBlank()) return
+        val cachedRows = com.example.network.DisappearingCache.getRows(getApplication(), userId)
+        if (_chatDisappearingRows.value.isEmpty() && cachedRows.isNotEmpty()) {
+            _chatDisappearingRows.value = cachedRows
+        }
+        if (_defaultDisappearingSeconds.value == null) {
+            _defaultDisappearingSeconds.value = com.example.network.DisappearingCache.getDefaultSeconds(getApplication(), userId)
+        }
+        if (_lastCustomDisappearingSeconds.value == null) {
+            _lastCustomDisappearingSeconds.value = com.example.network.DisappearingCache.getLastCustomSeconds(getApplication(), userId)
+        }
+        val rows = com.example.network.DisappearingMessagesApi.fetchChatDisappearingForUser(userId)
+        _chatDisappearingRows.value = rows
+        com.example.network.DisappearingCache.saveRows(getApplication(), userId, rows)
+        val defSec = com.example.network.DisappearingMessagesApi.fetchDefaultTimer(userId)
+        _defaultDisappearingSeconds.value = defSec
+        com.example.network.DisappearingCache.saveDefaultSeconds(getApplication(), userId, defSec)
+    }
+
+    fun getDisappearingDurationForPeer(peerId: String): Int? {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        if (uid.isBlank() || peerId.isBlank()) return null
+        return _chatDisappearingRows.value
+            .firstOrNull { it.matchesPair(uid, peerId) }
+            ?.duration_seconds
+            ?.takeIf { it > 0 }
+    }
+
+    private fun resolveExpiresAtForSend(
+        chatId: String,
+        receiverIdHint: String?,
+        isViewOnce: Boolean,
+        isScheduled: Boolean,
+        scheduledForIso: String?,
+        baseTimeMs: Long
+    ): String? {
+        if (isViewOnce) return null
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val peerId = com.example.network.resolveChatLockPeerId(chatId, uid).ifBlank { receiverIdHint.orEmpty() }
+        val dur = if (peerId.isNotBlank()) getDisappearingDurationForPeer(peerId) else null
+        if (dur == null || dur <= 0) return null
+        val effectiveBase = if (isScheduled && !scheduledForIso.isNullOrBlank()) {
+            com.example.ui.components.parseScheduledForMillis(scheduledForIso).takeIf { it > 0L } ?: baseTimeMs
+        } else baseTimeMs
+        return com.example.network.computeExpiresAtIso(effectiveBase, dur)
+    }
+
+    private suspend fun ensureDefaultTimerAppliedIfNewChat(
+        myId: String,
+        peerId: String,
+        chatId: String,
+        peerName: String
+    ): Int? {
+        if (myId.isBlank() || peerId.isBlank() || myId.equals(peerId, ignoreCase = true)) return null
+        val existingRow = _chatDisappearingRows.value.firstOrNull { it.matchesPair(myId, peerId) }
+        if (existingRow != null) {
+            return existingRow.duration_seconds?.takeIf { it > 0 }
+        }
+        val defSec = _defaultDisappearingSeconds.value ?: return null
+        if (defSec <= 0) return null
+        // Check if this chat already has messages in Room — never override existing chats
+        val existingCount = runCatching { repository.getMessagesSync(chatId).count { !it.messageType.equals("system", true) } }.getOrDefault(1)
+        if (existingCount > 1) return null
+        val (userA, userB) = com.example.network.sortedDisappearingPair(myId, peerId)
+        val res = com.example.network.DisappearingMessagesApi.upsertChatDisappearing(myId, peerId, defSec)
+        if (res is com.example.network.DisappearingOpResult.Success) {
+            val newRow = com.example.network.ChatDisappearingRow(
+                user_a = userA,
+                user_b = userB,
+                duration_seconds = defSec,
+                updated_by = myId,
+                updated_at = java.time.Instant.now().toString()
+            )
+            _chatDisappearingRows.value = _chatDisappearingRows.value
+                .filterNot { it.matchesPair(myId, peerId) } + newRow
+            com.example.network.DisappearingCache.saveRows(getApplication(), myId, _chatDisappearingRows.value)
+            val fullText = com.example.network.formatDisappearingFull(defSec)
+            val sysText = "You turned on disappearing messages. New messages will disappear from this chat $fullText after they're sent, except when kept."
+            insertDisappearingSystemBubbleLocalAndRemote(chatId, myId, peerId, sysText, com.example.network.SYSTEM_TYPE_DISAPPEARING_CHANGE)
+            return defSec
+        }
+        return null
+    }
+
+    fun setChatDisappearingDuration(
+        chatId: String,
+        peerId: String,
+        peerName: String,
+        durationSeconds: Int?,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val cleanPeerId = peerId.trim().ifBlank { com.example.network.resolveChatLockPeerId(chatId, uid) }
+        if (uid.isBlank() || cleanPeerId.isBlank()) {
+            onDone(false)
+            return
+        }
+        val cleanDuration = durationSeconds?.takeIf { it > 0 }
+        viewModelScope.launch(Dispatchers.IO) {
+            val prevDuration = getDisappearingDurationForPeer(cleanPeerId)
+            val (userA, userB) = com.example.network.sortedDisappearingPair(uid, cleanPeerId)
+            when (com.example.network.DisappearingMessagesApi.upsertChatDisappearing(uid, cleanPeerId, cleanDuration)) {
+                is com.example.network.DisappearingOpResult.Success -> {
+                    val updatedRow = com.example.network.ChatDisappearingRow(
+                        user_a = userA,
+                        user_b = userB,
+                        duration_seconds = cleanDuration,
+                        updated_by = uid,
+                        updated_at = java.time.Instant.now().toString()
+                    )
+                    val nextRows = _chatDisappearingRows.value.filterNot { it.matchesPair(uid, cleanPeerId) } + updatedRow
+                    _chatDisappearingRows.value = nextRows
+                    com.example.network.DisappearingCache.saveRows(getApplication(), uid, nextRows)
+                    if (com.example.network.isCustomDisappearingDuration(cleanDuration) && cleanDuration != null) {
+                        _lastCustomDisappearingSeconds.value = cleanDuration
+                        com.example.network.DisappearingCache.saveLastCustomSeconds(getApplication(), uid, cleanDuration)
+                    }
+                    val fullLabel = com.example.network.formatDisappearingFull(cleanDuration)
+                    val sysText = when {
+                        cleanDuration == null -> "You turned off disappearing messages."
+                        prevDuration != null && prevDuration > 0 ->
+                            "You updated the message timer. New messages will disappear from this chat $fullLabel after they're sent, except when kept."
+                        else ->
+                            "You turned on disappearing messages. New messages will disappear from this chat $fullLabel after they're sent, except when kept."
+                    }
+                    insertDisappearingSystemBubbleLocalAndRemote(
+                        chatId = chatId,
+                        myId = uid,
+                        peerId = cleanPeerId,
+                        content = sysText,
+                        systemType = com.example.network.SYSTEM_TYPE_DISAPPEARING_CHANGE
+                    )
+                    val toastMsg = if (cleanDuration == null) {
+                        "Disappearing messages off"
+                    } else {
+                        "Disappearing messages on \u2022 $fullLabel"
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(toastMsg)
+                        onDone(true)
+                    }
+                }
+                is com.example.network.DisappearingOpResult.SessionExpired -> {
+                    withContext(Dispatchers.Main) {
+                        showToast("Session expired. Please sign in again.")
+                        onDone(false)
+                    }
+                }
+                is com.example.network.DisappearingOpResult.Failure -> {
+                    withContext(Dispatchers.Main) {
+                        showToast("Could not update disappearing timer")
+                        onDone(false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun setDefaultDisappearingDuration(
+        durationSeconds: Int?,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        if (uid.isBlank()) {
+            onDone(false)
+            return
+        }
+        val cleanDuration = durationSeconds?.takeIf { it > 0 }
+        viewModelScope.launch(Dispatchers.IO) {
+            when (com.example.network.DisappearingMessagesApi.upsertDefaultTimer(uid, cleanDuration)) {
+                is com.example.network.DisappearingOpResult.Success -> {
+                    _defaultDisappearingSeconds.value = cleanDuration
+                    com.example.network.DisappearingCache.saveDefaultSeconds(getApplication(), uid, cleanDuration)
+                    if (com.example.network.isCustomDisappearingDuration(cleanDuration) && cleanDuration != null) {
+                        _lastCustomDisappearingSeconds.value = cleanDuration
+                        com.example.network.DisappearingCache.saveLastCustomSeconds(getApplication(), uid, cleanDuration)
+                    }
+                    val toastMsg = if (cleanDuration == null) {
+                        "Default timer off"
+                    } else {
+                        "Default timer set \u2022 ${com.example.network.formatDisappearingFull(cleanDuration)}"
+                    }
+                    withContext(Dispatchers.Main) {
+                        showToast(toastMsg)
+                        onDone(true)
+                    }
+                }
+                else -> {
+                    withContext(Dispatchers.Main) {
+                        showToast("Could not save default timer")
+                        onDone(false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun keepMessage(msg: ChatMessageEntity) {
+        if (msg.isViewOnce || msg.isDeleted) return
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        if (uid.isBlank()) return
+        val peerId = com.example.network.resolveChatLockPeerId(msg.chatId, uid)
+        val keptAtIso = java.time.Instant.now().toString()
+        viewModelScope.launch(Dispatchers.IO) {
+            when (com.example.network.DisappearingMessagesApi.keepMessage(msg.id, uid, keptAtIso)) {
+                is com.example.network.DisappearingOpResult.Success -> {
+                    repository.insertMessage(msg.copy(keptAt = keptAtIso, keptBy = uid, expiresAt = null))
+                    insertDisappearingSystemBubbleLocalAndRemote(
+                        chatId = msg.chatId,
+                        myId = uid,
+                        peerId = peerId,
+                        content = "You kept a message",
+                        systemType = com.example.network.SYSTEM_TYPE_MESSAGE_KEPT
+                    )
+                    withContext(Dispatchers.Main) { showToast("Message kept") }
+                }
+                else -> {
+                    withContext(Dispatchers.Main) { showToast("Could not keep message") }
+                }
+            }
+        }
+    }
+
+    fun unkeepMessage(msg: ChatMessageEntity) {
+        if (msg.isViewOnce || msg.isDeleted) return
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        if (uid.isBlank()) return
+        val peerId = com.example.network.resolveChatLockPeerId(msg.chatId, uid)
+        val chatDurSec = getDisappearingDurationForPeer(peerId) ?: 86_400 // fallback 24h if timer turned off since keep
+        val nowMs = System.currentTimeMillis()
+        val originalExpiryMs = msg.createdAt + chatDurSec.toLong() * 1000L
+        val usedGrace = originalExpiryMs <= nowMs
+        val targetExpiryMs = if (usedGrace) nowMs + com.example.network.DISAPPEARING_GRACE_MS else originalExpiryMs
+        val targetExpiryIso = java.time.Instant.ofEpochMilli(targetExpiryMs).toString()
+
+        viewModelScope.launch(Dispatchers.IO) {
+            when (com.example.network.DisappearingMessagesApi.unkeepMessage(msg.id, targetExpiryIso)) {
+                is com.example.network.DisappearingOpResult.Success -> {
+                    repository.insertMessage(msg.copy(keptAt = null, keptBy = null, expiresAt = targetExpiryIso))
+                    withContext(Dispatchers.Main) {
+                        showToast(
+                            if (usedGrace) "Unkept \u2022 Will disappear in 5 minutes"
+                            else "Message unkept"
+                        )
+                    }
+                }
+                else -> {
+                    withContext(Dispatchers.Main) { showToast("Could not unkeep message") }
+                }
+            }
+        }
+    }
+
+    private suspend fun insertDisappearingSystemBubbleLocalAndRemote(
+        chatId: String,
+        myId: String,
+        peerId: String,
+        content: String,
+        systemType: String
+    ) {
+        val ownerKey = activeOwnerKey()
+        val nowMs = System.currentTimeMillis()
+        val nowIso = java.time.Instant.ofEpochMilli(nowMs).toString()
+        val msgId = java.util.UUID.randomUUID().toString()
+        val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(nowMs))
+        val sysMsg = ChatMessageEntity(
+            id = msgId,
+            chatId = chatId,
+            ownerUserId = ownerKey,
+            senderName = "You",
+            sender_id = myId,
+            isFromMe = true,
+            text = content,
+            mediaType = MessageMediaType.NONE.name,
+            timestampText = timeFmt,
+            createdAt = nowMs,
+            status = MessageStatus.READ.name,
+            readAt = nowIso,
+            messageType = systemType
+        )
+        runCatching { repository.insertMessage(sysMsg) }
+        runCatching {
+            repository.getChatById(chatId)?.let { chat ->
+                repository.updateChat(
+                    chat.copy(
+                        ownerUserId = ownerKey,
+                        lastMessagePreview = content,
+                        previewType = PreviewType.TEXT.name,
+                        timestampText = timeFmt,
+                        sortOrder = maxOf(chat.sortOrder, nowMs),
+                        isLastFromMe = true,
+                        lastMessageStatus = MessageStatus.READ.name
+                    )
+                )
+            }
+        }
+        if (peerId.isNotBlank()) {
+            com.example.network.DisappearingMessagesApi.insertSystemBubble(
+                messageId = msgId,
+                senderId = myId,
+                receiverId = peerId,
+                content = content,
+                systemType = systemType,
+                createdAtIso = nowIso
+            )
+        }
+    }
+
+    fun isPeerLockedRemote(peerId: String): Boolean =
+        peerId.isNotBlank() && _chatLockRows.value.any { it.peer_id == peerId }
+
+    fun isPeerHiddenRemote(peerId: String): Boolean =
+        peerId.isNotBlank() && _chatLockRows.value.any { it.peer_id == peerId && it.is_hidden }
+
+    fun getDeletedAtIsoForPeer(peerId: String): String? =
+        _chatDeletions.value.firstOrNull { it.peer_id == peerId }?.deleted_at?.takeIf { it.isNotBlank() }
+
+    fun markPeerUnlockedForSession(peerId: String) {
+        if (peerId.isBlank()) return
+        _sessionUnlockedPeerIds.update { it + peerId }
+    }
+
+    fun revealHiddenChats() {
+        _isHiddenChatsRevealed.value = true
+        _isDecoyChatsRevealed.value = false
+    }
+
+    fun revealDecoyChats() {
+        _isDecoyChatsRevealed.value = true
+        _isHiddenChatsRevealed.value = false
+    }
+
+    fun hideRevealedLockedChats() {
+        _isHiddenChatsRevealed.value = false
+        _isDecoyChatsRevealed.value = false
+    }
+
+    fun panicLockAllNow() {
+        _sessionUnlockedPeerIds.value = emptySet()
+        _isHiddenChatsRevealed.value = false
+        _isDecoyChatsRevealed.value = false
+        // Intentionally NO toast for panic lock
+    }
+
+    fun saveMasterChatLockPin(pin: String, onDone: (Boolean) -> Unit = {}) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank()) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val salt = com.example.network.ChatLockCrypto.generateSaltBase64()
+            val hash = com.example.network.ChatLockCrypto.hashValue(pin.trim(), salt)
+            val current = _chatLockSettings.value ?: com.example.network.ChatLockSettingsRow(user_id = uid)
+            val next = current.copy(user_id = uid, pin_hash = hash, pin_salt = salt)
+            val ok = com.example.network.ChatLockApi.upsertChatLockSettings(next)
+            if (ok) _chatLockSettings.value = next
+            withContext(Dispatchers.Main) {
+                onDone(ok)
+            }
+        }
+    }
+
+    fun saveSecretCode(rawCode: String, onDone: (Boolean) -> Unit = {}) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank()) { onDone(false); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val norm = com.example.network.ChatLockCrypto.normalizeSecretOrDecoy(rawCode)
+            val salt = com.example.network.ChatLockCrypto.generateSaltBase64()
+            val hash = com.example.network.ChatLockCrypto.hashValue(norm, salt)
+            val current = _chatLockSettings.value ?: com.example.network.ChatLockSettingsRow(user_id = uid)
+            val next = current.copy(user_id = uid, secret_code_hash = hash, secret_code_salt = salt)
+            val ok = com.example.network.ChatLockApi.upsertChatLockSettings(next)
+            if (ok) _chatLockSettings.value = next
+            withContext(Dispatchers.Main) {
+                if (ok) showToast("Secret code saved")
+                onDone(ok)
+            }
+        }
+    }
+
+    fun saveDecoyCode(rawCode: String, onDone: (Boolean) -> Unit = {}) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank()) { onDone(false); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val norm = com.example.network.ChatLockCrypto.normalizeSecretOrDecoy(rawCode)
+            val salt = com.example.network.ChatLockCrypto.generateSaltBase64()
+            val hash = com.example.network.ChatLockCrypto.hashValue(norm, salt)
+            val current = _chatLockSettings.value ?: com.example.network.ChatLockSettingsRow(user_id = uid)
+            val next = current.copy(user_id = uid, decoy_code_hash = hash, decoy_code_salt = salt)
+            val ok = com.example.network.ChatLockApi.upsertChatLockSettings(next)
+            if (ok) _chatLockSettings.value = next
+            withContext(Dispatchers.Main) {
+                if (ok) showToast("Decoy code saved")
+                onDone(ok)
+            }
+        }
+    }
+
+    fun updateChatLockTimeoutSeconds(seconds: Int) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = _chatLockSettings.value ?: com.example.network.ChatLockSettingsRow(user_id = uid)
+            val next = current.copy(user_id = uid, lock_timeout_seconds = seconds)
+            if (com.example.network.ChatLockApi.upsertChatLockSettings(next)) {
+                _chatLockSettings.value = next
+            }
+        }
+    }
+
+    fun lockChatPeer(peerId: String, isHidden: Boolean = false) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank() || peerId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.ChatLockApi.upsertChatLock(uid, peerId, isHidden)
+            if (ok) refreshChatLockAndDeletionStateInternal(uid)
+            withContext(Dispatchers.Main) {
+                showToast(if (ok) "Chat locked" else "Could not lock chat")
+            }
+        }
+    }
+
+    fun setChatPeerHidden(peerId: String, isHidden: Boolean) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank() || peerId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.ChatLockApi.setChatHidden(uid, peerId, isHidden)
+            if (ok) refreshChatLockAndDeletionStateInternal(uid)
+        }
+    }
+
+    fun unlockChatPeer(peerId: String) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank() || peerId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.ChatLockApi.deleteChatLock(uid, peerId)
+            _sessionUnlockedPeerIds.update { it - peerId }
+            if (ok) refreshChatLockAndDeletionStateInternal(uid)
+            withContext(Dispatchers.Main) {
+                showToast(if (ok) "Chat unlocked" else "Could not unlock chat")
+            }
+        }
+    }
+
+    fun removeAllChatLocksAndCodes() {
+        val uid = _userProfile.value.id
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.ChatLockApi.removeChatLockCompletely(uid)
+            com.example.network.ChatLockLocalPrefs.setBiometricEnabled(getApplication(), false)
+            _sessionUnlockedPeerIds.value = emptySet()
+            _isHiddenChatsRevealed.value = false
+            _isDecoyChatsRevealed.value = false
+            if (ok) refreshChatLockAndDeletionStateInternal(uid)
+            withContext(Dispatchers.Main) {
+                showToast(if (ok) "Chat Lock removed" else "Could not remove Chat Lock")
+            }
+        }
+    }
+
+    fun deleteChatPersistedForMe(peerId: String, chatId: String) {
+        val uid = _userProfile.value.id
+        if (uid.isBlank() || peerId.isBlank()) return
+        val nowIso = java.time.Instant.now().toString()
+        // Optimistic local removal
+        _chatDeletions.update { current ->
+            current.filterNot { it.peer_id == peerId } + com.example.network.ChatDeletionRow(uid, peerId, nowIso)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.network.ChatLockApi.upsertChatDeletion(uid, peerId, nowIso)
+            // Cancel my unsent scheduled messages to this peer (never delete normal messages rows!)
+            com.example.network.ChatLockApi.cancelScheduledMessagesForPeer(uid, peerId)
+            withContext(Dispatchers.Main) {
+                showToast("Chat deleted")
+            }
+        }
+    }
+
+    private fun handleForcedRemoteLogout() {
+        viewModelScope.launch(Dispatchers.Main) {
+            if (_forcedLogoutDialogVisible.value) return@launch
+            _deviceSessions.value = emptyList()
+            _securityAlerts.value = emptyList()
+            _forcedLogoutDialogVisible.value = true
+            logoutCurrentAccount()
+        }
+    }
+
+    fun trustDeviceSession(sessionId: String, alertId: String? = null, deviceId: String? = null) {
+        val uid = _userProfile.value.id.ifBlank { EncryptedPrefs(getApplication()).get("current_uid").orEmpty() }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = when {
+                sessionId.isNotBlank() -> com.example.network.SecurityAuthApi.markSessionTrusted(sessionId)
+                uid.isNotBlank() && !deviceId.isNullOrBlank() ->
+                    com.example.network.SecurityAuthApi.markDeviceTrustedByDeviceId(uid, deviceId)
+                else -> false
+            }
+            if (!alertId.isNullOrBlank()) {
+                runCatching { com.example.network.SecurityAuthApi.updateAlertAction(alertId, "trusted") }
+            }
+            if (uid.isNotBlank()) refreshSecurityAlertsAndSessionsInternal(uid)
+            withContext(Dispatchers.Main) {
+                showToast(if (ok) "Device trusted" else "Could not trust device")
+            }
+        }
+    }
+
+    fun revokeOtherDeviceSession(
+        sessionId: String,
+        alertId: String? = null,
+        deviceId: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        val uid = _userProfile.value.id.ifBlank { EncryptedPrefs(getApplication()).get("current_uid").orEmpty() }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = when {
+                sessionId.isNotBlank() -> com.example.network.SecurityAuthApi.revokeDeviceSession(sessionId)
+                uid.isNotBlank() && !deviceId.isNullOrBlank() ->
+                    com.example.network.SecurityAuthApi.revokeDeviceSessionByDeviceId(uid, deviceId)
+                else -> false
+            }
+            if (!alertId.isNullOrBlank()) {
+                runCatching { com.example.network.SecurityAuthApi.updateAlertAction(alertId, "logged_out") }
+            }
+            if (uid.isNotBlank()) refreshSecurityAlertsAndSessionsInternal(uid)
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    showToast("Device logged out")
+                    onSuccess()
+                } else {
+                    showToast("Could not log out device")
+                }
+            }
+        }
+    }
+
+    // ==================== Chat Backup & Restore Actions ====================
+
+    private suspend fun refreshChatBackupAndCheckPostLogin(appCtx: Context, userId: String) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) return
+        val row = ChatBackupApi.fetchChatBackup(userId).getOrNull()
+        _chatBackupRow.value = row
+        com.example.services.ChatBackupForegroundService.checkInterruptedJobOnStartup(appCtx, userId)
+
+        val hasBlockingOtherDeviceAlert = _securityAlerts.value.any {
+            it.isUnhandled && it.device_id != _currentDeviceId.value
+        }
+        val localMsgCount = runCatching {
+            MegaDatabase.getInstance(appCtx).megaDao().countMessagesForOwner(userId)
+        }.getOrDefault(0)
+
+        if (!hasBlockingOtherDeviceAlert &&
+            BackupLocalPrefs.shouldShowBackupFoundVaultOnLogin(appCtx, userId, row, localMsgCount)
+        ) {
+            _showBackupFoundVaultPrompt.value = true
+        } else {
+            maybeTriggerAutoBackupInternal(appCtx, userId, row)
+        }
+    }
+
+    fun triggerOpenBackupProgress() {
+        _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_BACKUP_PROGRESS
+    }
+
+    fun refreshChatBackupMetadata() {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() }
+            ?: SupabaseClient.currentAuthUserId().orEmpty()
+        if (uid.isBlank()) return
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val row = ChatBackupApi.fetchChatBackup(uid).getOrNull()
+            _chatBackupRow.value = row
+            com.example.services.ChatBackupForegroundService.checkInterruptedJobOnStartup(appCtx, uid)
+        }
+    }
+
+    fun dismissBackupFoundVaultPrompt() {
+        _showBackupFoundVaultPrompt.value = false
+    }
+
+    fun markBackupVaultSkipped() {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        val ts = _chatBackupRow.value?.last_backup_at?.takeIf { it.isNotBlank() }
+            ?: java.time.Instant.now().toString()
+        val appCtx = getApplication<Application>()
+        BackupLocalPrefs.markRestoreVaultHandled(appCtx, uid, ts, skipped = true)
+        BackupLocalPrefs.markDeviceInitializedForBackup(appCtx, uid)
+        _showBackupFoundVaultPrompt.value = false
+    }
+
+    fun hasSessionBackupPassword(): Boolean = !sessionE2eBackupPassword.isNullOrBlank()
+
+    fun rememberSessionBackupPassword(password: String?) {
+        sessionE2eBackupPassword = password?.takeIf { it.isNotBlank() }
+    }
+
+    fun startManualBackupNow(passwordOverride: String? = null) {
+        val profile = _userProfile.value
+        val uid = profile.id.takeIf { it.isNotBlank() } ?: SupabaseClient.currentAuthUserId().orEmpty()
+        if (uid.isBlank()) {
+            showToast("Please sign in to back up chats")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        val currentRow = _chatBackupRow.value
+        val effectivePw = passwordOverride?.takeIf { it.isNotBlank() } ?: sessionE2eBackupPassword
+        if (currentRow?.is_encrypted == true && effectivePw.isNullOrBlank()) {
+            showToast("Enter your backup encryption password")
+            return
+        }
+        if (!passwordOverride.isNullOrBlank()) {
+            sessionE2eBackupPassword = passwordOverride
+        }
+        val dest = currentRow?.destinationEnum ?: BackupDestination.MEGACHAT
+        val includeVideos = currentRow?.include_videos ?: false
+        val autoFreq = currentRow?.autoBackupEnum ?: AutoBackupFrequency.NEVER
+        com.example.services.ChatBackupForegroundService.startBackup(
+            context = appCtx,
+            userId = uid,
+            profile = profile,
+            destination = dest,
+            includeVideos = includeVideos,
+            autoBackup = autoFreq,
+            backupPassword = effectivePw,
+            customFolders = _customFolders.value,
+            folderAssignments = _chatFolderAssignments.value
+        )
+    }
+
+    fun startManualRestoreNow(passwordOverride: String? = null) {
+        val profile = _userProfile.value
+        val uid = profile.id.takeIf { it.isNotBlank() } ?: SupabaseClient.currentAuthUserId().orEmpty()
+        if (uid.isBlank()) {
+            showToast("Please sign in to restore chats")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        val currentRow = _chatBackupRow.value
+        val effectivePw = passwordOverride?.takeIf { it.isNotBlank() } ?: sessionE2eBackupPassword
+        if (!passwordOverride.isNullOrBlank()) {
+            sessionE2eBackupPassword = passwordOverride
+        }
+        val dest = currentRow?.destinationEnum ?: BackupDestination.MEGACHAT
+        _showBackupFoundVaultPrompt.value = false
+        com.example.services.ChatBackupForegroundService.startRestore(
+            context = appCtx,
+            userId = uid,
+            profile = profile,
+            destination = dest,
+            backupPassword = effectivePw
+        )
+    }
+
+    fun cancelActiveBackupJob() {
+        com.example.services.ChatBackupForegroundService.cancelActiveJob(getApplication())
+    }
+
+    fun clearBackupUiTerminalState() {
+        com.example.services.ChatBackupForegroundService.clearTerminalOrIdleState()
+    }
+
+    fun dismissInterruptedBackupBanner() {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        com.example.services.ChatBackupForegroundService.dismissInterruptedBanner(getApplication(), uid)
+    }
+
+    fun confirmMobileDataBackupAndRun(allowCellular: Boolean) {
+        val appCtx = getApplication<Application>()
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        com.example.services.ChatBackupForegroundService.triggerMobileDataPromptFlag(false)
+        if (allowCellular) {
+            BackupLocalPrefs.setConsentedMobileDataBackup(appCtx, uid, true)
+            startManualBackupNow()
+        } else {
+            showToast("Auto-backup will wait for Wi-Fi")
+        }
+    }
+
+    fun switchToMegaChatCloudAndRetryBackup() {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        val current = _chatBackupRow.value ?: ChatBackupRow(
+            user_id = uid,
+            storage_path = ChatBackupApi.storagePathForUser(uid)
+        )
+        _chatBackupRow.value = current.copy(destination = BackupDestination.MEGACHAT.dbValue)
+        clearBackupUiTerminalState()
+        updateBackupDestination(BackupDestination.MEGACHAT)
+        startManualBackupNow()
+    }
+
+    fun updateBackupDestination(destination: BackupDestination, googleEmail: String? = null) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val base = _chatBackupRow.value ?: ChatBackupRow(
+                user_id = uid,
+                storage_path = ChatBackupApi.storagePathForUser(uid)
+            )
+            val updated = base.copy(
+                destination = destination.dbValue,
+                google_account_email = when {
+                    destination == BackupDestination.GOOGLE_DRIVE && !googleEmail.isNullOrBlank() -> googleEmail
+                    destination == BackupDestination.MEGACHAT -> base.google_account_email
+                    else -> base.google_account_email
+                }
+            )
+            _chatBackupRow.value = updated
+            ChatBackupApi.upsertChatBackup(updated).onSuccess { saved ->
+                _chatBackupRow.value = saved
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    showToast(err.localizedMessage ?: "Failed to save backup destination")
+                }
+            }
+        }
+    }
+
+    fun disconnectGoogleDrive(deleteDriveBackup: Boolean, onDone: (Boolean, String?) -> Unit) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: run {
+            onDone(false, "Sign in required")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val token = BackupLocalPrefs.getGoogleDriveAccessToken(appCtx, uid)
+            if (deleteDriveBackup && token.isNotBlank()) {
+                val delRes = com.example.backup.GoogleDriveAppDataClient.deleteAppDataBackup(token)
+                if (delRes.isFailure) {
+                    val msg = delRes.exceptionOrNull()?.localizedMessage ?: "Could not delete Drive backup"
+                    withContext(Dispatchers.Main) { onDone(false, msg) }
+                    return@launch
+                }
+            }
+            if (token.isNotBlank()) {
+                com.example.backup.GoogleDriveAppDataClient.clearCachedToken(appCtx, token)
+            }
+            BackupLocalPrefs.clearGoogleDriveSession(appCtx, uid)
+
+            val existing = _chatBackupRow.value
+            val updatedRow = (existing ?: ChatBackupRow(user_id = uid)).copy(
+                destination = BackupDestination.MEGACHAT.dbValue,
+                google_account_email = null,
+                size_bytes = if (deleteDriveBackup && existing?.destinationEnum == BackupDestination.GOOGLE_DRIVE) 0L else (existing?.size_bytes ?: 0L),
+                last_backup_at = if (deleteDriveBackup && existing?.destinationEnum == BackupDestination.GOOGLE_DRIVE) null else existing?.last_backup_at
+            )
+            ChatBackupApi.upsertChatBackup(updatedRow).onSuccess { saved ->
+                _chatBackupRow.value = saved
+                withContext(Dispatchers.Main) {
+                    showToast("Google Drive disconnected")
+                    onDone(true, null)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    onDone(false, err.localizedMessage ?: "Failed to update backup settings")
+                }
+            }
+        }
+    }
+
+    fun updateAutoBackupFrequency(frequency: AutoBackupFrequency, wifiOnly: Boolean) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        val appCtx = getApplication<Application>()
+        BackupLocalPrefs.setWifiOnlyAutoBackup(appCtx, uid, wifiOnly)
+        viewModelScope.launch(Dispatchers.IO) {
+            val base = _chatBackupRow.value ?: ChatBackupRow(
+                user_id = uid,
+                storage_path = ChatBackupApi.storagePathForUser(uid)
+            )
+            val updated = base.copy(auto_backup = frequency.dbValue)
+            ChatBackupApi.upsertChatBackup(updated).onSuccess { saved ->
+                _chatBackupRow.value = saved
+                withContext(Dispatchers.Main) {
+                    showToast(
+                        if (frequency == AutoBackupFrequency.NEVER) "Auto backup turned off"
+                        else "Auto backup set to ${frequency.label}"
+                    )
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    showToast(err.localizedMessage ?: "Could not update auto backup")
+                }
+            }
+        }
+    }
+
+    fun updateBackupIncludeVideos(includeVideos: Boolean) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val base = _chatBackupRow.value ?: ChatBackupRow(
+                user_id = uid,
+                storage_path = ChatBackupApi.storagePathForUser(uid)
+            )
+            val updated = base.copy(include_videos = includeVideos)
+            ChatBackupApi.upsertChatBackup(updated).onSuccess { saved ->
+                _chatBackupRow.value = saved
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    showToast(err.localizedMessage ?: "Could not update video backup setting")
+                }
+            }
+        }
+    }
+
+    private suspend fun verifyCurrentEncryptedBackupPassword(
+        appCtx: Context,
+        userId: String,
+        row: ChatBackupRow,
+        candidatePassword: String
+    ): Result<Unit> {
+        val lockoutRem = com.example.backup.BackupLockoutManager.getRemainingLockoutSeconds(appCtx, userId)
+        if (lockoutRem > 0) {
+            return Result.failure(IllegalStateException("Too many attempts. Try again in ${lockoutRem}s."))
+        }
+        if (row.hasCompletedBackup) {
+            val downloadedRes = if (row.destinationEnum == BackupDestination.GOOGLE_DRIVE) {
+                val token = BackupLocalPrefs.getGoogleDriveAccessToken(appCtx, userId)
+                if (token.isBlank()) {
+                    Result.failure(com.example.backup.DriveAuthExpiredException())
+                } else {
+                    com.example.backup.GoogleDriveAppDataClient.downloadAppDataBackup(token)
+                }
+            } else {
+                ChatBackupApi.downloadBackupFromSupabaseStorage(userId, row.storage_path)
+            }
+            val bytes = downloadedRes.getOrElse { return Result.failure(it) }
+            try {
+                com.example.backup.BackupCrypto.decryptBackupPayload(bytes, userId, candidatePassword)
+                com.example.backup.BackupLockoutManager.clearAttempts(appCtx, userId)
+                return Result.success(Unit)
+            } catch (_: com.example.backup.BackupWrongPasswordException) {
+                val lockSecs = com.example.backup.BackupLockoutManager.recordFailedAttempt(appCtx, userId)
+                val msg = if (lockSecs > 0) {
+                    "Too many failed attempts. Locked for 5 minutes."
+                } else {
+                    val left = 5 - com.example.backup.BackupLockoutManager.getFailedAttempts(appCtx, userId)
+                    "Incorrect backup password ($left attempts left)"
+                }
+                return Result.failure(com.example.backup.BackupWrongPasswordException(msg))
+            } catch (e: Exception) {
+                return Result.failure(e)
+            }
+        } else {
+            return Result.success(Unit)
+        }
+    }
+
+    fun enableOrChangeEncryptedBackup(
+        newPassword: String,
+        currentPasswordIfEncrypted: String?,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: run {
+            onResult(false, "Sign in required")
+            return
+        }
+        val validation = com.example.backup.BackupCrypto.validateBackupPassword(newPassword)
+        if (!validation.isValid) {
+            onResult(false, validation.helperText)
+            return
+        }
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val row = _chatBackupRow.value ?: ChatBackupApi.fetchChatBackup(uid).getOrNull()
+            if (row?.is_encrypted == true && row.hasCompletedBackup) {
+                val curPw = currentPasswordIfEncrypted.orEmpty()
+                val verifyRes = verifyCurrentEncryptedBackupPassword(appCtx, uid, row, curPw)
+                if (verifyRes.isFailure) {
+                    val msg = verifyRes.exceptionOrNull()?.localizedMessage ?: "Incorrect password"
+                    withContext(Dispatchers.Main) { onResult(false, msg) }
+                    return@launch
+                }
+            }
+            val nextRow = (row ?: ChatBackupRow(
+                user_id = uid,
+                storage_path = ChatBackupApi.storagePathForUser(uid)
+            )).copy(is_encrypted = true)
+            ChatBackupApi.upsertChatBackup(nextRow).onSuccess { saved ->
+                _chatBackupRow.value = saved
+                sessionE2eBackupPassword = newPassword
+                withContext(Dispatchers.Main) {
+                    startManualBackupNow(passwordOverride = newPassword)
+                    onResult(true, null)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    onResult(false, err.localizedMessage ?: "Could not enable encrypted backup")
+                }
+            }
+        }
+    }
+
+    fun turnOffEncryptedBackup(currentPassword: String, onResult: (Boolean, String?) -> Unit) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: run {
+            onResult(false, "Sign in required")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val row = _chatBackupRow.value ?: ChatBackupApi.fetchChatBackup(uid).getOrNull()
+            if (row == null || !row.is_encrypted) {
+                withContext(Dispatchers.Main) { onResult(true, null) }
+                return@launch
+            }
+            val verifyRes = verifyCurrentEncryptedBackupPassword(appCtx, uid, row, currentPassword)
+            if (verifyRes.isFailure) {
+                val msg = verifyRes.exceptionOrNull()?.localizedMessage ?: "Incorrect password"
+                withContext(Dispatchers.Main) { onResult(false, msg) }
+                return@launch
+            }
+            val updated = row.copy(is_encrypted = false)
+            ChatBackupApi.upsertChatBackup(updated).onSuccess { saved ->
+                _chatBackupRow.value = saved
+                sessionE2eBackupPassword = null
+                withContext(Dispatchers.Main) {
+                    if (saved.hasCompletedBackup) {
+                        startManualBackupNow(passwordOverride = null)
+                    }
+                    onResult(true, null)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    onResult(false, err.localizedMessage ?: "Could not turn off encryption")
+                }
+            }
+        }
+    }
+
+    fun deleteRemoteBackup(passwordIfEncrypted: String?, onResult: (Boolean, String?) -> Unit) {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: run {
+            onResult(false, "Sign in required")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val row = _chatBackupRow.value ?: ChatBackupApi.fetchChatBackup(uid).getOrNull()
+            if (row == null) {
+                withContext(Dispatchers.Main) { onResult(true, null) }
+                return@launch
+            }
+            if (row.is_encrypted && row.hasCompletedBackup) {
+                val verifyRes = verifyCurrentEncryptedBackupPassword(
+                    appCtx, uid, row, passwordIfEncrypted.orEmpty()
+                )
+                if (verifyRes.isFailure) {
+                    val msg = verifyRes.exceptionOrNull()?.localizedMessage ?: "Incorrect backup password"
+                    withContext(Dispatchers.Main) { onResult(false, msg) }
+                    return@launch
+                }
+            }
+
+            if (row.destinationEnum == BackupDestination.GOOGLE_DRIVE) {
+                val token = BackupLocalPrefs.getGoogleDriveAccessToken(appCtx, uid)
+                if (token.isNotBlank()) {
+                    val driveRes = com.example.backup.GoogleDriveAppDataClient.deleteAppDataBackup(token)
+                    if (driveRes.isFailure) {
+                        val msg = driveRes.exceptionOrNull()?.localizedMessage
+                            ?: "Could not delete backup from Google Drive"
+                        withContext(Dispatchers.Main) { onResult(false, msg) }
+                        return@launch
+                    }
+                }
+            } else {
+                val cloudRes = ChatBackupApi.deleteBackupFromSupabaseStorage(uid, row.storage_path)
+                if (cloudRes.isFailure) {
+                    val msg = cloudRes.exceptionOrNull()?.localizedMessage
+                        ?: "Could not delete MegaChat Cloud backup"
+                    withContext(Dispatchers.Main) { onResult(false, msg) }
+                    return@launch
+                }
+            }
+
+            ChatBackupApi.deleteChatBackupMetadata(uid).onSuccess {
+                sessionE2eBackupPassword = null
+                _chatBackupRow.value = null
+                BackupLocalPrefs.saveInterruptedBackup(appCtx, uid, null)
+                withContext(Dispatchers.Main) {
+                    showToast("Backup deleted. Chats on your phone were not changed.")
+                    onResult(true, null)
+                }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    onResult(false, err.localizedMessage ?: "Could not remove backup record")
+                }
+            }
+        }
+    }
+
+    private fun maybeTriggerAutoBackupInternal(appCtx: Context, userId: String, row: ChatBackupRow?) {
+        if (row == null) return
+        val freq = row.autoBackupEnum
+        if (freq == AutoBackupFrequency.NEVER) return
+        if (com.example.services.ChatBackupForegroundService.uiState.value.isRunning) return
+        if (!com.example.services.ChatBackupForegroundService.hasAnyInternet(appCtx)) return
+        // Never overwrite an E2E password-protected backup automatically without unlocked session key
+        if (row.is_encrypted && sessionE2eBackupPassword.isNullOrBlank()) return
+
+        val lastMs = parseIsoToMillis(row.last_backup_at) ?: 0L
+        val elapsed = System.currentTimeMillis() - lastMs
+        if (lastMs > 0L && elapsed < freq.intervalMs) return
+
+        val onWifi = com.example.services.ChatBackupForegroundService.isOnWifiOrUnmetered(appCtx)
+        val wifiOnly = BackupLocalPrefs.isWifiOnlyAutoBackup(appCtx, userId)
+        if (!onWifi && wifiOnly && !BackupLocalPrefs.hasConsentedMobileDataBackup(appCtx, userId)) {
+            com.example.services.ChatBackupForegroundService.triggerMobileDataPromptFlag(true)
+            return
+        }
+
+        val profile = _userProfile.value
+        com.example.services.ChatBackupForegroundService.startBackup(
+            context = appCtx,
+            userId = userId,
+            profile = profile,
+            destination = row.destinationEnum,
+            includeVideos = row.include_videos,
+            autoBackup = freq,
+            backupPassword = sessionE2eBackupPassword,
+            customFolders = _customFolders.value,
+            folderAssignments = _chatFolderAssignments.value
+        )
+    }
+
+    private fun refreshAllChatsAndPreferencesAfterRestore() {
+        val uid = _userProfile.value.id.takeIf { it.isNotBlank() } ?: return
+        loadPersistedChatFolders(uid)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { syncChatFoldersFromSupabase(uid, uid) }
+            runCatching { refreshChatLockAndDeletionStateInternal(uid) }
+            runCatching { refreshMutedChatsInternal(uid) }
+            runCatching { refreshDisappearingStateInternal(uid) }
+            runCatching { refreshMyBlockedUsers() }
+            runCatching { triggerTabRefresh(MegaBottomTab.CHATS) }
+        }
     }
 }
 

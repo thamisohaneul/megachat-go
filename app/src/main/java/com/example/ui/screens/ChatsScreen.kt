@@ -8,6 +8,13 @@ import com.example.ui.components.SCHEDULE_VIEW_ONCE_MARKER
 import com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT
 import com.example.ui.components.VIEW_ONCE_PREVIEW_PREFIX
 import com.example.ui.components.viewOnceChatsPreviewLabel
+import com.example.ui.components.MegaChatFoldersRow
+import com.example.ui.components.CleanEmptyFolderStateView
+import com.example.ui.components.AddPeepsToFolderBottomSheet
+import com.example.ui.components.CreateCustomFolderSheet
+import com.example.ui.components.EditFolderDialog
+import com.example.ui.components.DeleteFolderConfirmationDialog
+import com.example.ui.components.OrganizeChatIntoFoldersDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -122,6 +129,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -154,6 +162,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -161,9 +170,11 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.data.ChatMessageEntity
 import com.example.data.ChatThreadEntity
 import com.example.data.MessageMediaType
@@ -248,7 +259,14 @@ fun ChatsScreen(
     onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null,
     customFolders: List<String>? = null,
     chatFolderAssignments: Map<String, String>? = null,
+    dbFolders: List<com.example.network.ChatFolderRow> = emptyList(),
+    dbFolderMembers: List<com.example.network.ChatFolderMemberRow> = emptyList(),
     onAddCustomFolder: ((String) -> Unit)? = null,
+    onCreateFolderWithDetails: ((name: String, icon: String, color: String, onDone: ((com.example.network.ChatFolderRow?) -> Unit)?) -> Unit)? = null,
+    onUpdateFolderWithDetails: ((com.example.network.ChatFolderRow, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
+    onDeleteFolder: ((String, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
+    onSetFolderMembers: ((folderId: String, peerIds: Set<String>, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
+    onSetChatFolderMemberships: ((peerId: String, folderIds: Set<String>, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
     onAssignChatToFolder: ((String, String) -> Unit)? = null,
     onAssignChatsToFolder: ((List<String>, String) -> Unit)? = null,
     onRemoveChatFromFolders: ((String) -> Unit)? = null,
@@ -258,6 +276,30 @@ fun ChatsScreen(
     activelyBannedUserIds: Set<String> = emptySet(),
     bannedUntilByUserId: Map<String, String?> = emptyMap(),
     deletedAccountIds: Set<String> = emptySet(),
+    chatLockRows: List<com.example.network.ChatLockRow> = emptyList(),
+    chatLockSettings: com.example.network.ChatLockSettingsRow? = null,
+    chatDeletions: List<com.example.network.ChatDeletionRow> = emptyList(),
+    sessionUnlockedPeerIds: Set<String> = emptySet(),
+    isHiddenChatsRevealed: Boolean = false,
+    isDecoyChatsRevealed: Boolean = false,
+    pendingScheduledChatIds: Set<String> = emptySet(),
+    onSaveMasterPin: ((String, (Boolean) -> Unit) -> Unit)? = null,
+    onLockChatPeer: ((peerId: String, isHidden: Boolean) -> Unit)? = null,
+    onUnlockChatPeer: ((peerId: String) -> Unit)? = null,
+    onDeleteChatPersisted: ((peerId: String, chatId: String) -> Unit)? = null,
+    onMarkPeerUnlocked: ((peerId: String) -> Unit)? = null,
+    onRevealHiddenChats: (() -> Unit)? = null,
+    onRevealDecoyChats: (() -> Unit)? = null,
+    onHideRevealedChats: (() -> Unit)? = null,
+    onRemoveAllChatLocks: (() -> Unit)? = null,
+    mutedChats: List<com.example.network.MutedChatRow> = emptyList(),
+    onMuteChatPeer: ((peerId: String, peerName: String, mutedUntilIso: String?) -> Unit)? = null,
+    onUnmuteChatPeer: ((peerId: String, peerName: String) -> Unit)? = null,
+    chatDisappearingRows: List<com.example.network.ChatDisappearingRow> = emptyList(),
+    onOpenBackupProgress: () -> Unit = {},
+    onRetryInterruptedBackup: () -> Unit = {},
+    onDismissInterruptedBackup: () -> Unit = {},
+    onConfirmMobileDataBackup: (Boolean) -> Unit = {},
     onDisposeCleanup: () -> Unit = {}
 ) {
     DisposableEffect(Unit) {
@@ -370,7 +412,14 @@ fun ChatsScreen(
             onStartCallFromHistory = onStartCallFromHistory,
             persistedFolders = customFolders,
             persistedFolderAssignments = chatFolderAssignments,
+            dbFolders = dbFolders,
+            dbFolderMembers = dbFolderMembers,
             onAddCustomFolder = onAddCustomFolder,
+            onCreateFolderWithDetails = onCreateFolderWithDetails,
+            onUpdateFolderWithDetails = onUpdateFolderWithDetails,
+            onDeleteFolder = onDeleteFolder,
+            onSetFolderMembers = onSetFolderMembers,
+            onSetChatFolderMemberships = onSetChatFolderMemberships,
             onAssignChatToFolder = onAssignChatToFolder,
             onAssignChatsToFolder = onAssignChatsToFolder,
             onRemoveChatFromFolders = onRemoveChatFromFolders,
@@ -380,6 +429,30 @@ fun ChatsScreen(
             activelyBannedUserIds = activelyBannedUserIds,
             bannedUntilByUserId = bannedUntilByUserId,
             deletedAccountIds = deletedAccountIds,
+            chatLockRows = chatLockRows,
+            chatLockSettings = chatLockSettings,
+            chatDeletions = chatDeletions,
+            sessionUnlockedPeerIds = sessionUnlockedPeerIds,
+            isHiddenChatsRevealed = isHiddenChatsRevealed,
+            isDecoyChatsRevealed = isDecoyChatsRevealed,
+            pendingScheduledChatIds = pendingScheduledChatIds,
+            onSaveMasterPin = onSaveMasterPin,
+            onLockChatPeer = onLockChatPeer,
+            onUnlockChatPeer = onUnlockChatPeer,
+            onDeleteChatPersisted = onDeleteChatPersisted,
+            onMarkPeerUnlocked = onMarkPeerUnlocked,
+            onRevealHiddenChats = onRevealHiddenChats,
+            onRevealDecoyChats = onRevealDecoyChats,
+            onHideRevealedChats = onHideRevealedChats,
+            onRemoveAllChatLocks = onRemoveAllChatLocks,
+            mutedChats = mutedChats,
+            onMuteChatPeer = onMuteChatPeer,
+            onUnmuteChatPeer = onUnmuteChatPeer,
+            chatDisappearingRows = chatDisappearingRows,
+            onOpenBackupProgress = onOpenBackupProgress,
+            onRetryInterruptedBackup = onRetryInterruptedBackup,
+            onDismissInterruptedBackup = onDismissInterruptedBackup,
+            onConfirmMobileDataBackup = onConfirmMobileDataBackup,
             onOpenCreateStory = {
                 if (onOpenCreateStoryScreen != null) {
                     onOpenCreateStoryScreen()
@@ -438,7 +511,14 @@ private fun ChatsScreenContent(
     onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null,
     persistedFolders: List<String>? = null,
     persistedFolderAssignments: Map<String, String>? = null,
+    dbFolders: List<com.example.network.ChatFolderRow> = emptyList(),
+    dbFolderMembers: List<com.example.network.ChatFolderMemberRow> = emptyList(),
     onAddCustomFolder: ((String) -> Unit)? = null,
+    onCreateFolderWithDetails: ((name: String, icon: String, color: String, onDone: ((com.example.network.ChatFolderRow?) -> Unit)?) -> Unit)? = null,
+    onUpdateFolderWithDetails: ((com.example.network.ChatFolderRow, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
+    onDeleteFolder: ((String, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
+    onSetFolderMembers: ((folderId: String, peerIds: Set<String>, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
+    onSetChatFolderMemberships: ((peerId: String, folderIds: Set<String>, onDone: ((Boolean) -> Unit)?) -> Unit)? = null,
     onAssignChatToFolder: ((String, String) -> Unit)? = null,
     onAssignChatsToFolder: ((List<String>, String) -> Unit)? = null,
     onRemoveChatFromFolders: ((String) -> Unit)? = null,
@@ -448,11 +528,44 @@ private fun ChatsScreenContent(
     activelyBannedUserIds: Set<String> = emptySet(),
     bannedUntilByUserId: Map<String, String?> = emptyMap(),
     deletedAccountIds: Set<String> = emptySet(),
+    chatLockRows: List<com.example.network.ChatLockRow> = emptyList(),
+    chatLockSettings: com.example.network.ChatLockSettingsRow? = null,
+    chatDeletions: List<com.example.network.ChatDeletionRow> = emptyList(),
+    sessionUnlockedPeerIds: Set<String> = emptySet(),
+    isHiddenChatsRevealed: Boolean = false,
+    isDecoyChatsRevealed: Boolean = false,
+    pendingScheduledChatIds: Set<String> = emptySet(),
+    onSaveMasterPin: ((String, (Boolean) -> Unit) -> Unit)? = null,
+    onLockChatPeer: ((peerId: String, isHidden: Boolean) -> Unit)? = null,
+    onUnlockChatPeer: ((peerId: String) -> Unit)? = null,
+    onDeleteChatPersisted: ((peerId: String, chatId: String) -> Unit)? = null,
+    onMarkPeerUnlocked: ((peerId: String) -> Unit)? = null,
+    onRevealHiddenChats: (() -> Unit)? = null,
+    onRevealDecoyChats: (() -> Unit)? = null,
+    onHideRevealedChats: (() -> Unit)? = null,
+    onRemoveAllChatLocks: (() -> Unit)? = null,
+    mutedChats: List<com.example.network.MutedChatRow> = emptyList(),
+    onMuteChatPeer: ((peerId: String, peerName: String, mutedUntilIso: String?) -> Unit)? = null,
+    onUnmuteChatPeer: ((peerId: String, peerName: String) -> Unit)? = null,
+    chatDisappearingRows: List<com.example.network.ChatDisappearingRow> = emptyList(),
+    onOpenBackupProgress: () -> Unit = {},
+    onRetryInterruptedBackup: () -> Unit = {},
+    onDismissInterruptedBackup: () -> Unit = {},
+    onConfirmMobileDataBackup: (Boolean) -> Unit = {},
     onOpenCreateStory: () -> Unit
 ) {
     val context = LocalContext.current
     val selectedChatIds = remember { mutableStateListOf<String>() }
     var showLockChatFullScreenFor by remember { mutableStateOf<String?>(null) }
+    var pendingLockChatId by remember { mutableStateOf<String?>(null) }
+    var showBiometricSetupForLock by remember { mutableStateOf(false) }
+    var showCreateMasterPinDialog by remember { mutableStateOf(false) }
+    var pendingUnlockChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
+    var pendingUnlockPeerId by remember { mutableStateOf("") }
+    var unlockActionMode by remember { mutableStateOf("open") } // "open" or "disable_lock"
+    var showForgotPinSheet by remember { mutableStateOf(false) }
+    var pendingDeleteChatTarget by remember { mutableStateOf<ChatThreadEntity?>(null) }
+    var searchMaskedOverride by remember { mutableStateOf(false) }
     var viewingDetailChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var pendingBlockChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var localBlockedChatIds by remember { mutableStateOf(setOf<String>()) }
@@ -470,17 +583,17 @@ private fun ChatsScreenContent(
     var fallbackFolders by remember(userProfile.id) {
         mutableStateOf(
             runCatching {
-                val defaults = listOf("All", "Unread", "Calls", "Work", "Family", "Community")
+                val defaults = listOf("All", "Unread", "Work", "Family")
                 val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
                 val raw = asyncStoragePrefs.getString("chat_custom_folders_v1_$ownerKey", null)
                     ?: asyncStoragePrefs.getString("chat_custom_folders_v1", null)
                 if (raw.isNullOrBlank()) defaults
                 else {
                     val arr = org.json.JSONArray(raw)
-                    val loaded = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+                    val loaded = (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotBlank() && !s.equals("Calls", ignoreCase = true) } }
                     (defaults + loaded).distinct()
                 }
-            }.getOrDefault(listOf("All", "Unread", "Calls", "Work", "Family", "Community"))
+            }.getOrDefault(listOf("All", "Unread", "Work", "Family"))
         )
     }
     var fallbackFolderAssignments by remember(userProfile.id) {
@@ -510,16 +623,205 @@ private fun ChatsScreenContent(
     var folderNeedingAccountSelection by remember { mutableStateOf<String?>(null) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
     var newFolderNameInput by remember { mutableStateOf("") }
+    var folderForAddPeeps by remember { mutableStateOf<com.example.network.ChatFolderRow?>(null) }
+    var showCreateFolderSheet by remember { mutableStateOf(false) }
+    var folderForEdit by remember { mutableStateOf<com.example.network.ChatFolderRow?>(null) }
+    var folderForDelete by remember { mutableStateOf<com.example.network.ChatFolderRow?>(null) }
 
-    val filteredChats = remember(chats, searchQuery, selectedFolder, chatFolderAssignments, userProfile.handle, userProfile.id) {
-        filterAndSortChats(
-            chats = chats,
-            myHandle = userProfile.handle,
-            myUserId = userProfile.id,
-            searchQuery = searchQuery,
-            selectedFolder = selectedFolder,
-            chatFolderAssignments = chatFolderAssignments
-        )
+    val lockedPeerIdSet = remember(chatLockRows) { chatLockRows.map { it.peer_id }.toSet() }
+    val hiddenPeerIdSet = remember(chatLockRows) { chatLockRows.filter { it.is_hidden }.map { it.peer_id }.toSet() }
+    val mutedRowByPeerId = remember(mutedChats) {
+        mutedChats.filter { it.isActive() && it.peer_id.isNotBlank() }
+            .associateBy { it.peer_id.lowercase() }
+    }
+    var pendingMuteChatTarget by remember { mutableStateOf<Pair<ChatThreadEntity, String>?>(null) }
+    val deletionByPeerId = remember(chatDeletions) {
+        chatDeletions.mapNotNull { row ->
+            val ms = runCatching { java.time.Instant.parse(row.deleted_at).toEpochMilli() }.getOrNull()
+            if (ms != null && row.peer_id.isNotBlank()) row.peer_id to ms else null
+        }.toMap()
+    }
+    val resolvePeerIdForChat: (ChatThreadEntity) -> String = remember(userProfile.id, peeps) {
+        { c ->
+            val hNorm = c.handle.removePrefix("@").trim().lowercase()
+            val matched = if (c.isGroup) null else peeps.firstOrNull { p ->
+                p.linkedChatId == c.id ||
+                    p.id == c.id ||
+                    p.id == c.id.removePrefix("chat_") ||
+                    (hNorm.isNotBlank() && p.handle.removePrefix("@").trim().lowercase() == hNorm)
+            }
+            com.example.network.resolveChatLockPeerId(c.id, userProfile.id, matched?.id)
+        }
+    }
+
+    // Local debounced (300ms) check for secret/decoy code — never sent to Supabase search!
+    LaunchedEffect(searchQuery, chatLockSettings) {
+        val raw = searchQuery
+        if (!com.example.network.ChatLockCrypto.shouldCheckSearchAsCode(raw)) return@LaunchedEffect
+        kotlinx.coroutines.delay(300L)
+        val match = com.example.network.ChatLockCrypto.classifySearchCode(raw, chatLockSettings)
+        when (match) {
+            com.example.network.SearchCodeMatch.SECRET_CODE -> {
+                searchMaskedOverride = true
+                kotlinx.coroutines.delay(220L)
+                onSearchQueryChange("")
+                searchMaskedOverride = false
+                onRevealHiddenChats?.invoke()
+            }
+            com.example.network.SearchCodeMatch.DECOY_CODE -> {
+                searchMaskedOverride = true
+                kotlinx.coroutines.delay(220L)
+                onSearchQueryChange("")
+                searchMaskedOverride = false
+                onRevealDecoyChats?.invoke()
+            }
+            com.example.network.SearchCodeMatch.NONE -> Unit
+        }
+    }
+
+    val visibleBaseChats = remember(
+        chats, lockedPeerIdSet, hiddenPeerIdSet, deletionByPeerId, isHiddenChatsRevealed, latestMessagesByChat
+    ) {
+        chats.filter { c ->
+            val peerId = resolvePeerIdForChat(c)
+            // Persisted Delete Chat: hide until a newer message arrives after deleted_at
+            val deletedAtMs = deletionByPeerId[peerId]
+            if (deletedAtMs != null) {
+                val latestMs = latestMessagesByChat[c.id]?.createdAt ?: c.sortOrder
+                if (latestMs <= deletedAtMs) return@filter false
+            }
+            val isHidden = peerId in hiddenPeerIdSet
+            if (isHiddenChatsRevealed) isHidden else !isHidden
+        }
+    }
+
+    val effectiveLockedIds = remember(lockedChatPins, lockedPeerIdSet, visibleBaseChats) {
+        buildMap {
+            putAll(lockedChatPins)
+            visibleBaseChats.forEach { c ->
+                val pid = resolvePeerIdForChat(c)
+                if (pid in lockedPeerIdSet) put(c.id, "locked")
+            }
+        }
+    }
+
+    val openChatWithLockCheck: (ChatThreadEntity) -> Unit = { targetChat ->
+        val peerId = resolvePeerIdForChat(targetChat)
+        val isLocked = peerId in lockedPeerIdSet || lockedChatPins.containsKey(targetChat.id)
+        if (!isLocked || peerId in sessionUnlockedPeerIds) {
+            onChatClick(targetChat.id)
+        } else {
+            unlockActionMode = "open"
+            pendingUnlockPeerId = peerId
+            val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                .firstOrNull()
+            if (fragAct != null &&
+                com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+            ) {
+                com.example.network.BiometricUnlockHelper.showPrompt(
+                    activity = fragAct,
+                    title = "Unlock chat",
+                    subtitle = "Verify to open ${targetChat.name}",
+                    onSuccess = {
+                        onMarkPeerUnlocked?.invoke(peerId)
+                        onChatClick(targetChat.id)
+                    },
+                    onFallbackToPin = { pendingUnlockChat = targetChat }
+                )
+            } else {
+                pendingUnlockChat = targetChat
+            }
+        }
+    }
+
+    val startLockOrUnlockFromMenu: (ChatThreadEntity) -> Unit = { targetChat ->
+        val peerId = resolvePeerIdForChat(targetChat)
+        val isLocked = peerId in lockedPeerIdSet || lockedChatPins.containsKey(targetChat.id)
+        if (isLocked) {
+            unlockActionMode = "disable_lock"
+            pendingUnlockPeerId = peerId
+            val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                .firstOrNull()
+            if (fragAct != null &&
+                com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+            ) {
+                com.example.network.BiometricUnlockHelper.showPrompt(
+                    activity = fragAct,
+                    title = "Unlock chat",
+                    subtitle = "Verify to turn off Chat Lock for ${targetChat.name}",
+                    onSuccess = { onUnlockChatPeer?.invoke(peerId) },
+                    onFallbackToPin = { pendingUnlockChat = targetChat }
+                )
+            } else {
+                pendingUnlockChat = targetChat
+            }
+        } else {
+            if (chatLockSettings?.hasMasterPin == true) {
+                onLockChatPeer?.invoke(peerId, false)
+            } else {
+                pendingLockChatId = peerId
+                if (com.example.network.BiometricUnlockHelper.isAvailable(context)) {
+                    showBiometricSetupForLock = true
+                } else {
+                    showCreateMasterPinDialog = true
+                }
+            }
+        }
+    }
+
+    val folderUnreadBadges = remember(
+        visibleBaseChats, dbFolders, dbFolderMembers, chatFolderAssignments, userProfile.id, effectiveLockedIds, sessionUnlockedPeerIds
+    ) {
+        val nonLockedVisible = visibleBaseChats.filter { c ->
+            val pid = resolvePeerIdForChat(c)
+            !effectiveLockedIds.containsKey(c.id) || pid in sessionUnlockedPeerIds
+        }
+        val badges = mutableMapOf<String, Int>()
+        val allUnread = nonLockedVisible.sumOf { it.unreadCount }
+        badges["All"] = allUnread
+        badges["all"] = allUnread
+
+        val unreadCount = nonLockedVisible.count { it.unreadCount > 0 }
+        badges["Unread"] = unreadCount
+        badges["unread"] = unreadCount
+
+        dbFolders.forEach { folder ->
+            val folderMemberPeerIds = dbFolderMembers.filter { it.folder_id == folder.id }
+                .map { it.peer_id.trim().lowercase() }.toSet()
+            val count = nonLockedVisible.filter { chat ->
+                val normPid = com.example.network.resolveFolderPeerId(chat.id, userProfile.id).lowercase()
+                normPid in folderMemberPeerIds ||
+                    chat.id.lowercase() in folderMemberPeerIds ||
+                    chat.id.removePrefix("chat_").lowercase() in folderMemberPeerIds ||
+                    chatFolderAssignments?.get(chat.id).equals(folder.name, ignoreCase = true)
+            }.sumOf { it.unreadCount }
+            badges[folder.name] = count
+            badges[folder.name.lowercase()] = count
+        }
+        badges
+    }
+
+    val filteredChats = remember(
+        visibleBaseChats, searchQuery, selectedFolder, chatFolderAssignments, userProfile.handle, userProfile.id, isHiddenChatsRevealed, dbFolders, dbFolderMembers
+    ) {
+        if (isHiddenChatsRevealed) {
+            visibleBaseChats
+        } else {
+            filterAndSortChats(
+                chats = visibleBaseChats,
+                myHandle = userProfile.handle,
+                myUserId = userProfile.id,
+                searchQuery = searchQuery,
+                selectedFolder = selectedFolder,
+                chatFolderAssignments = chatFolderAssignments,
+                dbFolders = dbFolders,
+                dbFolderMembers = dbFolderMembers
+            )
+        }
     }
 
     val chatsListState = rememberLazyListState()
@@ -560,10 +862,185 @@ private fun ChatsScreenContent(
 
             com.example.ui.components.ConnectivityBanner()
 
+            val backupUiState by com.example.services.ChatBackupForegroundService.uiState.collectAsStateWithLifecycle()
+            if (backupUiState.isRunning || backupUiState.isInterruptedBySystem) {
+                Surface(
+                    onClick = {
+                        if (backupUiState.isRunning) onOpenBackupProgress() else onRetryInterruptedBackup()
+                    },
+                    color = SoftPurpleTint.copy(alpha = if (isDarkMode) 0.22f else 0.85f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .testTag("chats_backup_mini_banner")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Security,
+                                    contentDescription = "Chat backup progress",
+                                    tint = DeepPurplePrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (backupUiState.isInterruptedBySystem) {
+                                        "Backup paused (${backupUiState.percent}%) • Tap to retry"
+                                    } else if (backupUiState.mode == com.example.services.BackupOperationMode.RESTORING) {
+                                        "Restoring backup • ${backupUiState.percent}%"
+                                    } else {
+                                        "Backing up chats • ${backupUiState.percent}%"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = DeepPurplePrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (backupUiState.isInterruptedBySystem) {
+                                TextButton(
+                                    onClick = onDismissInterruptedBackup,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Dismiss", fontSize = 12.sp, color = DeepPurplePrimary)
+                                }
+                            }
+                        }
+                        if (backupUiState.isRunning) {
+                            LinearProgressIndicator(
+                                progress = { (backupUiState.percent / 100f).coerceIn(0f, 1f) },
+                                color = DeepPurplePrimary,
+                                trackColor = DeepPurplePrimary.copy(alpha = 0.18f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (backupUiState.pendingMobileDataPrompt) {
+                AlertDialog(
+                    onDismissRequest = { onConfirmMobileDataBackup(false) },
+                    title = { Text("Back up on mobile data?", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Text("Auto backup is due, and your setting prefers Wi-Fi. Run your chat backup over mobile data now?")
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { onConfirmMobileDataBackup(true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary)
+                        ) {
+                            Text("Back up now")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { onConfirmMobileDataBackup(false) }) {
+                            Text("Wait for Wi-Fi", color = DeepPurplePrimary)
+                        }
+                    }
+                )
+            }
+
             ChatsSearchBar(
-                searchQuery = searchQuery,
-                onSearchQueryChange = onSearchQueryChange
+                searchQuery = if (searchMaskedOverride) "••••••" else searchQuery,
+                onSearchQueryChange = { newText ->
+                    searchMaskedOverride = false
+                    onSearchQueryChange(newText)
+                }
             )
+
+            if (isHiddenChatsRevealed || isDecoyChatsRevealed) {
+                Surface(
+                    color = SoftPurpleTint.copy(alpha = if (isDarkMode) 0.16f else 0.75f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .testTag(if (isDecoyChatsRevealed) "decoy_locked_chats_banner" else "hidden_locked_chats_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Locked chats",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepPurplePrimary
+                            )
+                        }
+                        TextButton(
+                            onClick = { onHideRevealedChats?.invoke() },
+                            modifier = Modifier.testTag("hide_locked_chats_button")
+                        ) {
+                            Text("Hide", color = DeepPurplePrimary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            if (isDecoyChatsRevealed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(28.dp)
+                        .testTag("decoy_no_locked_chats_state"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = DeepPurplePrimary.copy(alpha = 0.55f),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "No locked chats",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Locked conversations will appear here.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
 
             ChatsStoriesHeaderRow(
                 stories = stories,
@@ -588,13 +1065,13 @@ private fun ChatsScreenContent(
                 customFolders = customFolders,
                 selectedFolder = selectedFolder,
                 onSelectFolder = { selectedFolder = it },
-                onAddFolderClick = { showAddFolderDialog = true },
+                onAddFolderClick = { showCreateFolderSheet = true },
                 stories = stories,
                 peeps = peeps,
                 userProfile = userProfile,
                 typingByChat = typingByChat,
                 isDarkMode = isDarkMode,
-                lockedChatPins = lockedChatPins,
+                lockedChatPins = effectiveLockedIds,
                 chatDrafts = chatDrafts,
                 latestMessagesByChat = latestMessagesByChat,
                 latestMyMessagesByChat = latestMyMessagesByChat,
@@ -616,7 +1093,15 @@ private fun ChatsScreenContent(
                     selectedFolder = "All"
                 },
                 onNavigateToPeeps = onNavigateToPeeps,
-                onChatClick = onChatClick,
+                onChatClick = { clickedId ->
+                    val target = visibleBaseChats.firstOrNull { it.id == clickedId }
+                        ?: chats.firstOrNull { it.id == clickedId }
+                    if (target != null) {
+                        openChatWithLockCheck(target)
+                    } else {
+                        onChatClick(clickedId)
+                    }
+                },
                 onStoryClick = onStoryClick,
                 onShowContextMenuChange = { showContextMenuFor = it },
                 onAssignFolder = { chatNeedingFolderAssignment = it },
@@ -630,8 +1115,22 @@ private fun ChatsScreenContent(
                 onPendingBlock = { pendingBlockChat = it },
                 onTogglePinChat = onTogglePinChat,
                 onToggleMuteOfficial = onToggleMuteOfficial,
-                onLockChat = { showLockChatFullScreenFor = it },
-                onDeleteChat = onDeleteChat,
+                mutedRowByPeerId = mutedRowByPeerId,
+                chatDisappearingRows = chatDisappearingRows,
+                resolvePeerIdForChat = resolvePeerIdForChat,
+                onUnmuteChatPeer = onUnmuteChatPeer,
+                onRequestMuteChat = { target, peerKey ->
+                    pendingMuteChatTarget = target to peerKey
+                },
+                onLockChat = { targetId ->
+                    val target = chats.firstOrNull { it.id == targetId }
+                    if (target != null) startLockOrUnlockFromMenu(target)
+                },
+                onDeleteChat = { targetId ->
+                    val target = chats.firstOrNull { it.id == targetId }
+                    if (target != null) pendingDeleteChatTarget = target
+                    else onDeleteChat?.invoke(targetId)
+                },
                 onRemoveFromFolder = { target ->
                     if (onRemoveChatFromFolders != null) {
                         onRemoveChatFromFolders(target.id)
@@ -650,8 +1149,22 @@ private fun ChatsScreenContent(
                 callHistoryRecords = callHistoryRecords,
                 onStartCallFromHistory = onStartCallFromHistory,
                 activelyBannedUserIds = activelyBannedUserIds,
-                bannedUntilByUserId = bannedUntilByUserId
+                bannedUntilByUserId = bannedUntilByUserId,
+                dbFolders = dbFolders,
+                folderUnreadBadges = folderUnreadBadges,
+                onAddPeepsToFolder = { folder -> folderForAddPeeps = folder },
+                onEditFolder = { folder -> folderForEdit = folder },
+                onDeleteFolder = { folder -> folderForDelete = folder },
+                onAddPeepsClickForEmptyState = {
+                    val matching = dbFolders.firstOrNull { it.name.equals(selectedFolder, ignoreCase = true) }
+                    if (matching != null) {
+                        folderForAddPeeps = matching
+                    } else {
+                        showCreateFolderSheet = true
+                    }
+                }
             )
+            }
         }
 
         ChatsMegaAiFab(
@@ -678,21 +1191,18 @@ private fun ChatsScreenContent(
     }
 
     chatNeedingFolderAssignment?.let { targetChat ->
-        ChatsFolderAssignmentDialog(
+        OrganizeChatIntoFoldersDialog(
             targetChat = targetChat,
-            customFolders = customFolders,
-            onAssign = { folder ->
-                if (onAssignChatToFolder != null) {
-                    onAssignChatToFolder(targetChat.id, folder)
+            currentUserId = userProfile.id,
+            dbFolders = dbFolders,
+            folderMembers = dbFolderMembers,
+            onSaveMemberships = { folderIds ->
+                val pid = com.example.network.resolveFolderPeerId(targetChat.id, userProfile.id)
+                if (onSetChatFolderMemberships != null) {
+                    onSetChatFolderMemberships(pid, folderIds, null)
                 } else {
-                    val updated = fallbackFolderAssignments + (targetChat.id to folder)
+                    val updated = fallbackFolderAssignments + (targetChat.id to (dbFolders.firstOrNull { it.id in folderIds }?.name ?: "All"))
                     fallbackFolderAssignments = updated
-                    val json = org.json.JSONObject(updated).toString()
-                    val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
-                    asyncStoragePrefs.edit()
-                        .putString("chat_folder_assignments_v1", json)
-                        .putString("chat_folder_assignments_v1_$ownerKey", json)
-                        .apply()
                 }
                 chatNeedingFolderAssignment = null
             },
@@ -700,64 +1210,79 @@ private fun ChatsScreenContent(
         )
     }
 
-    if (showAddFolderDialog) {
-        ChatsAddFolderDialog(
-            folderName = newFolderNameInput,
-            onFolderNameChange = { newFolderNameInput = it },
-            onConfirm = {
-                val trimmed = newFolderNameInput.trim()
-                if (trimmed.isNotBlank() && customFolders.none { it.equals(trimmed, ignoreCase = true) }) {
-                    if (onAddCustomFolder != null) {
-                        onAddCustomFolder(trimmed)
-                    } else {
-                        val updated = (fallbackFolders + trimmed).distinct()
-                        fallbackFolders = updated
-                        val json = org.json.JSONArray(updated).toString()
-                        val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
-                        asyncStoragePrefs.edit()
-                            .putString("chat_custom_folders_v1", json)
-                            .putString("chat_custom_folders_v1_$ownerKey", json)
-                            .apply()
+    if (showCreateFolderSheet || showAddFolderDialog) {
+        CreateCustomFolderSheet(
+            existingFolderNames = customFolders,
+            onConfirm = { name, icon, color ->
+                if (onCreateFolderWithDetails != null) {
+                    onCreateFolderWithDetails(name, icon, color) { createdFolder ->
+                        selectedFolder = name
+                        if (createdFolder != null) {
+                            folderForAddPeeps = createdFolder
+                        }
                     }
-                    newFolderNameInput = ""
-                    showAddFolderDialog = false
-                    folderNeedingAccountSelection = trimmed
                 } else {
-                    newFolderNameInput = ""
-                    showAddFolderDialog = false
+                    onAddCustomFolder?.invoke(name)
+                    selectedFolder = name
                 }
+                showCreateFolderSheet = false
+                showAddFolderDialog = false
             },
-            onDismiss = { showAddFolderDialog = false }
+            onDismiss = {
+                showCreateFolderSheet = false
+                showAddFolderDialog = false
+            },
+            isDarkMode = isDarkMode
         )
     }
 
-    folderNeedingAccountSelection?.let { folderName ->
-        ChatsFolderAccountSelectionDialog(
-            folderName = folderName,
+    folderForAddPeeps?.let { targetFolder ->
+        AddPeepsToFolderBottomSheet(
+            folderName = targetFolder.name,
+            folderId = targetFolder.id,
+            currentMembers = dbFolderMembers,
             allChats = chats,
-            onConfirm = { selectedIds ->
-                if (onAssignChatsToFolder != null) {
-                    onAssignChatsToFolder(selectedIds, folderName)
+            peeps = peeps,
+            currentUserId = userProfile.id,
+            lockedChatPeerIds = effectiveLockedIds.keys,
+            blockedPeerIds = activelyBannedUserIds,
+            deletedAccountIds = deletedAccountIds,
+            onSaveMembers = { fid, selectedPeers ->
+                if (onSetFolderMembers != null) {
+                    onSetFolderMembers(fid, selectedPeers, null)
                 } else {
-                    val newAssignments = fallbackFolderAssignments.toMutableMap()
-                    selectedIds.forEach { chatId ->
-                        newAssignments[chatId] = folderName
-                    }
-                    fallbackFolderAssignments = newAssignments
-                    val json = org.json.JSONObject(newAssignments).toString()
-                    val ownerKey = userProfile.id.trim().ifBlank { "local_default" }
-                    asyncStoragePrefs.edit()
-                        .putString("chat_folder_assignments_v1", json)
-                        .putString("chat_folder_assignments_v1_$ownerKey", json)
-                        .apply()
+                    onAssignChatsToFolder?.invoke(selectedPeers.toList(), targetFolder.name)
                 }
-                selectedFolder = folderName
-                folderNeedingAccountSelection = null
+                folderForAddPeeps = null
             },
-            onDismiss = {
-                selectedFolder = folderName
-                folderNeedingAccountSelection = null
-            }
+            onDismiss = { folderForAddPeeps = null },
+            isDarkMode = isDarkMode
+        )
+    }
+
+    folderForEdit?.let { targetFolder ->
+        EditFolderDialog(
+            folder = targetFolder,
+            existingFolderNames = customFolders,
+            onConfirm = { updated ->
+                onUpdateFolderWithDetails?.invoke(updated, null)
+                folderForEdit = null
+            },
+            onDismiss = { folderForEdit = null }
+        )
+    }
+
+    folderForDelete?.let { targetFolder ->
+        DeleteFolderConfirmationDialog(
+            folderName = targetFolder.name,
+            onConfirm = {
+                onDeleteFolder?.invoke(targetFolder.id, null)
+                if (selectedFolder.equals(targetFolder.name, ignoreCase = true)) {
+                    selectedFolder = "All"
+                }
+                folderForDelete = null
+            },
+            onDismiss = { folderForDelete = null }
         )
     }
 
@@ -801,22 +1326,136 @@ private fun ChatsScreenContent(
         )
     }
 
-    showLockChatFullScreenFor?.let { targetChatId ->
-        val targetChat = chats.find { it.id == targetChatId }
-        ChatsLockPinFullScreenOverlay(
-            targetChatId = targetChatId,
-            targetChatName = targetChat?.name ?: "this chat",
-            isDarkMode = isDarkMode,
-            onDismiss = { showLockChatFullScreenFor = null },
-            onSavePin = { pin, question, answer ->
-                onSetChatLockPin?.invoke(targetChatId, pin, question, answer)
-                showLockChatFullScreenFor = null
-                selectedChatIds.clear()
+    if (showBiometricSetupForLock) {
+        com.example.ui.components.BiometricSetupSheet(
+            capability = com.example.network.BiometricUnlockHelper.getCapability(context),
+            onUseBiometric = {
+                com.example.network.ChatLockLocalPrefs.setBiometricEnabled(context, true)
+                showBiometricSetupForLock = false
+                showCreateMasterPinDialog = true
+            },
+            onUsePinOnly = {
+                com.example.network.ChatLockLocalPrefs.setBiometricEnabled(context, false)
+                showBiometricSetupForLock = false
+                showCreateMasterPinDialog = true
+            },
+            onDismiss = {
+                showBiometricSetupForLock = false
+                pendingLockChatId = null
             }
         )
     }
 
+    if (showCreateMasterPinDialog) {
+        com.example.ui.components.ChatLockPinKeypadDialog(
+            mode = com.example.ui.components.PinKeypadMode.CREATE_MASTER,
+            settings = chatLockSettings,
+            onPinCreated = { pin ->
+                showCreateMasterPinDialog = false
+                val targetPeer = pendingLockChatId
+                pendingLockChatId = null
+                onSaveMasterPin?.invoke(pin) { ok ->
+                    if (ok && !targetPeer.isNullOrBlank()) {
+                        onLockChatPeer?.invoke(targetPeer, false)
+                    }
+                }
+                selectedChatIds.clear()
+            },
+            onDismiss = {
+                showCreateMasterPinDialog = false
+                pendingLockChatId = null
+            }
+        )
+    }
+
+    pendingUnlockChat?.let { targetChat ->
+        val peerId = pendingUnlockPeerId.ifBlank { resolvePeerIdForChat(targetChat) }
+        val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+            .firstOrNull()
+        com.example.ui.components.ChatLockPinKeypadDialog(
+            mode = com.example.ui.components.PinKeypadMode.UNLOCK_CHAT,
+            targetPeerName = targetChat.name,
+            settings = chatLockSettings,
+            showBiometricButton = fragAct != null &&
+                com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context),
+            onBiometricClick = if (fragAct != null) {
+                {
+                    com.example.network.BiometricUnlockHelper.showPrompt(
+                        activity = fragAct,
+                        title = "Unlock chat",
+                        subtitle = "Verify to continue",
+                        onSuccess = {
+                            val mode = unlockActionMode
+                            pendingUnlockChat = null
+                            if (mode == "disable_lock") {
+                                onUnlockChatPeer?.invoke(peerId)
+                            } else {
+                                onMarkPeerUnlocked?.invoke(peerId)
+                                onChatClick(targetChat.id)
+                            }
+                        },
+                        onFallbackToPin = {}
+                    )
+                }
+            } else null,
+            onForgotPinClick = {
+                pendingUnlockChat = null
+                showForgotPinSheet = true
+            },
+            onPinVerified = {
+                val mode = unlockActionMode
+                pendingUnlockChat = null
+                if (mode == "disable_lock") {
+                    onUnlockChatPeer?.invoke(peerId)
+                } else {
+                    onMarkPeerUnlocked?.invoke(peerId)
+                    onChatClick(targetChat.id)
+                }
+            },
+            onDismiss = { pendingUnlockChat = null }
+        )
+    }
+
+    if (showForgotPinSheet) {
+        com.example.ui.components.ForgotPinSheet(
+            userEmail = userProfile.email,
+            onResetNewPin = { newPin ->
+                showForgotPinSheet = false
+                onSaveMasterPin?.invoke(newPin) {}
+            },
+            onDeletePinAndUnlockAll = {
+                showForgotPinSheet = false
+                onRemoveAllChatLocks?.invoke()
+            },
+            onDismiss = { showForgotPinSheet = false }
+        )
+    }
+
+    pendingDeleteChatTarget?.let { target ->
+        val peerId = resolvePeerIdForChat(target)
+        com.example.ui.components.DeleteChatConfirmSheet(
+            peerName = target.name,
+            hasScheduledMessages = target.id in pendingScheduledChatIds,
+            onConfirmDelete = {
+                pendingDeleteChatTarget = null
+                selectedChatIds.clear()
+                if (onDeleteChatPersisted != null && peerId.isNotBlank()) {
+                    onDeleteChatPersisted(peerId, target.id)
+                } else {
+                    onDeleteChat?.invoke(target.id)
+                }
+            },
+            onDismiss = { pendingDeleteChatTarget = null }
+        )
+    }
+
     viewingDetailChat?.let { targetDetailChat ->
+        val detailPeerId = resolvePeerIdForChat(targetDetailChat)
+        val detailMuteRow = mutedRowByPeerId[detailPeerId.lowercase()]
+        val isDetailMuted = (detailMuteRow != null) ||
+            (targetDetailChat.id == com.example.network.OFFICIAL_CHAT_ID && targetDetailChat.isMuted)
         FullScreenPeepProfileDetailScreen(
             chat = targetDetailChat,
             isDarkMode = isDarkMode,
@@ -838,6 +1477,31 @@ private fun ChatsScreenContent(
                 val id = targetDetailChat.id
                 viewingDetailChat = null
                 onDeleteChat?.invoke(id)
+            },
+            isChatMuted = isDetailMuted,
+            muteSubtitle = detailMuteRow?.formatSubtitle() ?: if (isDetailMuted) "Muted always" else "None",
+            onMuteClick = {
+                if (isDetailMuted) {
+                    if (targetDetailChat.id == com.example.network.OFFICIAL_CHAT_ID) {
+                        onToggleMuteOfficial()
+                    } else {
+                        onUnmuteChatPeer?.invoke(detailPeerId, targetDetailChat.name)
+                    }
+                } else {
+                    pendingMuteChatTarget = targetDetailChat to detailPeerId
+                }
+            }
+        )
+    }
+
+    pendingMuteChatTarget?.let { (targetChat, targetPeerId) ->
+        com.example.ui.components.MuteChatSheet(
+            peerName = targetChat.name,
+            onDismiss = { pendingMuteChatTarget = null },
+            onConfirmMute = { option ->
+                val untilIso = option.computeMutedUntilIso()
+                pendingMuteChatTarget = null
+                onMuteChatPeer?.invoke(targetPeerId, targetChat.name, untilIso)
             }
         )
     }
@@ -882,7 +1546,9 @@ internal fun filterAndSortChats(
     myUserId: String = "",
     searchQuery: String,
     selectedFolder: String,
-    chatFolderAssignments: Map<String, String>
+    chatFolderAssignments: Map<String, String>?,
+    dbFolders: List<com.example.network.ChatFolderRow> = emptyList(),
+    dbFolderMembers: List<com.example.network.ChatFolderMemberRow> = emptyList()
 ): List<ChatThreadEntity> {
     val myHandleNorm = myHandle.removePrefix("@").trim().lowercase()
     val nonEmptiedChats = chats.filter {
@@ -930,20 +1596,30 @@ internal fun filterAndSortChats(
     return when (selectedFolder.lowercase()) {
         "all" -> searchFiltered
         "unread" -> searchFiltered.filter { it.unreadCount > 0 }
-        "groups" -> searchFiltered.filter { it.isGroup }
+        "calls" -> emptyList()
         else -> {
-            val assigned = searchFiltered.map { chat ->
-                val folder = chatFolderAssignments[chat.id] ?: when {
-                    chat.isGroup && (chat.name.contains("work", true) || chat.name.contains("dev", true) || chat.name.contains("office", true) || chat.name.contains("team", true)) -> "Work"
-                    chat.isGroup && (chat.name.contains("family", true) || chat.name.contains("home", true) || chat.name.contains("relatives", true)) -> "Family"
-                    chat.isGroup && (chat.name.contains("community", true) || chat.name.contains("gaborone", true) || chat.name.contains("bw", true) || chat.name.contains("club", true)) -> "Community"
-                    else -> "All"
+            val matchingFolder = dbFolders.firstOrNull { it.name.equals(selectedFolder, ignoreCase = true) }
+            if (matchingFolder != null) {
+                val memberPeerIds = dbFolderMembers.filter { it.folder_id == matchingFolder.id }
+                    .map { it.peer_id.trim().lowercase() }
+                    .toSet()
+                searchFiltered.filter { chat ->
+                    val normPid = com.example.network.resolveFolderPeerId(chat.id, myUserId).lowercase()
+                    normPid in memberPeerIds ||
+                        chat.id.lowercase() in memberPeerIds ||
+                        chat.id.removePrefix("chat_").lowercase() in memberPeerIds ||
+                        chatFolderAssignments?.get(chat.id).equals(selectedFolder, ignoreCase = true)
                 }
-                chat to folder
+            } else {
+                searchFiltered.filter { chat ->
+                    chatFolderAssignments?.get(chat.id).equals(selectedFolder, ignoreCase = true)
+                }
             }
-            assigned.filter { it.second.equals(selectedFolder, ignoreCase = true) }.map { it.first }
         }
-    }
+    }.sortedWith(
+        compareByDescending<ChatThreadEntity> { it.isPinned }
+            .thenByDescending { it.sortOrder }
+    )
 }
 
 @Composable
@@ -992,6 +1668,7 @@ private fun ChatsMainHeaderBar(
     unreadWarningsCount: Int = 0,
     onOpenWarnings: () -> Unit = {}
 ) {
+    val focusManager = LocalFocusManager.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1065,7 +1742,10 @@ private fun ChatsMainHeaderBar(
             }
             Box {
                 IconButton(
-                    onClick = { onShowOverflowChange(true) },
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        onShowOverflowChange(true)
+                    },
                     modifier = Modifier
                         .size(36.dp)
                         .testTag("header_overflow_menu_button")
@@ -1542,100 +2222,27 @@ private fun ChatsFoldersRow(
     customFolders: List<String>,
     selectedFolder: String,
     onSelectFolder: (String) -> Unit,
-    onAddFolderClick: () -> Unit
+    onAddFolderClick: () -> Unit,
+    unreadBadges: Map<String, Int> = emptyMap(),
+    dbFolders: List<com.example.network.ChatFolderRow> = emptyList(),
+    onAddPeepsToFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
+    onEditFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
+    onDeleteFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
+    isDarkMode: Boolean = false
 ) {
-    AnimatedVisibility(
+    MegaChatFoldersRow(
         visible = visible,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut()
-    ) {
-        Column {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("chat_folders_row")
-            ) {
-                items(customFolders.distinct(), key = { folder -> "folder_$folder" }) { folderName ->
-                    val isSelected = selectedFolder.equals(folderName, ignoreCase = true)
-                    Surface(
-                        onClick = { onSelectFolder(folderName) },
-                        color = if (isSelected) DeepPurplePrimary else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.testTag("folder_chip_$folderName")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = when (folderName.lowercase()) {
-                                    "all" -> Icons.Filled.Folder
-                                    "unread" -> Icons.Filled.MarkChatUnread
-                                    "calls" -> Icons.Filled.Call
-                                    "groups" -> Icons.Filled.Groups
-                                    "work" -> Icons.Filled.Work
-                                    "family" -> Icons.Filled.FamilyRestroom
-                                    "community" -> Icons.Filled.Groups
-                                    else -> Icons.Filled.FolderSpecial
-                                },
-                                contentDescription = null,
-                                tint = if (isSelected) Color.White else DeepPurplePrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            val folderStrings = com.example.data.LocalAppLanguage.current.localizedStrings
-                            val folderLabel = when (folderName.lowercase()) {
-                                "all" -> folderStrings.allLabel
-                                "unread" -> folderStrings.unreadLabel
-                                "groups" -> folderStrings.groupsLabel
-                                else -> folderName
-                            }
-                            Text(
-                                text = folderLabel,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                    }
-                }
-                item(key = "add_folder_btn") {
-                    Surface(
-                        onClick = onAddFolderClick,
-                        color = SoftPurpleTint,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.testTag("add_custom_folder_chip")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "Add Folder",
-                                tint = DeepPurplePrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "+ Folder",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = DeepPurplePrimary
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(
-                thickness = 0.6.dp,
-                color = MaterialTheme.colorScheme.outline
-            )
-        }
-    }
+        folderNames = customFolders,
+        selectedFolder = selectedFolder,
+        onSelectFolder = onSelectFolder,
+        onAddFolderClick = onAddFolderClick,
+        unreadBadges = unreadBadges,
+        dbFolders = dbFolders,
+        onAddPeepsToFolder = onAddPeepsToFolder,
+        onEditFolder = onEditFolder,
+        onDeleteFolder = onDeleteFolder,
+        isDarkMode = isDarkMode
+    )
 }
 
 @Composable
@@ -1678,6 +2285,11 @@ private fun ChatsListArea(
     onPendingBlock: (ChatThreadEntity) -> Unit,
     onTogglePinChat: (String) -> Unit,
     onToggleMuteOfficial: () -> Unit = {},
+    mutedRowByPeerId: Map<String, com.example.network.MutedChatRow> = emptyMap(),
+    chatDisappearingRows: List<com.example.network.ChatDisappearingRow> = emptyList(),
+    resolvePeerIdForChat: (ChatThreadEntity) -> String = { it.id.removePrefix("chat_") },
+    onUnmuteChatPeer: ((peerId: String, peerName: String) -> Unit)? = null,
+    onRequestMuteChat: ((ChatThreadEntity, String) -> Unit)? = null,
     onLockChat: (String) -> Unit,
     onDeleteChat: ((String) -> Unit)?,
     onRemoveFromFolder: ((ChatThreadEntity) -> Unit)? = null,
@@ -1685,8 +2297,15 @@ private fun ChatsListArea(
     bannedUntilByUserId: Map<String, String?> = emptyMap(),
     activeCall: ActiveCallState? = null,
     callHistoryRecords: List<CallHistoryItemUi> = emptyList(),
-    onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null
+    onStartCallFromHistory: ((peerId: String, peerName: String, peerHandle: String, peerAvatar: String, isVideo: Boolean) -> Unit)? = null,
+    dbFolders: List<com.example.network.ChatFolderRow> = emptyList(),
+    folderUnreadBadges: Map<String, Int> = emptyMap(),
+    onAddPeepsToFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
+    onEditFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
+    onDeleteFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
+    onAddPeepsClickForEmptyState: (() -> Unit)? = null
 ) {
+    val listFocusManager = LocalFocusManager.current
     val activeStories = remember(stories) {
         val nowMs = System.currentTimeMillis()
         stories.filter { it.isActive && !com.example.data.isStoryExpired(it.expiresAt, nowMs) }
@@ -1795,7 +2414,13 @@ private fun ChatsListArea(
                             customFolders = customFolders,
                             selectedFolder = selectedFolder,
                             onSelectFolder = onSelectFolder,
-                            onAddFolderClick = onAddFolderClick
+                            onAddFolderClick = onAddFolderClick,
+                            unreadBadges = folderUnreadBadges,
+                            dbFolders = dbFolders,
+                            onAddPeepsToFolder = onAddPeepsToFolder,
+                            onEditFolder = onEditFolder,
+                            onDeleteFolder = onDeleteFolder,
+                            isDarkMode = isDarkMode
                         )
                     }
                     items(filteredCalls, key = { item -> "call_hist_${item.id}" }) { callItem ->
@@ -1845,11 +2470,17 @@ private fun ChatsListArea(
         } else if (uniqueFilteredChats.isEmpty()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 ChatsFoldersRow(
-                    visible = selectedFolder != "All",
+                    visible = true,
                     customFolders = customFolders,
                     selectedFolder = selectedFolder,
                     onSelectFolder = onSelectFolder,
-                    onAddFolderClick = onAddFolderClick
+                    onAddFolderClick = onAddFolderClick,
+                    unreadBadges = folderUnreadBadges,
+                    dbFolders = dbFolders,
+                    onAddPeepsToFolder = onAddPeepsToFolder,
+                    onEditFolder = onEditFolder,
+                    onDeleteFolder = onDeleteFolder,
+                    isDarkMode = isDarkMode
                 )
                 EmptyChatsStateView(
                     searchQuery = searchQuery,
@@ -1857,7 +2488,9 @@ private fun ChatsListArea(
                     hasError = chatsLoadError,
                     onNavigateToPeeps = onNavigateToPeeps,
                     onClearSearchOrFilter = onClearFilter,
-                    onRetry = onRefresh
+                    onRetry = onRefresh,
+                    onAddPeepsClick = onAddPeepsClickForEmptyState,
+                    isDarkMode = isDarkMode
                 )
             }
         } else {
@@ -1874,7 +2507,13 @@ private fun ChatsListArea(
                         customFolders = customFolders,
                         selectedFolder = selectedFolder,
                         onSelectFolder = onSelectFolder,
-                        onAddFolderClick = onAddFolderClick
+                        onAddFolderClick = onAddFolderClick,
+                        unreadBadges = folderUnreadBadges,
+                        dbFolders = dbFolders,
+                        onAddPeepsToFolder = onAddPeepsToFolder,
+                        onEditFolder = onEditFolder,
+                        onDeleteFolder = onDeleteFolder,
+                        isDarkMode = isDarkMode
                     )
                 }
                 items(
@@ -1948,6 +2587,13 @@ private fun ChatsListArea(
                                 bannedUntil = bannedUntilByUserId[cleanRowPeerId]
                             )
                         } else null
+                        val rowMutePeerKey = resolvePeerIdForChat(chat)
+                        val isRowMuted = mutedRowByPeerId.containsKey(rowMutePeerKey.lowercase()) ||
+                            (chat.id == com.example.network.OFFICIAL_CHAT_ID && chat.isMuted)
+                        val isRowDisappearing = !chat.isGroup && !isSelfChatRow &&
+                            chat.id != "chat_mega_ai" && !chat.isAiBot &&
+                            userProfile.id.isNotBlank() && rowMutePeerKey.isNotBlank() &&
+                            chatDisappearingRows.any { it.matchesPair(userProfile.id, rowMutePeerKey) && it.isEnabled() }
                         CompactChatRowItem(
                             chat = chat,
                             isSelfChat = isSelfChatRow,
@@ -1958,6 +2604,8 @@ private fun ChatsListArea(
                             typingStatus = typingByChat[chat.id],
                             isDarkMode = isDarkMode,
                             isLocked = isLocked,
+                            isMuted = isRowMuted,
+                            isDisappearingEnabled = isRowDisappearing,
                             hasStoryRing = chatHasStoryRing,
                             isStoryViewed = chatIsStoryViewed,
                             onClick = {
@@ -1979,6 +2627,7 @@ private fun ChatsListArea(
                                         selectedChatIds.add(chat.id)
                                     }
                                 } else {
+                                    listFocusManager.clearFocus(force = true)
                                     onShowContextMenuChange(chat)
                                 }
                             },
@@ -2001,6 +2650,7 @@ private fun ChatsListArea(
                             chat = chat,
                             isSelfChat = isSelfChatRow,
                             isLocked = isLocked,
+                            isMuted = isRowMuted,
                             expanded = showContextMenuFor?.id == chat.id,
                             currentFolder = selectedFolder,
                             onDismiss = { onShowContextMenuChange(null) },
@@ -2018,6 +2668,17 @@ private fun ChatsListArea(
                                 val target = showContextMenuFor ?: chat
                                 onShowContextMenuChange(null)
                                 onTogglePinChat(target.id)
+                            },
+                            onToggleMuteNotifications = {
+                                val target = showContextMenuFor ?: chat
+                                val peerKey = resolvePeerIdForChat(target)
+                                val currentlyMuted = mutedRowByPeerId.containsKey(peerKey.lowercase())
+                                onShowContextMenuChange(null)
+                                if (currentlyMuted) {
+                                    onUnmuteChatPeer?.invoke(peerKey, target.name)
+                                } else {
+                                    onRequestMuteChat?.invoke(target, peerKey)
+                                }
                             },
                             onToggleMuteOfficial = {
                                 onShowContextMenuChange(null)
@@ -2079,12 +2740,14 @@ private fun ChatsRowContextMenu(
     chat: ChatThreadEntity,
     isSelfChat: Boolean = false,
     isLocked: Boolean,
+    isMuted: Boolean = false,
     expanded: Boolean,
     currentFolder: String = "All",
     onDismiss: () -> Unit,
     onViewDetail: () -> Unit,
     onBlockPeep: () -> Unit,
     onTogglePin: () -> Unit,
+    onToggleMuteNotifications: () -> Unit = {},
     onToggleMuteOfficial: () -> Unit = {},
     onLockChat: () -> Unit,
     onDeleteChat: () -> Unit,
@@ -2177,46 +2840,59 @@ private fun ChatsRowContextMenu(
             )
         }
 
-        if (!isLocked) {
-            if (!isMegaAi && !chat.isGroup && !isSelfChat) {
-                DropdownMenuItem(
-                    text = { Text("Block peep") },
-                    leadingIcon = {
-                        Icon(Icons.Filled.Block, contentDescription = null, tint = MissedCallRed)
-                    },
-                    onClick = onBlockPeep,
-                    modifier = Modifier.testTag("chat_context_menu_block_peep")
-                )
-            }
-
+        if (!isMegaAi && !chat.isGroup && !isSelfChat) {
             DropdownMenuItem(
-                text = { Text(if (chat.isPinned) "Unpin chat" else "Pin to top") },
+                text = { Text("Block peep") },
                 leadingIcon = {
-                    Icon(Icons.Filled.PushPin, contentDescription = null, tint = DeepPurplePrimary)
+                    Icon(Icons.Filled.Block, contentDescription = null, tint = MissedCallRed)
                 },
-                onClick = onTogglePin,
-                modifier = Modifier.testTag("chat_context_menu_pin_chat")
+                onClick = onBlockPeep,
+                modifier = Modifier.testTag("chat_context_menu_block_peep")
             )
+        }
 
+        DropdownMenuItem(
+            text = { Text(if (chat.isPinned) "Unpin chat" else "Pin to top") },
+            leadingIcon = {
+                Icon(Icons.Filled.PushPin, contentDescription = null, tint = DeepPurplePrimary)
+            },
+            onClick = onTogglePin,
+            modifier = Modifier.testTag("chat_context_menu_pin_chat")
+        )
+
+        if (!isSelfChat) {
             DropdownMenuItem(
-                text = { Text("Lock chat") },
+                text = { Text(if (isMuted) "Unmute notifications" else "Mute notifications") },
                 leadingIcon = {
-                    Icon(Icons.Filled.Lock, contentDescription = null, tint = DeepPurplePrimary)
+                    Icon(
+                        imageVector = if (isMuted) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary
+                    )
                 },
-                onClick = onLockChat,
-                modifier = Modifier.testTag("chat_context_menu_lock_chat")
+                onClick = onToggleMuteNotifications,
+                modifier = Modifier.testTag("chat_context_menu_mute_chat")
             )
+        }
 
-            if (!isMegaAi && !isSelfChat) {
-                DropdownMenuItem(
-                    text = { Text("Delete chat", color = MissedCallRed) },
-                    leadingIcon = {
-                        Icon(Icons.Filled.Delete, contentDescription = null, tint = MissedCallRed)
-                    },
-                    onClick = onDeleteChat,
-                    modifier = Modifier.testTag("chat_context_menu_delete_chat")
-                )
-            }
+        DropdownMenuItem(
+            text = { Text(if (isLocked) "Unlock chat" else "Lock chat") },
+            leadingIcon = {
+                Icon(Icons.Filled.Lock, contentDescription = null, tint = DeepPurplePrimary)
+            },
+            onClick = onLockChat,
+            modifier = Modifier.testTag("chat_context_menu_lock_chat")
+        )
+
+        if (!isMegaAi && !isSelfChat) {
+            DropdownMenuItem(
+                text = { Text("Delete chat", color = MissedCallRed) },
+                leadingIcon = {
+                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MissedCallRed)
+                },
+                onClick = onDeleteChat,
+                modifier = Modifier.testTag("chat_context_menu_delete_chat")
+            )
         }
     }
 }
@@ -2702,7 +3378,7 @@ private fun ChatsLockPinFullScreenOverlay(
     var isConfirming by remember(targetChatId) { mutableStateOf(false) }
     var isSettingBackup by remember(targetChatId) { mutableStateOf(false) }
     var confirmedPin by remember(targetChatId) { mutableStateOf("") }
-    val selectedQuestion = remember(targetChatId) { "What is your favourite color?" }
+    val selectedQuestion = remember(targetChatId) { "" }
     var securityAnswer by remember(targetChatId) { mutableStateOf("") }
     var errorText by remember(targetChatId) { mutableStateOf<String?>(null) }
 
@@ -2751,7 +3427,7 @@ private fun ChatsLockPinFullScreenOverlay(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = if (isConfirming) "Confirm your PIN" else "Create a 4-digit lock PIN for $targetChatName",
+                        text = if (isConfirming) "Confirm your Chat Lock PIN" else "Create a 4-digit Chat Lock PIN",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (isDarkMode) Color.White else Color(0xFF16103C),
@@ -3012,6 +3688,8 @@ private fun CompactChatRowItem(
     typingStatus: String?,
     isDarkMode: Boolean = com.example.ui.theme.LocalIsDarkTheme.current,
     isLocked: Boolean = false,
+    isMuted: Boolean = false,
+    isDisappearingEnabled: Boolean = false,
     hasStoryRing: Boolean = chat.hasStory,
     isStoryViewed: Boolean = false,
     onClick: () -> Unit,
@@ -3144,6 +3822,15 @@ private fun CompactChatRowItem(
                     isOwnProfileMedia = isSelfChat
                 )
             }
+            if (isDisappearingEnabled && !isLocked) {
+                com.example.ui.components.AvatarDisappearingTimerBadge(
+                    badgeSize = 18.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 2.dp, y = 2.dp)
+                        .zIndex(5f)
+                )
+            }
             if (selectionCountLabel != null) {
                 Surface(
                     color = DeepPurplePrimary,
@@ -3274,14 +3961,29 @@ private fun CompactChatRowItem(
                             .testTag("chat_list_thinking_dots_${chat.id}")
                     )
                 } else {
-                    Text(
-                        text = formattedChatListTimestamp,
-                        fontSize = 12.sp,
-                        fontWeight = if (chat.unreadCount > 0) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (chat.unreadCount > 0) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.testTag("chat_list_timestamp_${chat.id}")
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isMuted) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsOff,
+                                contentDescription = "Muted",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .testTag("chat_list_muted_icon_${chat.id}")
+                            )
+                        }
+                        Text(
+                            text = formattedChatListTimestamp,
+                            fontSize = 12.sp,
+                            fontWeight = if (chat.unreadCount > 0 && !isMuted) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (chat.unreadCount > 0 && !isMuted) DeepPurplePrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("chat_list_timestamp_${chat.id}")
+                        )
+                    }
                 }
             }
 
@@ -3298,8 +4000,15 @@ private fun CompactChatRowItem(
                     modifier = Modifier.weight(1f)
                 ) {
                     if (isLocked) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Locked",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "🔒 Chat locked • Tap to enter PIN",
+                            text = "Chat locked • Tap to unlock",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = DeepPurplePrimary,
@@ -3834,12 +4543,13 @@ private fun CompactChatRowItem(
                             )
                         }
                         if (showUnreadBadge) {
+                            val mutedBadgeBg = if (isDarkMode) Color(0xFF514B63) else Color(0xFF9C95B0)
                             Box(
                                 modifier = Modifier
                                     .height(17.dp)
                                     .widthIn(min = 17.dp)
                                     .clip(CircleShape)
-                                    .background(DeepPurplePrimary)
+                                    .background(if (isMuted) mutedBadgeBg else DeepPurplePrimary)
                                     .padding(horizontal = if (chat.unreadCount > 9) 5.dp else 0.dp)
                                     .testTag("chat_unread_badge_${chat.id}"),
                                 contentAlignment = Alignment.Center
@@ -4768,124 +5478,20 @@ fun EmptyChatsStateView(
     hasError: Boolean = false,
     onNavigateToPeeps: () -> Unit,
     onClearSearchOrFilter: () -> Unit,
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    onAddPeepsClick: (() -> Unit)? = null,
+    isDarkMode: Boolean = false
 ) {
-    val isFiltering = searchQuery.isNotBlank() || selectedFolder != "All"
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 24.dp)
-            .testTag("chats_empty_state"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        // Soft Purple Circular Container with Speech Bubble Icon
-        Box(
-            modifier = Modifier
-                .size(96.dp)
-                .clip(CircleShape)
-                .background(DeepPurplePrimary.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = if (searchQuery.isNotBlank()) Icons.Filled.SearchOff else Icons.Filled.Forum,
-                contentDescription = null,
-                tint = DeepPurplePrimary,
-                modifier = Modifier.size(46.dp)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Title Text
-        Text(
-            text = when {
-                searchQuery.isNotBlank() -> "No chats matching \"$searchQuery\""
-                selectedFolder != "All" -> "No chats in $selectedFolder"
-                else -> "No chats yet!"
-            },
-            fontSize = 19.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Friendly Subtitle Text
-        Text(
-            text = when {
-                searchQuery.isNotBlank() -> "Try searching for a different contact name or handle."
-                selectedFolder != "All" -> "You can assign chats to the $selectedFolder folder or start a new conversation."
-                hasError -> "Could not load your conversations. Check your connection and tap Retry."
-                else -> "Start a new conversation or select any peep to chat with across Botswana & beyond! 🇧🇼✨"
-            },
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            lineHeight = 20.sp
-        )
-
-        Spacer(modifier = Modifier.height(24.dp))
-
-        // Primary Action Button: Start New conversation
-        Button(
-            onClick = onNavigateToPeeps,
-            colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier
-                .height(48.dp)
-                .testTag("empty_state_start_chat_button")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.AddComment,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Start New conversation",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedButton(
-            onClick = onRetry,
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier
-                .height(44.dp)
-                .testTag("empty_state_retry_button")
-        ) {
-            Text(
-                text = "Retry",
-                color = DeepPurplePrimary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp
-            )
-        }
-
-        if (isFiltering) {
-            Spacer(modifier = Modifier.height(12.dp))
-            TextButton(
-                onClick = onClearSearchOrFilter,
-                modifier = Modifier.testTag("empty_state_clear_filter_button")
-            ) {
-                Text(
-                    text = "Clear Filter / Search",
-                    color = DeepPurplePrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
-                )
-            }
-        }
-    }
+    CleanEmptyFolderStateView(
+        folderName = selectedFolder,
+        searchQuery = searchQuery,
+        hasError = hasError,
+        onAddPeepsClick = { onAddPeepsClick?.invoke() },
+        onNavigateToPeeps = onNavigateToPeeps,
+        onRetry = onRetry,
+        onClearFilter = onClearSearchOrFilter,
+        isDarkMode = isDarkMode
+    )
 }
 
 @Composable

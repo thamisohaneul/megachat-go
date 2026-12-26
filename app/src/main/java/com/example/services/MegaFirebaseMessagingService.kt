@@ -655,28 +655,61 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         if (effectiveBody.isNotBlank()) {
+            val isChatPushEffective = isChatPush && !isVerificationRelatedPush
+            val isLockedChat = isChatPushEffective && (
+                fcmData["is_locked"]?.trim()?.equals("true", ignoreCase = true) == true ||
+                    fcmData["is_chat_locked"]?.trim()?.equals("true", ignoreCase = true) == true
+                )
+            if (isChatPushEffective && peerUserId.isNotBlank() && currentUserIdForChat.isNotBlank() &&
+                com.example.network.MutedChatsCache.isPeerMuted(applicationContext, currentUserIdForChat, peerUserId)
+            ) {
+                Log.d(TAG, "Suppressing notification for muted peer=$peerUserId")
+                return
+            }
+            val notificationTag = fcmData["tag"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (isChatPushEffective && peerUserId.isNotBlank()) "message_$peerUserId" else null
+            val chatActionSpecs = if (isChatPushEffective && !isLockedChat) {
+                listOf(
+                    MegaNotificationHelper.PushActionSpec(
+                        id = "reply",
+                        title = action1.ifBlank { "Reply" }
+                    ),
+                    MegaNotificationHelper.PushActionSpec(
+                        id = "mark_read",
+                        title = action2.ifBlank { "Mark as read" }
+                    ),
+                    MegaNotificationHelper.PushActionSpec(
+                        id = "mute",
+                        title = action3.ifBlank { "Mute" }
+                    )
+                )
+            } else {
+                parsedDataActions
+            }
             val builder = MegaNotificationHelper.buildFcmSystemMessageNotification(
                 context = applicationContext,
                 senderName = effectiveTitle,
                 messageText = effectiveBody,
                 chatId = if (isVerificationRelatedPush) null else chatId,
                 messageId = messageId,
-                senderAvatar = senderAvatar,
+                senderAvatar = if (isLockedChat) "" else senderAvatar,
                 peerUserId = peerUserId,
                 linkUrl = effectiveLinkUrl,
                 type = type,
                 targetId = targetId,
                 msgType = msgType,
                 postId = postId,
-                action1 = action1,
-                action2 = action2,
-                action3 = action3,
-                mediaUrl = mediaUrl,
+                action1 = if (isChatPushEffective) action1.ifBlank { "Reply" } else action1,
+                action2 = if (isChatPushEffective) action2.ifBlank { "Mark as read" } else action2,
+                action3 = if (isChatPushEffective) action3.ifBlank { "Mute" } else action3,
+                mediaUrl = if (isLockedChat) "" else mediaUrl,
                 notificationId = notificationId,
                 isGroup = isGroup,
-                recordInHistory = !isVerificationRelatedPush,
-                dataActions = parsedDataActions,
-                chatThumbnail = thumbUrl
+                recordInHistory = !isVerificationRelatedPush && !isLockedChat,
+                dataActions = chatActionSpecs,
+                chatThumbnail = if (isLockedChat) "" else thumbUrl,
+                notificationTag = notificationTag,
+                isLockedChat = isLockedChat
             )
 
             try {
@@ -689,7 +722,12 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
                     true
                 }
                 if (hasPermission) {
-                    NotificationManagerCompat.from(this).notify(notificationId, builder.build())
+                    val mgr = NotificationManagerCompat.from(this)
+                    if (!notificationTag.isNullOrBlank()) {
+                        mgr.notify(notificationTag, notificationId, builder.build())
+                    } else {
+                        mgr.notify(notificationId, builder.build())
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error posting notification: ${e.message}")

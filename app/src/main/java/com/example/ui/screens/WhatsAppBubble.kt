@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
@@ -1017,24 +1018,32 @@ fun WhatsAppBubble(
                         val isReplyToViewOnce = repliedTargetMsg?.isViewOnce == true ||
                             message.replyToPreview?.trim()?.equals("Sent a view once message", ignoreCase = true) == true ||
                             message.replyToPreview?.trim()?.equals("View once", ignoreCase = true) == true
-                        val rawReplyPreview = if (isReplyToViewOnce) {
-                            "View once"
-                        } else {
-                            message.replyToPreview?.takeIf { it.isNotBlank() }
-                                ?: repliedTargetMsg?.let { t ->
-                                    val isVidNote = t.mediaType == "VIDEO_NOTE"
-                                    val isVid = !isVidNote && (t.mediaType == "VIDEO" || repliedMedia.any { it.type == "video" })
-                                    val isAud = t.mediaType == "VOICE_NOTE"
-                                    val isImg = !isVidNote && !isVid && (t.mediaType == "IMAGE" || t.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty())
-                                    when {
-                                        isVidNote -> "Video note (${t.mediaSubtitle.ifBlank { "00:05" }})"
-                                        isAud -> "Voice note (${t.mediaSubtitle.ifBlank { "0:05" }})"
-                                        isVid -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
-                                        isImg -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Photo", true) } ?: "Photo"
-                                        else -> t.text
+                        val isReplyToDisappeared = !isReplyToViewOnce &&
+                            !message.replyToId.isNullOrBlank() &&
+                            repliedTargetMsg == null &&
+                            !message.replyToPreview.isNullOrBlank() &&
+                            message.replyToPreview.contains("disappeared", ignoreCase = true)
+                        val rawReplyPreview = when {
+                            isReplyToViewOnce -> "View once"
+                            isReplyToDisappeared -> "Original message disappeared"
+                            else -> {
+                                message.replyToPreview?.takeIf { it.isNotBlank() }
+                                    ?: repliedTargetMsg?.let { t ->
+                                        val isVidNote = t.mediaType == "VIDEO_NOTE"
+                                        val isVid = !isVidNote && (t.mediaType == "VIDEO" || repliedMedia.any { it.type == "video" })
+                                        val isAud = t.mediaType == "VOICE_NOTE"
+                                        val isImg = !isVidNote && !isVid && (t.mediaType == "IMAGE" || t.mediaType == "CAROUSEL" || repliedMedia.isNotEmpty())
+                                        when {
+                                            t.expiresAt != null && com.example.network.isMessageExpiredAt(t.expiresAt) -> "Original message disappeared"
+                                            isVidNote -> "Video note (${t.mediaSubtitle.ifBlank { "00:05" }})"
+                                            isAud -> "Voice note (${t.mediaSubtitle.ifBlank { "0:05" }})"
+                                            isVid -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Video", true) } ?: "Video"
+                                            isImg -> t.text.trim().takeIf { it.isNotBlank() && !it.equals("Photo", true) } ?: "Photo"
+                                            else -> t.text
+                                        }
                                     }
-                                }
-                                ?: ""
+                                    ?: "Original message disappeared"
+                            }
                         }
                         val replyHasVideoEmoji = !isReplyToViewOnce && (
                             rawReplyPreview.contains("🎥") || rawReplyPreview.contains("📹") ||
@@ -1387,6 +1396,17 @@ fun WhatsAppBubble(
                                     )
                                 }
                                 // Timestamp only (NO ticks on call bubbles!)
+                                if (message.isKept && !message.isViewOnce && !isDeleted) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bookmark,
+                                        contentDescription = "Kept message",
+                                        tint = if (isMine) Color.White.copy(alpha = 0.92f) else DeepPurplePrimary,
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .testTag("chat_kept_bookmark_${message.id}")
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                }
                                 Text(
                                     text = bubbleTimeStr,
                                     fontSize = 11.sp,
@@ -1424,6 +1444,7 @@ fun WhatsAppBubble(
                             deliveredAt = message.deliveredAt,
                             isMsgTemp = isMsgTemp,
                             isEdited = message.isEdited && !isDeleted,
+                            isKept = message.isKept && !message.isViewOnce && !isDeleted,
                             receiverIsOnline = receiverIsOnline,
                             showTicksOnOverlay = !shouldShowText && !isDeleted,
                             onDownloadMedia = onDownloadMedia,
@@ -1557,6 +1578,17 @@ fun WhatsAppBubble(
                                         modifier = Modifier.testTag("chat_edited_label_${message.id}")
                                     )
                                 }
+                                if (message.isKept && !message.isViewOnce && !isDeleted) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bookmark,
+                                        contentDescription = "Kept message",
+                                        tint = if (isMine) Color.White.copy(alpha = 0.92f) else DeepPurplePrimary,
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .testTag("chat_kept_bookmark_${message.id}")
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                }
                                 Text(
                                     text = bubbleTimeStr,
                                     fontSize = 10.sp,
@@ -1644,6 +1676,7 @@ fun ChatMediaCollage(
     deliveredAt: String? = null,
     isMsgTemp: Boolean = false,
     isEdited: Boolean = false,
+    isKept: Boolean = false,
     receiverIsOnline: Boolean = false,
     showTicksOnOverlay: Boolean = false,
     onDownloadMedia: ((String) -> Unit)? = null,
@@ -1901,6 +1934,15 @@ fun ChatMediaCollage(
                         }
                     }
                     if (showTicksOnOverlay && overlayTimeText.isNotBlank()) {
+                        if (isKept) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmark,
+                                contentDescription = "Kept message",
+                                tint = Color.White.copy(alpha = 0.94f),
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                        }
                         if (isEdited) {
                             Text(
                                 text = "(Edited) ",

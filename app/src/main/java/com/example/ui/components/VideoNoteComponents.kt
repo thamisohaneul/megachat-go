@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -95,12 +96,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -196,6 +202,8 @@ fun VideoNoteRecordingOverlay(
     var cameraErrorText by remember { mutableStateOf<String?>(null) }
     var isViewOnceSelected by remember { mutableStateOf(false) }
     var showHoldScheduleMenu by remember { mutableStateOf(false) }
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var sendButtonBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var wasLockedModeUsed by remember { mutableStateOf(isLocked) }
     LaunchedEffect(isLocked) {
         if (isLocked) wasLockedModeUsed = true
@@ -522,6 +530,7 @@ fun VideoNoteRecordingOverlay(
         modifier = modifier
             .fillMaxSize()
             .background(bgColor)
+            .onGloballyPositioned { rootOriginInWindow = it.positionInWindow() }
             .pointerInput(Unit) {
                 detectTapGestures { }
             }
@@ -744,7 +753,11 @@ fun VideoNoteRecordingOverlay(
                             }
                         }
 
-                        Box {
+                        Box(
+                            modifier = Modifier.onGloballyPositioned {
+                                sendButtonBoundsInWindow = it.boundsInWindow()
+                            }
+                        ) {
                             Surface(
                                 color = accentColor,
                                 shape = CircleShape,
@@ -771,16 +784,6 @@ fun VideoNoteRecordingOverlay(
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                            }
-                            if (supportsViewOnceAndSchedule && wasLockedModeUsed) {
-                                ScheduleOnlyFloatingMenu(
-                                    visible = showHoldScheduleMenu,
-                                    isDarkMode = isDarkMode,
-                                    accentColor = accentColor,
-                                    yOffsetDp = (-116).dp,
-                                    onDismiss = { showHoldScheduleMenu = false },
-                                    onSelectSchedule = { triggerSend(scheduleRequested = true) }
-                                )
                             }
                         }
                     } else if (isLocked) {
@@ -856,7 +859,11 @@ fun VideoNoteRecordingOverlay(
                             modifier = Modifier.weight(1f)
                         )
 
-                        Box {
+                        Box(
+                            modifier = Modifier.onGloballyPositioned {
+                                sendButtonBoundsInWindow = it.boundsInWindow()
+                            }
+                        ) {
                             Surface(
                                 color = accentColor,
                                 shape = CircleShape,
@@ -883,16 +890,6 @@ fun VideoNoteRecordingOverlay(
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                            }
-                            if (supportsViewOnceAndSchedule) {
-                                ScheduleOnlyFloatingMenu(
-                                    visible = showHoldScheduleMenu,
-                                    isDarkMode = isDarkMode,
-                                    accentColor = accentColor,
-                                    yOffsetDp = (-116).dp,
-                                    onDismiss = { showHoldScheduleMenu = false },
-                                    onSelectSchedule = { triggerSend(scheduleRequested = true) }
-                                )
                             }
                         }
                     } else {
@@ -954,6 +951,19 @@ fun VideoNoteRecordingOverlay(
                     }
                 }
             }
+        }
+
+        if (supportsViewOnceAndSchedule && (isLocked || (isCompletedAt60s && wasLockedModeUsed))) {
+            ScheduleOnlyFloatingMenuOverlay(
+                visible = showHoldScheduleMenu,
+                anchorBoundsInWindow = sendButtonBoundsInWindow,
+                rootOriginInWindow = rootOriginInWindow,
+                isDarkMode = isDarkMode,
+                accentColor = accentColor,
+                gapDp = 12.dp,
+                onDismiss = { showHoldScheduleMenu = false },
+                onSelectSchedule = { triggerSend(scheduleRequested = true) }
+            )
         }
     }
 }
@@ -1559,6 +1569,15 @@ fun VideoNoteBubbleRow(
                         .padding(top = 4.dp, start = 6.dp, end = 6.dp)
                         .testTag("video_note_outside_timestamp_${message.id}")
                 ) {
+                    if (message.isKept && !message.isViewOnce && !message.isDeleted) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmark,
+                            contentDescription = "Kept message",
+                            tint = Color(0xFF5B21B6),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                    }
                     Text(
                         text = message.timestampText,
                         color = timestampOutsideColor,

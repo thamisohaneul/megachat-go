@@ -151,6 +151,7 @@ fun SettingsScreen(
     onOfficialProfileUpdated: (com.example.network.OfficialProfile) -> Unit = {},
     onOfficialSettingsUpdated: (com.example.network.OfficialSettings) -> Unit = {},
     onOpenOfficialChat: (() -> Unit)? = null,
+    onChangePassword: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -271,6 +272,7 @@ fun SettingsScreen(
         AccountSettingsScreen(
             profile = profile,
             onOpenAuthScreen = onOpenAuthScreen,
+            onChangePassword = onChangePassword,
             onBack = { showInlineAccountSettings = false }
         )
         return

@@ -218,7 +218,10 @@ data class SupabaseMessageRow(
     val view_once_opened_by: String? = null,
     val scheduled_for: String? = null,
     val is_scheduled: Boolean? = false,
-    val scheduled_sent_at: String? = null
+    val scheduled_sent_at: String? = null,
+    val expires_at: String? = null,
+    val kept_at: String? = null,
+    val kept_by: String? = null
 )
 
 @Serializable
@@ -4217,7 +4220,10 @@ object SupabaseClient {
                 view_once_opened_by = obj.optString("view_once_opened_by")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
                 scheduled_for = obj.optString("scheduled_for")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
                 is_scheduled = obj.optBool("is_scheduled", false),
-                scheduled_sent_at = obj.optString("scheduled_sent_at")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                scheduled_sent_at = obj.optString("scheduled_sent_at")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                expires_at = obj.optString("expires_at")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                kept_at = obj.optString("kept_at")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) },
+                kept_by = obj.optString("kept_by")?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             )
         } catch (e: Exception) {
             Log.w("MEGA_MESSAGES", "Skipping malformed message row: ${e.message}")
@@ -7918,6 +7924,90 @@ object SupabaseClient {
                     Log.e("MEGA_STORAGE", "Remove exception for $bucket ($cleanPaths): ${e.message}", e)
                 }.getOrDefault(false)
             } ?: false
+        }
+
+        suspend fun downloadBytes(
+            path: String,
+            onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null
+        ): Result<ByteArray> = withContext(Dispatchers.IO) {
+            if (!isConfigured()) return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+            lastStorageError = null
+            ensureValidAccessToken(forceRefresh = false)
+            val baseUrl = Supabase.supabaseUrl.trimEnd('/')
+            val anonKey = Supabase.supabaseKey
+            val cleanPath = path.trimStart('/')
+            val objectUrl = "$baseUrl/storage/v1/object/authenticated/$bucket/$cleanPath"
+            val client = OkHttpClient.Builder()
+                .connectTimeout(20_000, TimeUnit.MILLISECONDS)
+                .writeTimeout(60_000, TimeUnit.MILLISECONDS)
+                .readTimeout(180_000, TimeUnit.MILLISECONDS)
+                .build()
+
+            fun executeDownload(authToken: String, url: String): Triple<Int, ByteArray?, String?> {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey)
+                    .header("Authorization", "Bearer $authToken")
+                    .get()
+                    .build()
+                return client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val err = response.body?.string()
+                        return@use Triple(response.code, null, err)
+                    }
+                    val body = response.body ?: return@use Triple(500, null, "Empty response body")
+                    val total = body.contentLength().coerceAtLeast(0L)
+                    val baos = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var readTotal = 0L
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            baos.write(buf, 0, n)
+                            readTotal += n
+                            onProgress?.invoke(readTotal, total)
+                        }
+                    }
+                    val bytes = baos.toByteArray()
+                    appContextRef?.let { ctx ->
+                        com.example.cache.LocalStorageAndNetworkManager.recordReceivedBytes(
+                            ctx,
+                            bytes.size.toLong(),
+                            com.example.cache.TrafficCategory.MEDIA
+                        )
+                    }
+                    Triple(response.code, bytes, null)
+                }
+            }
+
+            runCatching {
+                val firstToken = currentAccessToken ?: anonKey
+                var (code, bytes, err) = executeDownload(firstToken, objectUrl)
+                if (code == 401 || code == 403) {
+                    val refreshed = ensureValidAccessToken(forceRefresh = true)
+                    if (!refreshed.isNullOrBlank() && refreshed != firstToken) {
+                        val retry = executeDownload(refreshed, objectUrl)
+                        code = retry.first
+                        bytes = retry.second
+                        err = retry.third
+                    }
+                }
+                if (code == 404 || code == 400) {
+                    val fallbackUrl = "$baseUrl/storage/v1/object/$bucket/$cleanPath"
+                    val token = currentAccessToken ?: anonKey
+                    val fb = executeDownload(token, fallbackUrl)
+                    code = fb.first
+                    bytes = fb.second
+                    err = fb.third
+                }
+                if (code in 200..299 && bytes != null) {
+                    bytes
+                } else {
+                    lastStorageError = "$code:${err.orEmpty()}"
+                    error("Storage download failed ($code): ${err.orEmpty()}")
+                }
+            }
         }
 
         fun publicUrl(path: String): String {
