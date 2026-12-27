@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MegaChat Go Orbit Invite</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#17082e;color:#fff;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+.card{max-width:430px;width:100%;background:#24103f;border:1px solid #5b21b6;border-radius:28px;padding:28px;text-align:center}
+.logo{width:76px;height:76px;margin:auto;border-radius:22px;background:linear-gradient(135deg,#7c3aed,#2563eb);display:flex;align-items:center;justify-content:center;font-size:38px}
+.pill{display:inline-block;background:#4c1d95;padding:7px 14px;border-radius:999px;font-weight:700;margin:12px}
+.code{background:#0f0520;border:1px dashed #8b5cf6;border-radius:14px;padding:13px;word-break:break-all;font-family:monospace}
+button,a{display:block;width:100%;padding:16px;margin-top:12px;border-radius:16px;border:0;font-size:17px;font-weight:800;text-decoration:none;box-sizing:border-box}
+.open{background:linear-gradient(90deg,#7c3aed,#2563eb);color:#fff}
+.install{background:#fff;color:#2e1065}
+.copy{background:transparent;color:#fff;border:1px solid #8b5cf6}
+.small{opacity:.8;font-size:13px;line-height:1.45}
+</style>
+</head>
+<body>
+<main class="card">
+<div class="logo">◎</div>
+<h1>MegaChat Go Orbit</h1>
+<p id="msg">You are invited to watch, listen or look together, synced live.</p>
+<div class="pill" id="type">Orbit Invite</div>
+<div class="code" id="code">No code found</div>
+<button class="open" onclick="openApp()">Open in MegaChat Go</button>
+<a class="install" href="https://github.com/thamisohaneul/megachat-go/releases/latest">Install MegaChat Go</a>
+<button class="copy" id="copyBtn" onclick="copyCode()">Copy invite code</button>
+<p class="small" id="hint">If the app does not open, install it first, then paste this code in Join Orbit.</p>
+</main>
+<script>
+var code=(new URLSearchParams(location.search).get('code')||'').trim();
+if(code)document.getElementById('code').textContent=code;
+if(code.indexOf('orb_p_')===0){
+  document.getElementById('type').textContent='Private Orbit';
+  document.getElementById('msg').textContent='Private Orbit invite for one invited person only.';
+  document.getElementById('hint').textContent='Sign in with the invited account, then paste this code in Join Orbit.';
+}
+if(code.indexOf('orb_o_')===0){
+  document.getElementById('type').textContent='Open Orbit';
+  document.getElementById('msg').textContent='Join this Open Orbit live together.';
+}
+function openApp(){
+  if(!code){alert('Invite code missing');return;}
+  location.href='megachat-go://orbit/'+encodeURIComponent(code);
+}
+function copyCode(){
+  if(navigator.clipboard){
+    navigator.clipboard.writeText(code);
+    document.getElementById('copyBtn').textContent='Copied';
+  }else{
+    prompt('Copy invite code',code);
+  }
+}
+if(code)setTimeout(openApp,600);
+</script>
+</body>
+</html>
