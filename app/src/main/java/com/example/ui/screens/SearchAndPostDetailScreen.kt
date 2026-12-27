@@ -246,11 +246,25 @@ fun buildHighlightedPostText(
     text: String,
     baseColor: Color,
     highlightColor: Color = Color(0xFF3B82F6),
-    isOwn: Boolean = false
+    isOwn: Boolean = false,
+    formatMarkdown: Boolean = true
 ): AnnotatedString {
+    val linkColor = if (isOwn) Color(0xFFE9D5FF) else DeepPurplePrimary
+    val hashtagColor = if (isOwn) Color(0xFF93C5FD) else Color(0xFF3B82F6)
+    if (formatMarkdown) {
+        return com.example.ui.components.buildMegaRichAnnotatedText(
+            text = text,
+            baseColor = baseColor,
+            linkColor = linkColor,
+            mentionColor = highlightColor,
+            mentionFontWeight = FontWeight.Medium,
+            hashtagColor = hashtagColor,
+            useLinkAnnotations = false,
+            emitClickableCombinedTag = true
+        )
+    }
     val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
     val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_.]+)""")
-    val linkColor = if (isOwn) Color(0xFFE9D5FF) else DeepPurplePrimary
 
     return buildAnnotatedString {
         var lastIndex = 0
@@ -392,7 +406,8 @@ class DeepPurpleMentionVisualTransformation(
         val annotated = buildHighlightedPostText(
             text = text.text,
             baseColor = baseColor,
-            highlightColor = highlightColor
+            highlightColor = highlightColor,
+            formatMarkdown = false
         )
         return TransformedText(annotated, OffsetMapping.Identity)
     }
@@ -1529,12 +1544,19 @@ fun MegaPostCard(
 
             // Post Media (Photos/Videos Carousel)
             if (hasMedia) {
+                val currentPostIsLiked by rememberUpdatedState(post.isLiked)
+                val currentPostOnLike by rememberUpdatedState(onLike)
                 Spacer(modifier = Modifier.height(10.dp))
                 com.example.ui.components.PostMedia(
                     entity = post,
                     modifier = Modifier.fillMaxWidth(),
                     onPhotoClick = onPhotoClick ?: { onOpenPost() },
                     onVideoClick = onVideoClick ?: { onOpenPost() },
+                    onDoubleTapLike = {
+                        if (!currentPostIsLiked) {
+                            currentPostOnLike()
+                        }
+                    },
                     isUpdatesFeed = isUpdatesFeed,
                     isAutoplay = isAutoplay,
                     showDotsInternal = true
@@ -2830,6 +2852,8 @@ fun MegaPostDetailScreen(
     onToggleLikeComment: ((commentId: String) -> Unit)? = null,
     onSharePost: () -> Unit = {},
     onDeletePost: (() -> Unit)? = null,
+    onRepostPost: ((UpdatePostEntity) -> Unit)? = null,
+    onAddToStory: ((UpdatePostEntity) -> Unit)? = null,
     onOpenAuthorProfile: (PeepEntity) -> Unit = {},
     highlightedCommentId: String? = null,
     autoFocusCommentInput: Boolean = false,
@@ -2902,6 +2926,7 @@ fun MegaPostDetailScreen(
     var selectedCommentIdForMenu by remember(post.id) { mutableStateOf<String?>(null) }
     var commentIdPendingDelete by remember(post.id) { mutableStateOf<String?>(null) }
     var showDeletePostConfirmDialog by remember(post.id) { mutableStateOf(false) }
+    var pendingDetailMenuAction by remember(post.id) { mutableStateOf<String?>(null) } // "REPOST", "ADD_TO_STORY"
     var showDetailReportPostSheet by remember(post.id) { mutableStateOf(false) }
     var reportingCommentTarget by remember(post.id) { mutableStateOf<Triple<String, String?, String>?>(null) }
     var editingCommentId by remember(post.id) { mutableStateOf<String?>(null) }
@@ -3022,6 +3047,61 @@ fun MegaPostDetailScreen(
         )
     }
 
+    if (pendingDetailMenuAction != null) {
+        val dialogStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+        val dialogQuestion = when (pendingDetailMenuAction) {
+            "REPOST" -> if (effectiveIsReposted) "Are you sure you want to remove your repost ?" else "Are you sure you want to repost this post ?"
+            else -> "Are you sure you want to add this post to your story ?"
+        }
+        val confirmButtonLabel = when (pendingDetailMenuAction) {
+            "REPOST" -> if (effectiveIsReposted) dialogStrings.removeRepostLabel else dialogStrings.repostLabel
+            else -> dialogStrings.addToStoryLabel
+        }
+        AlertDialog(
+            onDismissRequest = { pendingDetailMenuAction = null },
+            title = {
+                Text(
+                    text = "Confirm Action",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Text(
+                    text = dialogQuestion,
+                    fontSize = 14.sp,
+                    modifier = Modifier.testTag("post_detail_action_confirmation_text")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val action = pendingDetailMenuAction
+                        pendingDetailMenuAction = null
+                        if (action == "REPOST") {
+                            (onRepostPost ?: { target -> megaViewModel.repostUpdatePost(target) })(post)
+                        } else if (action == "ADD_TO_STORY") {
+                            (onAddToStory ?: { target -> megaViewModel.sharePostToStory(target) })(post)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
+                    modifier = Modifier.testTag("post_detail_action_confirm_yes")
+                ) {
+                    Text(confirmButtonLabel, color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDetailMenuAction = null },
+                    modifier = Modifier.testTag("post_detail_action_confirm_no")
+                ) {
+                    Text(dialogStrings.cancelLabel)
+                }
+            },
+            modifier = Modifier.testTag("post_detail_action_confirm_dialog")
+        )
+    }
+
     if (showDetailReportPostSheet) {
         val reportEvidence = remember(post.id, post.contentText) {
             kotlinx.serialization.json.buildJsonObject {
@@ -3116,7 +3196,8 @@ fun MegaPostDetailScreen(
         if (raw.startsWith("@")) raw else "@$raw"
     }
 
-    val isSelfPost = formattedAuthorHandle.equals(userProfile.handle, ignoreCase = true) ||
+    val isSelfPost = (userProfile.id.isNotBlank() && post.adminId.equals(userProfile.id, ignoreCase = true)) ||
+        formattedAuthorHandle.equals(userProfile.handle, ignoreCase = true) ||
         post.authorName.equals(userProfile.name, ignoreCase = true)
     val matchedAuthorPeep = remember(peeps, post, userProfile, isSelfPost) {
         if (isSelfPost) {
@@ -3387,20 +3468,21 @@ fun MegaPostDetailScreen(
                         )
                     }
 
-                    if (post.contentText.isNotBlank() || onDeletePost != null) {
+                    run {
                         var showDetailMoreMenu by remember { mutableStateOf(false) }
+                        val localizedDetailStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+                        val menuAccentPurple = Color(0xFF5B21B6)
                         Box {
                             IconButton(
                                 onClick = { showDetailMoreMenu = true },
                                 modifier = Modifier
-                                    .size(34.dp)
                                     .offset(x = 8.dp)
                                     .testTag("post_detail_more_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.MoreVert,
                                     contentDescription = "More post options",
-                                    tint = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else Color(0xFF5B21B6),
+                                    tint = if (com.example.ui.theme.LocalIsDarkTheme.current) Color.White else menuAccentPurple,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -3409,17 +3491,89 @@ fun MegaPostDetailScreen(
                                 onDismissRequest = { showDetailMoreMenu = false },
                                 modifier = Modifier.testTag("post_detail_menu_dropdown")
                             ) {
+                                if (onDeletePost != null && isSelfPost) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFEF4444),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = localizedDetailStrings.deletePostLabel,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFFEF4444)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            showDetailMoreMenu = false
+                                            showDeletePostConfirmDialog = true
+                                        },
+                                        modifier = Modifier.testTag("post_detail_menu_delete_post")
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Repeat,
+                                                contentDescription = null,
+                                                tint = menuAccentPurple,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (effectiveIsReposted) localizedDetailStrings.removeRepostLabel else localizedDetailStrings.repostLabel,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showDetailMoreMenu = false
+                                        pendingDetailMenuAction = "REPOST"
+                                    },
+                                    modifier = Modifier.testTag("post_detail_menu_repost")
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesomeMotion,
+                                                contentDescription = null,
+                                                tint = menuAccentPurple,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = localizedDetailStrings.addToStoryLabel,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        showDetailMoreMenu = false
+                                        pendingDetailMenuAction = "ADD_TO_STORY"
+                                    },
+                                    modifier = Modifier.testTag("post_detail_menu_add_to_story")
+                                )
                                 DropdownMenuItem(
                                     text = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(
                                                 imageVector = Icons.Filled.Link,
                                                 contentDescription = null,
-                                                tint = DeepPurplePrimary,
+                                                tint = menuAccentPurple,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Copy link", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(localizedDetailStrings.copyLinkLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     },
                                     onClick = {
@@ -3440,11 +3594,11 @@ fun MegaPostDetailScreen(
                                                 Icon(
                                                     imageVector = Icons.Filled.ContentCopy,
                                                     contentDescription = null,
-                                                    tint = DeepPurplePrimary,
+                                                    tint = menuAccentPurple,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(8.dp))
-                                                Text("Copy text", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(localizedDetailStrings.copyTextLabel, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         },
                                         onClick = {
@@ -3452,7 +3606,7 @@ fun MegaPostDetailScreen(
                                             copyDetailPostTextAction()
                                         },
                                         modifier = Modifier.testTag("post_detail_menu_copy_text")
-                                )
+                                    )
                                 }
                                 if (!isSelfPost) {
                                     DropdownMenuItem(
@@ -3478,32 +3632,6 @@ fun MegaPostDetailScreen(
                                             showDetailReportPostSheet = true
                                         },
                                         modifier = Modifier.testTag("post_detail_menu_report_post")
-                                    )
-                                }
-                                if (onDeletePost != null && isSelfPost) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.DeleteOutline,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFEF4444),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(
-                                                    text = "Delete post",
-                                                    fontSize = 13.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFFEF4444)
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            showDetailMoreMenu = false
-                                            showDeletePostConfirmDialog = true
-                                        },
-                                        modifier = Modifier.testTag("post_detail_menu_delete_post")
                                     )
                                 }
                             }
@@ -3629,11 +3757,21 @@ fun MegaPostDetailScreen(
             // 3. Post Media (Photos/Videos Carousel)
             if (hasImage) {
                 item(key = "post_detail_media_box") {
+                    val currentDetailLiked by rememberUpdatedState(effectiveIsLiked)
+                    val currentDetailCount by rememberUpdatedState(effectiveLikesCount)
+                    val currentDetailToggleLike by rememberUpdatedState(onToggleLike)
                     com.example.ui.components.PostMedia(
                         entity = post,
                         modifier = Modifier.fillMaxWidth(),
                         onPhotoClick = { page -> initialFullScreenPhotoIndex = page; showFullScreenPhoto = true },
                         onVideoClick = { /* Handle video interaction if needed */ },
+                        onDoubleTapLike = {
+                            if (!currentDetailLiked) {
+                                localToggledLiked = true
+                                localToggledCount = (currentDetailCount + 1).coerceAtLeast(0)
+                                currentDetailToggleLike()
+                            }
+                        },
                         isUpdatesFeed = false,
                         isAutoplay = true,
                         showDotsInternal = true

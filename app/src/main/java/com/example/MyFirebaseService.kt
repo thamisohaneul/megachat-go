@@ -177,9 +177,9 @@ class MyFirebaseService : FirebaseMessagingService() {
             Log.d("FCM", "Suppressing scheduled message push notification prior to release")
             return
         }
-        val isViewOncePush = fcmData["is_view_once"]?.trim()?.equals("true", ignoreCase = true) == true
-
         val msgType = (fcmData["msg_type"] ?: fcmData["message_type"])?.trim().orEmpty()
+        val isViewOncePush = fcmData["is_view_once"]?.trim()?.equals("true", ignoreCase = true) == true ||
+            msgType.equals("view_once", ignoreCase = true)
         val action1 = fcmData["action_1"]?.trim().orEmpty()
         val action2 = fcmData["action_2"]?.trim().orEmpty()
         val action3 = fcmData["action_3"]?.trim().orEmpty()
@@ -194,12 +194,25 @@ class MyFirebaseService : FirebaseMessagingService() {
             type.equals("verification", ignoreCase = true) ||
             type.equals("verify_reminder", ignoreCase = true)
         val thumbUrl = if (!isVerificationTypeEarly && !isViewOncePush) cleanAvatarValue(fcmData["image"]).orEmpty() else ""
+        val rightImageRaw = cleanAvatarValue(fcmData["right_image"])
+            ?: cleanAvatarValue(fcmData["rightImage"])
+            ?: ""
+        val useBigPictureFlag = !isViewOncePush &&
+            fcmData["use_big_picture"]?.trim()?.equals("true", ignoreCase = true) == true
+        val bigImageRaw = if (isViewOncePush) {
+            ""
+        } else {
+            cleanAvatarValue(fcmData["big_image"])
+                ?: cleanAvatarValue(fcmData["bigImage"])
+                ?: ""
+        }
         val mediaUrl = if (isViewOncePush) {
             ""
         } else {
             (fcmData["media_url"]
                 ?: fcmData["video_url"]
                 ?: fcmData["audio_url"]
+                ?: bigImageRaw.takeIf { it.isNotBlank() }
                 ?: thumbUrl.takeIf { it.isNotBlank() })?.trim().orEmpty()
         }
 
@@ -237,9 +250,20 @@ class MyFirebaseService : FirebaseMessagingService() {
             return
         }
         val lowerMsgType = msgType.trim().lowercase()
-        val body = if (isViewOncePush) {
-            com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT
-        } else if (rawBody == "New message" || rawBody == "New activity" || rawBody.isBlank()) {
+        val rawSenderName = (fcmData["sender_name"]
+            ?: fcmData["senderName"]
+            ?: fcmData["other_name"]
+            ?: fcmData["otherName"]
+            ?: fcmData["caller_name"]
+            ?: fcmData["callerName"])
+            ?.trim()
+            .orEmpty()
+        val body = if (rawBody.isNotBlank() && rawBody != "New message" && rawBody != "New activity") {
+            rawBody
+        } else if (isViewOncePush) {
+            if (rawSenderName.isNotBlank()) "$rawSenderName: ① View once message"
+            else com.example.ui.components.VIEW_ONCE_NOTIFICATION_TEXT
+        } else {
             when {
                 lowerMsgType == "photo" || lowerMsgType == "image" -> "📷 Photo"
                 lowerMsgType == "video_note" -> "Video note"
@@ -248,29 +272,29 @@ class MyFirebaseService : FirebaseMessagingService() {
                 lowerType == "verify_reminder" || lowerType == "verified" || lowerType == "verification" -> ""
                 else -> "New message"
             }
-        } else {
-            rawBody
         }
 
         val rawChatId = (fcmData["chat_id"] ?: fcmData["chatId"])?.trim()
         val peerUserId = (fcmData["caller_id"]
             ?: fcmData["callerId"]
+            ?: fcmData["other_id"]
+            ?: fcmData["otherId"]
+            ?: fcmData["other_user_id"]
+            ?: fcmData["otherUserId"]
+            ?: fcmData["peer_id"]
+            ?: fcmData["peerId"]
+            ?: fcmData["peer_user_id"]
             ?: fcmData["sender_id"]
             ?: fcmData["senderId"])
             ?.trim()
             .orEmpty()
-        val rawSenderName = (fcmData["sender_name"]
-            ?: fcmData["senderName"]
-            ?: fcmData["caller_name"]
-            ?: fcmData["callerName"]
-            ?: fcmData["title"])
+        val title = (fcmData["notification_title"] ?: fcmData["title"])
             ?.trim()
-            .orEmpty()
-        val title = fcmData["title"]?.takeIf { it.isNotBlank() }
-            ?: rawSenderName.ifBlank { "MegaChat Go" }
-        val sender = rawSenderName.ifBlank { title }
+            ?.takeIf { it.isNotBlank() }
+            ?: "MegaChat Go"
+        val sender = rawSenderName
 
-        Log.d("FCM", "Received: $title $body (type=$type, msg_type=$msgType, thumb=$thumbUrl)")
+        Log.d("FCM", "Received: title=$title body=$body (type=$type, msg_type=$msgType, thumb=$thumbUrl, big=$bigImageRaw, useBig=$useBigPictureFlag)")
 
         val isVerificationType = lowerType == "verified" || lowerType == "verification"
         val isCallType = lowerType == "call" ||
@@ -290,8 +314,12 @@ class MyFirebaseService : FirebaseMessagingService() {
             rawBody.contains("missed call", ignoreCase = true) ||
             MegaNotificationHelper.isCallRelatedNotificationType(lowerType) ||
             MegaNotificationHelper.isMissedCallNotificationType(type, fcmData["status"], mode, rawBody)
+        val isStreakReminderEarly = lowerType == "streak_reminder"
+        val isBadgeEarnedEarly = lowerType == "badge_earned"
         val isChatPush = !isVerificationType &&
             !isCallType &&
+            !isStreakReminderEarly &&
+            !isBadgeEarnedEarly &&
             lowerType != "wave" &&
             lowerType != "wave_mention" &&
             !MegaNotificationHelper.isLiveNotificationType(lowerType) &&
@@ -300,7 +328,7 @@ class MyFirebaseService : FirebaseMessagingService() {
         val currentUserIdForChat = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
             .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
         val chatId = rawChatId?.takeIf { it.isNotBlank() }
-            ?: if (isChatPush && currentUserIdForChat.isNotBlank() && peerUserId.isNotBlank()) {
+            ?: if ((isChatPush || isStreakReminderEarly) && currentUserIdForChat.isNotBlank() && peerUserId.isNotBlank()) {
                 val s1 = com.example.network.SupabaseClient.ensureValidUuidString(currentUserIdForChat)
                 val s2 = com.example.network.SupabaseClient.ensureValidUuidString(peerUserId)
                 "chat_${listOf(s1, s2).sorted().joinToString("_")}"
@@ -319,11 +347,13 @@ class MyFirebaseService : FirebaseMessagingService() {
                     ?: cleanAvatarValue(fcmData["image"])
                     ?: ""
             }
-            isChatPush -> {
+            isChatPush || isStreakReminderEarly -> {
                 cleanAvatarValue(fcmData["sender_avatar"])
                     ?: cleanAvatarValue(fcmData["senderAvatar"])
                     ?: cleanAvatarValue(fcmData["sender_avatar_url"])
                     ?: cleanAvatarValue(fcmData["senderAvatarUrl"])
+                    ?: cleanAvatarValue(fcmData["other_avatar"])
+                    ?: cleanAvatarValue(fcmData["otherAvatar"])
                     ?: cleanAvatarValue(fcmData["avatar_url"])
                     ?: cleanAvatarValue(fcmData["avatarUrl"])
                     ?: ""
@@ -336,7 +366,7 @@ class MyFirebaseService : FirebaseMessagingService() {
                     ?: ""
             }
         }
-        val senderAvatar = if (isChatPush && rawSenderAvatar.isBlank() && com.example.network.SupabaseClient.isValidUuid(peerUserId)) {
+        val senderAvatar = if ((isChatPush || isStreakReminderEarly) && rawSenderAvatar.isBlank() && com.example.network.SupabaseClient.isValidUuid(peerUserId)) {
             val fetchedProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                 kotlinx.coroutines.withTimeoutOrNull(2000L) {
                     runCatching { com.example.network.SupabaseClient.fetchProfileById(peerUserId) }.getOrNull()
@@ -778,27 +808,33 @@ class MyFirebaseService : FirebaseMessagingService() {
         val isGroup = type.equals("group", ignoreCase = true) || remoteMessage.data["is_group"] == "true"
         val isVerifiedPush = lowerType == "verified" || lowerType == "verification"
         val isVerifyReminderPush = lowerType == "verify_reminder"
+        val isStreakReminderPush = lowerType == "streak_reminder"
+        val isBadgeEarnedPush = lowerType == "badge_earned"
         val parsedDataActions = MegaNotificationHelper.parsePushDataActions(remoteMessage.data["actions"])
         val effectiveLinkUrl = when {
             isVerifyReminderPush -> "/verification_insight"
             isVerifiedPush -> "/profile"
+            isBadgeEarnedPush -> linkUrl.takeIf { it.isNotBlank() && it != "/" } ?: "/badges_claimable"
             else -> linkUrl
         }
         val effectiveTitle = when {
-            isVerifyReminderPush -> title.takeIf { it.isNotBlank() && !it.equals("MegaChat Go", ignoreCase = true) }
+            isVerifyReminderPush -> (fcmData["notification_title"] ?: fcmData["title"])
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
                 ?: "Your Premium ends in 3 days! ⚠️"
-            isVerifiedPush -> title
-            else -> sender
+            else -> title
         }
         val effectiveBody = when {
             isVerifyReminderPush -> body.ifBlank { "Renew for P39 to keep your Deep Purple badge! 💜" }
-            isVerifiedPush -> body.ifBlank { title }
+            isVerifiedPush -> body.ifBlank { effectiveTitle }
             else -> body
         }
-        val isVerificationRelatedPush = isVerifiedPush || isVerifyReminderPush
+        val isVerificationRelatedPush = isVerifiedPush || isVerifyReminderPush || isBadgeEarnedPush
         val notificationId = when {
             isVerifyReminderPush -> ("verify_reminder_${targetId.ifBlank { peerUserId }.ifBlank { "self" }}").hashCode()
             isVerifiedPush -> ("verified_${targetId.ifBlank { peerUserId }.ifBlank { "self" }}").hashCode()
+            isBadgeEarnedPush -> ("badge_earned_${targetId.ifBlank { postId }.ifBlank { "self" }}").hashCode()
+            isStreakReminderPush -> ("streak_reminder_${peerUserId.ifBlank { chatId.orEmpty() }}").hashCode()
             !chatId.isNullOrBlank() -> chatId.hashCode()
             postId.isNotBlank() -> ("post_$postId").hashCode()
             targetId.isNotBlank() -> ("target_$targetId").hashCode()
@@ -811,7 +847,7 @@ class MyFirebaseService : FirebaseMessagingService() {
         }
 
         if (effectiveBody.isNotBlank()) {
-            val isChatPushEffective = isChatPush && !isVerificationRelatedPush
+            val isChatPushEffective = isChatPush && !isVerificationRelatedPush && !isStreakReminderPush
             val isLockedChat = isChatPushEffective && (
                 fcmData["is_locked"]?.trim()?.equals("true", ignoreCase = true) == true ||
                     fcmData["is_chat_locked"]?.trim()?.equals("true", ignoreCase = true) == true
@@ -823,9 +859,23 @@ class MyFirebaseService : FirebaseMessagingService() {
                 return
             }
             val notificationTag = fcmData["tag"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: if (isChatPushEffective && peerUserId.isNotBlank()) "message_$peerUserId" else null
-            val chatActionSpecs = if (isChatPushEffective && !isLockedChat) {
-                listOf(
+                ?: when {
+                    isStreakReminderPush && peerUserId.isNotBlank() -> "streak_reminder_$peerUserId"
+                    isBadgeEarnedPush -> "badge_earned_${targetId.ifBlank { "self" }}"
+                    isChatPushEffective && peerUserId.isNotBlank() -> "message_$peerUserId"
+                    else -> null
+                }
+            val chatActionSpecs = when {
+                isStreakReminderPush -> listOf(
+                    MegaNotificationHelper.PushActionSpec(id = "reply", title = "Reply"),
+                    MegaNotificationHelper.PushActionSpec(id = "view_chat", title = "View chat"),
+                    MegaNotificationHelper.PushActionSpec(id = "mute_streak", title = "Mute streak")
+                )
+                isBadgeEarnedPush -> listOf(
+                    MegaNotificationHelper.PushActionSpec(id = "view_badge", title = "View badge"),
+                    MegaNotificationHelper.PushActionSpec(id = "dismiss", title = "Dismiss")
+                )
+                isChatPushEffective && !isLockedChat -> listOf(
                     MegaNotificationHelper.PushActionSpec(
                         id = "reply",
                         title = action1.ifBlank { "Reply" }
@@ -839,12 +889,27 @@ class MyFirebaseService : FirebaseMessagingService() {
                         title = action3.ifBlank { "Mute" }
                     )
                 )
+                else -> parsedDataActions
+            }
+            val effectiveRightImage = if (isLockedChat) {
+                ""
             } else {
-                parsedDataActions
+                rightImageRaw.ifBlank { if (!isBadgeEarnedPush) senderAvatar else "" }
+            }
+            val effectiveUseBigPicture = !isLockedChat &&
+                !isViewOncePush &&
+                !isStreakReminderPush &&
+                !isBadgeEarnedPush &&
+                !isVerificationRelatedPush &&
+                useBigPictureFlag
+            val effectiveBigImage = if (effectiveUseBigPicture) {
+                bigImageRaw.ifBlank { mediaUrl.takeIf { it.isNotBlank() } ?: thumbUrl }
+            } else {
+                ""
             }
             val builder = MegaNotificationHelper.buildFcmSystemMessageNotification(
                 context = applicationContext,
-                senderName = effectiveTitle,
+                senderName = sender,
                 messageText = effectiveBody,
                 chatId = if (isVerificationRelatedPush) null else chatId,
                 messageId = messageId,
@@ -858,14 +923,19 @@ class MyFirebaseService : FirebaseMessagingService() {
                 action1 = if (isChatPushEffective) action1.ifBlank { "Reply" } else action1,
                 action2 = if (isChatPushEffective) action2.ifBlank { "Mark as read" } else action2,
                 action3 = if (isChatPushEffective) action3.ifBlank { "Mute" } else action3,
-                mediaUrl = if (isLockedChat) "" else mediaUrl,
+                mediaUrl = if (isLockedChat || isViewOncePush) "" else mediaUrl,
                 notificationId = notificationId,
                 isGroup = isGroup,
-                recordInHistory = !isVerificationRelatedPush && !isLockedChat,
+                recordInHistory = !isVerificationRelatedPush && !isStreakReminderPush && !isLockedChat,
                 dataActions = chatActionSpecs,
-                chatThumbnail = if (isLockedChat) "" else thumbUrl,
+                chatThumbnail = if (isLockedChat || isViewOncePush || isStreakReminderPush || isBadgeEarnedPush) "" else thumbUrl,
                 notificationTag = notificationTag,
-                isLockedChat = isLockedChat
+                isLockedChat = isLockedChat,
+                notificationTitle = effectiveTitle,
+                rightImageUrl = effectiveRightImage,
+                bigImageUrl = effectiveBigImage,
+                useBigPicture = effectiveUseBigPicture,
+                isViewOnce = isViewOncePush
             )
 
             try {

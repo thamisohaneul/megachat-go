@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.DataSaverOn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,6 +93,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
@@ -119,6 +121,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import com.example.data.StoryEntity
 import com.example.data.allMedia
 import com.example.data.getChatMediaUrls
 import com.example.data.isVideoUrlString
@@ -164,10 +167,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
@@ -842,6 +847,18 @@ fun WhatsAppGalleryAttachmentPanel(
                         .clip(RoundedCornerShape(2.dp))
                         .background(DeepPurplePrimary.copy(alpha = 0.4f))
                 )
+                if (isDataSaverEnabled) {
+                    Icon(
+                        imageVector = Icons.Filled.DataSaverOn,
+                        contentDescription = "Data Saver on",
+                        tint = DeepPurplePrimary,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 4.dp)
+                            .size(15.dp)
+                            .testTag("gallery_data_saver_icon")
+                    )
+                }
             }
 
             // WhatsApp Attachment Shortcut Buttons: ONLY Photos, Videos, and Camera
@@ -1577,13 +1594,28 @@ fun ChatPhotoEditorScreen(
                         color = Color.White.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(16.dp)
                     ) {
-                        Text(
-                            text = if (orderedPhotos.size > 1) "${safeIndex + 1} of ${orderedPhotos.size}" else "Edit Media",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        ) {
+                            Text(
+                                text = if (orderedPhotos.size > 1) "${safeIndex + 1} of ${orderedPhotos.size}" else "Edit Media",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.5.sp
+                            )
+                            if (isDataSaverEnabled) {
+                                Icon(
+                                    imageVector = Icons.Filled.DataSaverOn,
+                                    contentDescription = "Data Saver on",
+                                    tint = DeepPurplePrimary,
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .testTag("photo_editor_data_saver_icon")
+                                )
+                            }
+                        }
                     }
 
                     if (hasAnyEditOnCurrent) {
@@ -2469,6 +2501,17 @@ fun ChatVideoEditorScreen(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 13.5.sp
                         )
+                        if (isDataSaverEnabled) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Filled.DataSaverOn,
+                                contentDescription = "Data Saver on",
+                                tint = DeepPurplePrimary,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .testTag("video_editor_data_saver_icon")
+                            )
+                        }
                     }
                 }
 
@@ -3923,7 +3966,7 @@ fun FullScreenForwardPhotoScreen(
     }
 }
 
-private fun isAudioFileOrVoiceNoteUrl(url: String): Boolean {
+internal fun isAudioFileOrVoiceNoteUrl(url: String): Boolean {
     val clean = url.trim().lowercase().substringBefore("?")
     return clean.endsWith(".m4a") ||
         clean.endsWith(".mp3") ||
@@ -3935,7 +3978,7 @@ private fun isAudioFileOrVoiceNoteUrl(url: String): Boolean {
         clean.contains("voicenote")
 }
 
-private fun isSharedPhotoOrVideoMessage(msg: ChatMessageEntity): Boolean {
+internal fun isSharedPhotoOrVideoMessage(msg: ChatMessageEntity): Boolean {
     if (msg.isDeleted) return false
     val type = runCatching { MessageMediaType.valueOf(msg.mediaType.uppercase()) }.getOrDefault(MessageMediaType.NONE)
     if (type != MessageMediaType.IMAGE && type != MessageMediaType.CAROUSEL && type != MessageMediaType.VIDEO) {
@@ -6054,17 +6097,9 @@ fun FullScreenPeepChatThemeScreen(
 }
 
 /**
- * WhatsApp-Style Peep Profile View Screen (matching user's uploaded UI layout):
- * - Top back arrow + 3-dots dropdown menu (Share, Block, Report)
- * - Large circular profile avatar with deep purple border ring + green online dot
- * - Peep name + Purple verified checkmark badge
- * - Peep handle @username
- * - "Online •" in green
- * - "Message" purple pill button (takes user back to chat)
- * - "About" section: "Hey there! I'm using MegaChat Go 💜 | Gaborone, BW"
- * - "Media" section with "127 photos >" and 3 rounded cards (City, Food, Mountain)
- * - "Groups in common" with "2 groups in common" and group avatar icons
- * - "🚩 Report <Peep Name>" and "🚫 Block <Peep Name>" bottom actions
+ * Full-screen Chat Info / Peep Profile screen with cover photo fade, circular story-ring avatar,
+ * collapsing sticky header, themed action buttons (Chat, Search, Voice, Video), Mega Vibe,
+ * Streaks, Media, privacy/chat settings, and Report/Block/Delete actions.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -6102,7 +6137,23 @@ fun FullScreenPeepProfileDetailScreen(
     onDisappearingClick: (() -> Unit)? = null,
     onKeptMessagesClick: (() -> Unit)? = null,
     scheduledMessagesCount: Int = 0,
-    onScheduledMessagesClick: (() -> Unit)? = null
+    onScheduledMessagesClick: (() -> Unit)? = null,
+    remindersCount: Int = 0,
+    nextReminderLabel: String? = null,
+    onRemindersClick: (() -> Unit)? = null,
+    themeSpec: com.example.ui.theme.MegaChatThemeSpec? = null,
+    peerUserId: String = "",
+    activeStories: List<StoryEntity> = emptyList(),
+    onSearchInChat: (() -> Unit)? = null,
+    onStartVoiceCall: (() -> Unit)? = null,
+    onStartVideoCall: (() -> Unit)? = null,
+    onViewStory: ((StoryEntity) -> Unit)? = null,
+    onRequireUnlockBeforeAction: ((() -> Unit) -> Unit)? = null,
+    isBlocked: Boolean = false,
+    isBlockedByMe: Boolean = false,
+    onDeleteChat: (() -> Unit)? = null,
+    onOpenStreakSettings: (() -> Unit)? = null,
+    deletedAtMs: Long = 0L
 ) {
     BackHandler(onBack = onClose)
     var showOptionsMenu by remember { mutableStateOf(false) }
@@ -6111,6 +6162,7 @@ fun FullScreenPeepProfileDetailScreen(
     var draftNameInput by remember(editedPeepName) { mutableStateOf(editedPeepName) }
     var showSharePeepFullScreen by remember { mutableStateOf(false) }
     var activeFullScreenMediaDrawable by remember { mutableStateOf<String?>(null) }
+    var showAllMediaScreen by remember { mutableStateOf(false) }
     var showGroupPermissionsScreen by remember { mutableStateOf(false) }
     var showGroupInfoScreen by remember { mutableStateOf(false) }
     var showGroupInviteLinkModal by remember { mutableStateOf(false) }
@@ -7035,9 +7087,22 @@ fun FullScreenPeepProfileDetailScreen(
         emptyList<ChatThreadEntity>()
     }
 
+    if (showAllMediaScreen && !isMegaAi) {
+        ChatAllMediaScreen(
+            chatId = chat.id,
+            chatName = editedPeepName,
+            messages = chatMessages,
+            deletedAtMs = deletedAtMs,
+            isDarkMode = isDarkMode,
+            onClose = { showAllMediaScreen = false }
+        )
+        return
+    }
+
     if (activeFullScreenMediaDrawable != null) {
         val mediaDrawable = activeFullScreenMediaDrawable!!
         val context = LocalContext.current
+        val mediaViewerScope = rememberCoroutineScope()
         val matchingMsg = chatMessages.find { msg ->
             isSharedPhotoOrVideoMessage(msg) &&
                 msg.mediaDrawableName.split(",").map { it.trim() }.contains(mediaDrawable)
@@ -7063,10 +7128,24 @@ fun FullScreenPeepProfileDetailScreen(
             allChatMessages = chatMessages.filter { isSharedPhotoOrVideoMessage(it) },
             onClose = {
                 activeFullScreenMediaDrawable = null
-                onClose()
             },
             onSaveToGallery = {
-                saveDrawableImageToGallery(context, mediaDrawable, "Shared_Photo")
+                mediaViewerScope.launch {
+                    com.example.ui.components.saveMediaToGallery(
+                        context = context,
+                        title = "Shared_Media",
+                        imageUri = mediaDrawable
+                    )
+                }
+            },
+            onSaveActivePhoto = { uri ->
+                mediaViewerScope.launch {
+                    com.example.ui.components.saveMediaToGallery(
+                        context = context,
+                        title = "Shared_Media",
+                        imageUri = uri
+                    )
+                }
             },
             onRequestDelete = { activeFullScreenMediaDrawable = null },
             onRequestForward = { activeFullScreenMediaDrawable = null }
@@ -7195,311 +7274,507 @@ fun FullScreenPeepProfileDetailScreen(
             }
         }
     } else {
-        val effectiveAvatar = chat.avatarResName.takeIf {
-        it.isNotBlank() && it != "GROUP" && it != "AI"
-    } ?: ""
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val scrollState = rememberScrollState()
+        val density = LocalDensity.current
+        val palette = com.example.ui.components.rememberChatInfoPalette(
+            themeSpec = themeSpec,
+            isDarkMode = isDarkMode
+        )
 
-    val handle = if (chat.handle.isNotBlank()) {
-        if (chat.handle.startsWith("@")) chat.handle else "@${chat.handle}"
-    } else {
-        "@${chat.name.lowercase().replace(" ", "_").filter { it.isLetterOrDigit() || it == '_' }}"
-    }
+        val matchedPeep = remember(peeps, chat.id, chat.handle) {
+            peeps.find {
+                it.linkedChatId == chat.id ||
+                    it.id == chat.id ||
+                    (chat.handle.isNotBlank() && it.handle.equals(chat.handle, ignoreCase = true))
+            }
+        }
+        val resolvedPeerUuid = remember(isSelfAccount, userProfile.id, peerUserId, chat.id, matchedPeep?.id) {
+            when {
+                isSelfAccount -> userProfile.id.trim()
+                peerUserId.isNotBlank() -> peerUserId.trim().removePrefix("peep_")
+                else -> com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(chat.id)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: matchedPeep?.id?.removePrefix("peep_").orEmpty()
+            }
+        }
 
-    Surface(
-        color = bgColor,
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .testTag("peep_profile_detail_screen")
-    ) {
-        Column(
+        // Fresh per-peer header fields fetched from Supabase profiles (NEVER shows current user's cover/Mega Vibe on peer!)
+        var freshPeerHeader by remember(resolvedPeerUuid) {
+            mutableStateOf<com.example.network.ChatInfoPeerHeaderData?>(null)
+        }
+        var chatStreak by remember(userProfile.id, resolvedPeerUuid) {
+            mutableStateOf<com.example.network.ChatStreakRow?>(null)
+        }
+        var isStreakMuted by remember(userProfile.id, resolvedPeerUuid) {
+            mutableStateOf(
+                com.example.network.MutedStreaksCache.loadPeerIds(context, userProfile.id)
+                    .contains(resolvedPeerUuid.lowercase())
+            )
+        }
+        var showStoryOptionsSheet by remember { mutableStateOf(false) }
+        var showStreakDetailsSheet by remember { mutableStateOf(false) }
+        var activeProfilePicViewerItem by remember { mutableStateOf<com.example.ui.components.ViewableMediaItem?>(null) }
+        var profilePicLikesCount by remember(resolvedPeerUuid) { mutableStateOf(0) }
+        var profilePicLikedByMe by remember(resolvedPeerUuid) { mutableStateOf(false) }
+
+        LaunchedEffect(resolvedPeerUuid, userProfile.id, isMegaAi, chat.isGroup) {
+            if (chat.isGroup || isMegaAi) return@LaunchedEffect
+            if (com.example.network.SupabaseClient.isValidUuid(resolvedPeerUuid)) {
+                val hdr = com.example.network.ChatStreaksApi.fetchFreshPeerHeader(resolvedPeerUuid)
+                if (hdr != null) freshPeerHeader = hdr
+            }
+            if (!isSelfAccount &&
+                com.example.network.SupabaseClient.isValidUuid(userProfile.id) &&
+                com.example.network.SupabaseClient.isValidUuid(resolvedPeerUuid)
+            ) {
+                chatStreak = com.example.network.ChatStreaksApi.fetchChatStreak(userProfile.id, resolvedPeerUuid)
+                val mutedRemote = com.example.network.ChatStreaksApi.isStreakMuted(userProfile.id, resolvedPeerUuid)
+                isStreakMuted = mutedRemote
+                val cached = com.example.network.MutedStreaksCache.loadPeerIds(context, userProfile.id).toMutableSet()
+                if (mutedRemote) cached.add(resolvedPeerUuid.lowercase()) else cached.remove(resolvedPeerUuid.lowercase())
+                com.example.network.MutedStreaksCache.savePeerIds(context, userProfile.id, cached)
+            }
+        }
+
+        val effectiveCoverUrl = remember(isSelfAccount, userProfile.coverUrl, freshPeerHeader?.coverUrl, matchedPeep?.coverUrl) {
+            when {
+                isSelfAccount -> freshPeerHeader?.coverUrl?.ifBlank { userProfile.coverUrl } ?: userProfile.coverUrl
+                else -> freshPeerHeader?.coverUrl?.ifBlank { matchedPeep?.coverUrl.orEmpty() }
+                    ?: matchedPeep?.coverUrl.orEmpty()
+            }
+        }
+        val effectiveMegaVibe = remember(isSelfAccount, userProfile.megaVibe, freshPeerHeader?.megaVibe, isMegaAi) {
+            when {
+                isMegaAi -> ""
+                isSelfAccount -> freshPeerHeader?.megaVibe ?: userProfile.megaVibe
+                else -> freshPeerHeader?.megaVibe.orEmpty()
+            }
+        }
+        val effectiveShowStreaks = remember(isSelfAccount, userProfile.showStreaks, freshPeerHeader?.showStreaks) {
+            when {
+                isSelfAccount -> freshPeerHeader?.showStreaks ?: userProfile.showStreaks
+                else -> (freshPeerHeader?.showStreaks ?: true) && userProfile.showStreaks
+            }
+        }
+
+        val effectiveAvatar = remember(chat.avatarResName, freshPeerHeader?.avatarUrl) {
+            val remote = freshPeerHeader?.avatarUrl?.trim().orEmpty()
+            val base = chat.avatarResName.takeIf { it.isNotBlank() && it != "GROUP" && it != "AI" }.orEmpty()
+            remote.ifBlank { base }
+        }
+
+        val handle = if (chat.handle.isNotBlank()) {
+            if (chat.handle.startsWith("@")) chat.handle else "@${chat.handle}"
+        } else {
+            "@${chat.name.lowercase().replace(" ", "_").filter { it.isLetterOrDigit() || it == '_' }}"
+        }
+        val normHandle = handle.removePrefix("@").trim().lowercase()
+        val normName = editedPeepName.trim().lowercase()
+        val myNormId = userProfile.id.trim()
+        val myNormHandle = userProfile.handle.removePrefix("@").trim().lowercase()
+
+        // Live active stories for THIS exact user (matches Chats list ring rule)
+        val matchingStories = remember(activeStories, resolvedPeerUuid, normHandle, normName, isSelfAccount, myNormId, myNormHandle, chat.isGroup) {
+            if (chat.isGroup || isMegaAi) emptyList()
+            else {
+                val nowMs = System.currentTimeMillis()
+                activeStories.filter { st ->
+                    st.isActive && !com.example.data.isStoryExpired(st.expiresAt, nowMs) && run {
+                        if (isSelfAccount) {
+                            com.example.data.isSelfStoryEntity(st, myNormId, myNormHandle, userProfile.name)
+                        } else {
+                            val stUid = st.userId.removePrefix("peep_").trim()
+                            val stHandle = st.userHandle.removePrefix("@").trim().lowercase()
+                            val stName = st.userName.replace("(You)", "").replace("Your Story", "").trim().lowercase()
+                            (resolvedPeerUuid.isNotBlank() && stUid.equals(resolvedPeerUuid, ignoreCase = true)) ||
+                                (normHandle.isNotBlank() && stHandle == normHandle) ||
+                                (normName.isNotBlank() && stName == normName)
+                        }
+                    }
+                }
+            }
+        }
+        val hasActiveStory = !chat.isGroup && !isMegaAi && matchingStories.isNotEmpty()
+        val isStoryViewed = matchingStories.isNotEmpty() && matchingStories.all { it.isViewed }
+        val isAccountVerified = !chat.isGroup && (
+            matchedPeep?.isVerified == true ||
+                freshPeerHeader?.isVerified == true ||
+                isMegaAi ||
+                chat.isVerified
+            )
+        val isOwnerOverride: Boolean? = when {
+            chat.isGroup -> false
+            freshPeerHeader?.isOwner == true -> true
+            matchedPeep?.isOwner == true -> true
+            isSelfAccount && userProfile.isOwner -> true
+            else -> null
+        }
+
+        val runGuarded: (() -> Unit) -> Unit = { action ->
+            if (onRequireUnlockBeforeAction != null) {
+                onRequireUnlockBeforeAction(action)
+            } else {
+                action()
+            }
+        }
+
+        val openDirectProfilePictureViewer: () -> Unit = {
+            if (effectiveAvatar.isNotBlank()) {
+                val resolvedDrawable = resolveDrawableId(effectiveAvatar.removePrefix("drawable://"))
+                val isUri = effectiveAvatar.startsWith("http://") ||
+                    effectiveAvatar.startsWith("https://") ||
+                    effectiveAvatar.startsWith("content://") ||
+                    effectiveAvatar.startsWith("file://") ||
+                    effectiveAvatar.startsWith("drawable://")
+                val ownerIdForLikes = resolvedPeerUuid
+                if (com.example.network.SupabaseClient.isValidUuid(ownerIdForLikes)) {
+                    scope.launch {
+                        com.example.network.ProfilePrivacyAndLikesApi.fetchProfilePictureLikes(
+                            profileId = ownerIdForLikes,
+                            viewerId = userProfile.id
+                        ).onSuccess { snap ->
+                            profilePicLikesCount = snap.count
+                            profilePicLikedByMe = snap.likedByMe
+                        }
+                    }
+                }
+                activeProfilePicViewerItem = com.example.ui.components.ViewableMediaItem(
+                    id = "avatar_${ownerIdForLikes.ifBlank { chat.id }}",
+                    title = editedPeepName,
+                    caption = "",
+                    authorName = editedPeepName,
+                    authorHandle = handle,
+                    authorAvatarResName = effectiveAvatar,
+                    locationOrSubtitle = "",
+                    drawableResId = resolvedDrawable,
+                    imageUri = if (isUri) effectiveAvatar else "",
+                    initialLikesCount = profilePicLikesCount,
+                    isProfilePicture = true,
+                    isVerified = isAccountVerified
+                )
+            }
+        }
+
+        val handleAvatarTap: () -> Unit = {
+            runGuarded {
+                if (chat.isGroup) {
+                    openDirectProfilePictureViewer()
+                } else if (hasActiveStory) {
+                    showStoryOptionsSheet = true
+                } else {
+                    openDirectProfilePictureViewer()
+                }
+            }
+        }
+
+        // Collapse calculation driven smoothly by scrollState
+        val collapseRangePx = with(density) { 150.dp.toPx() }
+        val collapseFraction = (scrollState.value / collapseRangePx).coerceIn(0f, 1f)
+        val expandedAvatarScale = (1f - (collapseFraction * 0.42f)).coerceIn(0.58f, 1f)
+        val expandedAvatarAlpha = (1f - ((collapseFraction - 0.35f) / 0.35f)).coerceIn(0f, 1f)
+
+        Surface(
+            color = palette.background,
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .testTag("peep_profile_detail_screen")
         ) {
-            // 1. Top Bar: Back arrow on left, 3-dots on right (hidden for peeps and MegaAI Copilot)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
                 ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.testTag("peep_profile_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Chat",
-                            tint = textColor,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-                
-                if (chat.isGroup) {
-                    Box {
-                        IconButton(
-                            onClick = { showOptionsMenu = true },
-                            modifier = Modifier.testTag("group_options_menu_button")
-                        ) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Options", tint = textColor)
-                        }
-                        DropdownMenu(
-                            expanded = showOptionsMenu,
-                            onDismissRequest = { showOptionsMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Edit group") },
-                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = DeepPurplePrimary) },
-                                onClick = { 
-                                    showOptionsMenu = false
-                                    showGroupInfoScreen = true 
-                                },
-                                modifier = Modifier.testTag("group_options_edit_group")
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Group permissions") },
-                                leadingIcon = { Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = DeepPurplePrimary) },
-                                onClick = { 
-                                    showOptionsMenu = false
-                                    showGroupPermissionsScreen = true 
-                                },
-                                modifier = Modifier.testTag("group_options_group_permissions")
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 2. Profile Avatar with Deep Purple Circular Ring & Facebook-Style Green Online Status Dot
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(136.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                // Purple outer ring with padding
-                Box(
-                    modifier = Modifier
-                        .size(136.dp)
-                        .clip(CircleShape)
-                        .border(3.5.dp, DeepPurplePrimary, CircleShape)
-                        .padding(4.dp)
-                        .clip(CircleShape)
-                ) {
-                    MegaAvatar(
-                        avatarResName = effectiveAvatar,
-                        name = editedPeepName,
-                        size = 124.dp,
-                        isOnline = false,
-                        hasStoryRing = false,
-                        isGroup = chat.isGroup,
-                        groupInitials = chat.groupMemberInitials,
-                        isAiBot = isMegaAi,
-                        showOnlineDotCutout = false,
-                        ownerId = if (!chat.isGroup && !isMegaAi) {
-                            com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(chat.id)
-                        } else null
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // 3. Name + Exact App Verified / Owner Badges
-            val matchedPeep = peeps.find { it.linkedChatId == chat.id || it.id == chat.id || it.handle.equals(chat.handle, ignoreCase = true) }
-            val isAccountVerified = matchedPeep?.isVerified == true
-            com.example.ui.components.OwnerNameBadge(
-                name = editedPeepName,
-                isVerified = !chat.isGroup && (isAccountVerified || isMegaAi || chat.isVerified),
-                handle = chat.handle,
-                isOwnerOverride = if (chat.isGroup) false else null,
-                fontSize = 23.sp,
-                fontWeight = FontWeight.Bold,
-                color = textColor,
-                badgeSize = 20.dp,
-                badgeLeadingSpacing = 6.dp,
-                horizontalArrangement = Arrangement.Center,
-                textTestTag = "peep_profile_name",
-                verifiedTestTag = "peep_profile_verified_badge",
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-
-            // 4. Handle @username (Only for peeps, removed for groups since group is not a profile)
-            if (!chat.isGroup) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = handle,
-                    fontSize = 15.sp,
-                    color = subtleColor,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .testTag("peep_profile_handle")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            // 5. Status: Member count for groups, hidden for peeps/users
-            if (chat.isGroup) {
-                val groupMembersList = actualGroupMembers
-                val totalGroupMembers = groupMembersList.size
-                val memberCountText = if (totalGroupMembers == 1) "1 member" else "$totalGroupMembers members"
-                Text(
-                    text = memberCountText,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF66BB6A),
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .testTag("peep_profile_status")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // 6. Action Buttons Row: Message + Add members on right side for groups
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onMessage,
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-                    shape = RoundedCornerShape(26.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("peep_profile_message_button")
-                ) {
-                    Text(
-                        text = "Message",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White
-                    )
-                }
-                if (chat.isGroup) {
-                    Button(
-                        onClick = { showAddMembersFullScreen = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = DeepPurplePrimary),
-                        shape = RoundedCornerShape(26.dp),
+                    // 1. Cover Photo (184dp full width) + Smooth Blurry Fade into Mode Background + Overlapping Perfect Circle Avatar
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .testTag("add_members_button")
+                            .fillMaxWidth()
+                            .height(248.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.GroupAdd,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
+                        com.example.ui.components.ChatInfoCoverBanner(
+                            coverUrl = effectiveCoverUrl,
+                            updatedAt = freshPeerHeader?.updatedAt,
+                            palette = palette,
+                            height = 188.dp,
+                            parallaxOffsetPx = -(scrollState.value * 0.32f),
+                            coverAlpha = (1f - (collapseFraction * 0.65f)).coerceIn(0.25f, 1f),
+                            modifier = Modifier.align(Alignment.TopCenter)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Add members",
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+
+                        // Centered large circular avatar overlapping blurred cover bottom
+                        com.example.ui.components.ChatInfoCircularAvatar(
+                            avatarResName = effectiveAvatar,
+                            name = editedPeepName,
+                            outerSize = 126.dp,
+                            ringWidth = 3.5.dp,
+                            separationPadding = 3.5.dp,
+                            hasActiveStory = hasActiveStory,
+                            isStoryViewed = isStoryViewed,
+                            isAiBot = isMegaAi,
+                            isGroup = chat.isGroup,
+                            groupInitials = chat.groupMemberInitials,
+                            ownerId = if (!chat.isGroup && !isMegaAi) resolvedPeerUuid.ifBlank { null } else null,
+                            isOwnProfileMedia = isSelfAccount,
+                            updatedAt = freshPeerHeader?.updatedAt,
+                            palette = palette,
+                            onClick = handleAvatarTap,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .graphicsLayer {
+                                    scaleX = expandedAvatarScale
+                                    scaleY = expandedAvatarScale
+                                    alpha = expandedAvatarAlpha
+                                    translationY = collapseFraction * 12f
+                                }
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 2. Centered Name + Verified / Owner Badge
+                    com.example.ui.components.OwnerNameBadge(
+                        name = editedPeepName,
+                        isVerified = isAccountVerified,
+                        handle = handle,
+                        isOwnerOverride = isOwnerOverride,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.primaryText,
+                        badgeSize = 20.dp,
+                        badgeLeadingSpacing = 6.dp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        horizontalArrangement = Arrangement.Center,
+                        textTestTag = "peep_profile_name",
+                        verifiedTestTag = "peep_profile_verified_badge",
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(horizontal = 24.dp)
+                    )
+
+                    // 3. @username centered under name (or member count for groups)
+                    if (!chat.isGroup) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = handle,
+                            fontSize = 14.5.sp,
+                            color = palette.secondaryText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(horizontal = 24.dp)
+                                .testTag("peep_profile_handle")
+                        )
+                    } else {
+                        val totalGroupMembers = actualGroupMembers.size
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (totalGroupMembers == 1) "1 member" else "$totalGroupMembers members",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.secondaryText,
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .testTag("peep_profile_status")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // 4. 4 Equal Circular Actions: Chat, Search, Voice (phone icon), Video (camera)
+                    // Replaces big purple Message button for 1:1 chats!
+                    com.example.ui.components.ChatInfoActionsRow(
+                        palette = palette,
+                        showCallButtons = !isMegaAi && !isSelfAccount,
+                        onChat = {
+                            runGuarded { onMessage() }
+                        },
+                        onSearch = {
+                            runGuarded {
+                                if (onSearchInChat != null) {
+                                    onSearchInChat()
+                                } else {
+                                    onMessage()
+                                }
+                            }
+                        },
+                        onVoiceCall = {
+                            runGuarded {
+                                if (isBlockedByMe) {
+                                    Toast.makeText(context, "You blocked this user. Unblock to call.", Toast.LENGTH_SHORT).show()
+                                } else if (isBlocked) {
+                                    Toast.makeText(context, "You can't call this user.", Toast.LENGTH_SHORT).show()
+                                } else if (onStartVoiceCall != null) {
+                                    onStartVoiceCall()
+                                } else {
+                                    onMessage()
+                                }
+                            }
+                        },
+                        onVideoCall = {
+                            runGuarded {
+                                if (isBlockedByMe) {
+                                    Toast.makeText(context, "You blocked this user. Unblock to call.", Toast.LENGTH_SHORT).show()
+                                } else if (isBlocked) {
+                                    Toast.makeText(context, "You can't call this user.", Toast.LENGTH_SHORT).show()
+                                } else if (onStartVideoCall != null) {
+                                    onStartVideoCall()
+                                } else {
+                                    onMessage()
+                                }
+                            }
+                        }
+                    )
+
+                    if (chat.isGroup) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { showAddMembersFullScreen = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.themeAccent),
+                                shape = RoundedCornerShape(26.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("add_members_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.GroupAdd,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Add members",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showGroupInviteLinkModal = true },
+                                shape = RoundedCornerShape(26.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.actionIconTint),
+                                border = BorderStroke(1.2.dp, palette.actionIconTint.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("group_invite_link_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = null,
+                                    tint = palette.actionIconTint,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Invite",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.actionIconTint
+                                )
+                            }
+                        }
+                    }
+
+                    // 5. Mega Vibe (ONLY in Chat info, completely separate from Bio; hidden if empty!)
+                    if (!chat.isGroup && !isMegaAi && effectiveMegaVibe.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        com.example.ui.components.ChatInfoMegaVibeSection(
+                            megaVibe = effectiveMegaVibe,
+                            palette = palette
+                        )
+                    } else if (isMegaAi) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                        ) {
+                            Text(
+                                text = "About",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.secondaryText,
+                                modifier = Modifier.testTag("peep_profile_about_title")
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "Ask MegaAI Copilot anything",
+                                fontSize = 15.sp,
+                                color = palette.primaryText,
+                                lineHeight = 21.sp,
+                                modifier = Modifier.testTag("peep_profile_about_text")
+                            )
+                        }
+                    } else if (chat.isGroup && chat.groupAbout.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                        ) {
+                            Text(
+                                text = "Description",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.secondaryText
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = remember(chat.groupAbout) {
+                                    com.example.ui.components.formatMegaRichText(chat.groupAbout)
+                                },
+                                fontSize = 15.sp,
+                                color = palette.primaryText,
+                                lineHeight = 21.sp
+                            )
+                        }
+                    }
+
+                    if (!isMegaAi) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    HorizontalDivider(thickness = 0.6.dp, color = palette.divider)
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Rest of content padded cleanly at 20dp
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                    ) {
+
+            // 8. Media Section: Photos, Videos, Voice notes, Links strictly filtered for this user & chat
+            val chatAllMediaData = remember(chat.id, chatMessages, deletedAtMs) {
+                buildChatAllMediaData(chatMessages, chat.id, deletedAtMs)
+            }
+            val openAllMediaGuarded: () -> Unit = {
+                if (isMediaLocked && onRequireUnlockBeforeAction != null) {
+                    onRequireUnlockBeforeAction { showAllMediaScreen = true }
+                } else {
+                    showAllMediaScreen = true
                 }
             }
 
-            if (chat.isGroup) {
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = { showGroupInviteLinkModal = true },
-                    shape = RoundedCornerShape(26.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = DeepPurplePrimary),
-                    border = androidx.compose.foundation.BorderStroke(1.5.dp, DeepPurplePrimary.copy(alpha = 0.5f)),
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("group_invite_link_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Share,
-                        contentDescription = null,
-                        tint = DeepPurplePrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Invite via Link & QR Code",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DeepPurplePrimary
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // 7. About Section
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "About",
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = subtleColor,
-                    modifier = Modifier.testTag("peep_profile_about_title")
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                val aboutBio = when {
-                    isMegaAi -> "Ask MegaAI Copilot anything✨️"
-                    chat.isGroup -> chat.groupAbout.ifBlank { "Safari planning, wildlife photography & camping gear coordination in Botswana 🦁🌿" }
-                    else -> "Hey there! I'm using MegaChat Go 💜"
-                }
-                Text(
-                    text = aboutBio,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Normal,
-                    color = textColor,
-                    lineHeight = 21.sp,
-                    modifier = Modifier.testTag("peep_profile_about_text")
-                )
-            }
-
-            Spacer(modifier = Modifier.height(22.dp))
-
-            // 8. Media Section: Photos and Videos ONLY shared within THIS chatroom (NEVER voice notes!)
-            val peepMediaItems = remember(chat.id, chatMessages) {
-                chatMessages
-                    .filter { msg ->
-                        (msg.chatId.isBlank() || msg.chatId == chat.id) &&
-                            isSharedPhotoOrVideoMessage(msg)
-                    }
-                    .flatMap { msg ->
-                        msg.allMedia().filter { item ->
-                            val u = item.url.trim()
-                            u.isNotBlank() &&
-                                u != "NONE" &&
-                                !isAudioFileOrVoiceNoteUrl(u) &&
-                                !u.contains("img_avatar_", ignoreCase = true) &&
-                                !u.contains("botswana_woman", ignoreCase = true) &&
-                                !u.contains("img_botswana_sunset", ignoreCase = true)
-                        }.map { item ->
-                            Triple(
-                                item.url,
-                                item,
-                                msg.mediaTitle.ifBlank { if (item.type == "video") "Shared video" else "Shared photo" }
-                            )
-                        }
-                    }
-                    .distinctBy { it.first }
-            }
-
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { openAllMediaGuarded() }
+                        .padding(vertical = 4.dp)
+                        .testTag("peep_profile_media_header_row"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -7507,13 +7782,13 @@ fun FullScreenPeepProfileDetailScreen(
                         text = "Media",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = textColor,
+                        color = palette.primaryText,
                         modifier = Modifier.testTag("peep_profile_media_title")
                     )
                     Text(
-                        text = if (isMediaLocked) "" else "${peepMediaItems.size} ${if (peepMediaItems.size == 1) "item" else "items"} >",
+                        text = if (isMediaLocked) ">" else "${chatAllMediaData.totalCount} ${if (chatAllMediaData.totalCount == 1) "item" else "items"} >",
                         fontSize = 13.5.sp,
-                        color = subtleColor,
+                        color = palette.secondaryText,
                         modifier = Modifier.testTag("peep_profile_media_count")
                     )
                 }
@@ -7522,10 +7797,12 @@ fun FullScreenPeepProfileDetailScreen(
 
                 if (isMediaLocked) {
                     Surface(
-                        color = if (isDarkMode) Color(0xFF1E1535) else SoftPurpleTint.copy(alpha = 0.7f),
+                        color = palette.actionCircleBg,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { openAllMediaGuarded() }
                             .testTag("peep_profile_media_locked_card")
                     ) {
                         Column(
@@ -7537,7 +7814,7 @@ fun FullScreenPeepProfileDetailScreen(
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = "Locked media",
-                                tint = DeepPurplePrimary,
+                                tint = palette.actionIconTint,
                                 modifier = Modifier.size(28.dp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -7545,26 +7822,33 @@ fun FullScreenPeepProfileDetailScreen(
                                 text = "Unlock to view media",
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = DeepPurplePrimary
+                                color = palette.actionIconTint
                             )
                         }
                     }
-                } else if (peepMediaItems.isEmpty()) {
+                } else if (chatAllMediaData.previewPhotosAndVideos.isEmpty()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        color = if (isDarkMode) Color(0xFF1A1230) else Color(0xFFF5F3FF),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { openAllMediaGuarded() }
                     ) {
                         Text(
-                            text = "No media shared in this chat yet",
+                            text = if (chatAllMediaData.totalCount > 0) {
+                                "Tap to view ${chatAllMediaData.totalCount} shared ${if (chatAllMediaData.totalCount == 1) "item" else "items"}"
+                            } else {
+                                "No media shared in this chat yet"
+                            },
                             fontSize = 13.sp,
-                            color = subtleColor,
+                            color = palette.secondaryText,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(16.dp)
                         )
                     }
                 } else {
-                    val previewItems = peepMediaItems.take(3)
+                    val previewItems = chatAllMediaData.previewPhotosAndVideos
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -7572,9 +7856,9 @@ fun FullScreenPeepProfileDetailScreen(
                             .fillMaxWidth()
                             .testTag("peep_profile_media_scrollable_row")
                     ) {
-                        previewItems.forEach { (mediaUrl, mediaItem, desc) ->
-                            val isVid = mediaItem.type == "video"
-                            val thumbSource = if (isVid) (mediaItem.thumbnail ?: mediaUrl) else mediaUrl
+                        previewItems.forEach { entry ->
+                            val isVid = entry.isVideo
+                            val thumbSource = if (isVid) (entry.thumbnailUrl ?: entry.url) else entry.url
                             val resId = resolveDrawableId(thumbSource.removePrefix("drawable://"))
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -7584,22 +7868,25 @@ fun FullScreenPeepProfileDetailScreen(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(Color.Black.copy(alpha = 0.1f))
                                     .clickable {
-                                        activeFullScreenMediaDrawable = mediaUrl
-                                        onOpenPhotoFullScreen?.invoke(mediaUrl)
+                                        if (isMediaLocked && onRequireUnlockBeforeAction != null) {
+                                            onRequireUnlockBeforeAction { activeFullScreenMediaDrawable = entry.url }
+                                        } else {
+                                            activeFullScreenMediaDrawable = entry.url
+                                        }
                                     }
-                                    .testTag("peep_profile_media_$mediaUrl")
+                                    .testTag("peep_profile_media_${entry.id}")
                             ) {
                                 if (resId != null) {
                                     Image(
                                         painter = painterResource(id = resId),
-                                        contentDescription = desc,
+                                        contentDescription = if (isVid) "Shared video" else "Shared photo",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
                                     AsyncImage(
                                         model = thumbSource,
-                                        contentDescription = desc,
+                                        contentDescription = if (isVid) "Shared video" else "Shared photo",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -7627,9 +7914,16 @@ fun FullScreenPeepProfileDetailScreen(
                         }
                     }
                 }
-            }
+            } // End Media section Column
+            } // Close padded Column around Media
+            } // End !isMegaAi Media guard
 
             if (chat.isGroup) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
                 val groupMembersList = actualGroupMembers
                 Spacer(modifier = Modifier.height(20.dp))
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -7746,15 +8040,58 @@ fun FullScreenPeepProfileDetailScreen(
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Text(
-                            text = "Exit group 🚪",
+                            text = "Exit group",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
-                            color = MissedCallRed
+                            color = palette.destructiveRed
                         )
                     }
                 }
+                } // End group padded Column
             } else if (!isMegaAi && !isSelfAccount) {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+                // Streak section (below Media, above Mute notifications; hidden when show_streaks=false or no row)
+                com.example.ui.components.ChatInfoStreakSection(
+                    streak = chatStreak,
+                    showStreaks = effectiveShowStreaks,
+                    currentUserId = userProfile.id,
+                    peerName = editedPeepName,
+                    isStreakMuted = isStreakMuted,
+                    palette = palette,
+                    onOpenDetails = { showStreakDetailsSheet = true },
+                    onToggleMuteStreak = { desiredMute ->
+                        isStreakMuted = desiredMute
+                        val targetPeer = resolvedPeerUuid
+                        scope.launch {
+                            val ok = com.example.network.ChatStreaksApi.setStreakMuted(
+                                userId = userProfile.id,
+                                peerId = targetPeer,
+                                muted = desiredMute
+                            )
+                            if (ok) {
+                                val cached = com.example.network.MutedStreaksCache.loadPeerIds(context, userProfile.id).toMutableSet()
+                                if (desiredMute) cached.add(targetPeer.lowercase()) else cached.remove(targetPeer.lowercase())
+                                com.example.network.MutedStreaksCache.savePeerIds(context, userProfile.id, cached)
+                                com.example.network.MutedStreaksEventBus.emit(targetPeer)
+                                Toast.makeText(
+                                    context,
+                                    if (desiredMute) "Streak reminders muted for $editedPeepName" else "Streak reminders turned on for $editedPeepName",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                isStreakMuted = !desiredMute
+                                Toast.makeText(context, "Could not update streak reminders", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Mute notifications row
                 if (onMuteClick != null) {
@@ -7769,7 +8106,7 @@ fun FullScreenPeepProfileDetailScreen(
                         Icon(
                             imageVector = if (isChatMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications,
                             contentDescription = "Mute notifications",
-                            tint = DeepPurplePrimary,
+                            tint = palette.actionIconTint,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -7778,12 +8115,12 @@ fun FullScreenPeepProfileDetailScreen(
                                 text = "Mute notifications",
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = textColor
+                                color = palette.primaryText
                             )
                             Text(
                                 text = muteSubtitle.ifBlank { "None" },
                                 fontSize = 12.5.sp,
-                                color = subtleColor
+                                color = palette.secondaryText
                             )
                         }
                     }
@@ -7800,7 +8137,7 @@ fun FullScreenPeepProfileDetailScreen(
                     Icon(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = null,
-                        tint = DeepPurplePrimary,
+                        tint = palette.actionIconTint,
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(14.dp))
@@ -7809,12 +8146,12 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Chat Lock",
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = textColor
+                            color = palette.primaryText
                         )
                         Text(
                             text = "Lock this chat with fingerprint or PIN",
                             fontSize = 12.5.sp,
-                            color = subtleColor
+                            color = palette.secondaryText
                         )
                     }
                     Switch(
@@ -7822,7 +8159,9 @@ fun FullScreenPeepProfileDetailScreen(
                         onCheckedChange = { desired -> onToggleChatLock?.invoke(desired) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = DeepPurplePrimary
+                            checkedTrackColor = palette.themeAccent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = palette.toggleOffTrack
                         ),
                         modifier = Modifier.testTag("chat_info_lock_toggle")
                     )
@@ -7839,7 +8178,7 @@ fun FullScreenPeepProfileDetailScreen(
                     Icon(
                         imageVector = Icons.Filled.VisibilityOff,
                         contentDescription = null,
-                        tint = if (isChatLocked) DeepPurplePrimary else subtleColor.copy(alpha = 0.5f),
+                        tint = if (isChatLocked) palette.actionIconTint else palette.secondaryText.copy(alpha = 0.5f),
                         modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(14.dp))
@@ -7848,12 +8187,12 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Hide from Chats",
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isChatLocked) textColor else subtleColor.copy(alpha = 0.6f)
+                            color = if (isChatLocked) palette.primaryText else palette.secondaryText.copy(alpha = 0.6f)
                         )
                         Text(
                             text = "Only show after typing secret code in search",
                             fontSize = 12.5.sp,
-                            color = if (isChatLocked) subtleColor else subtleColor.copy(alpha = 0.5f)
+                            color = if (isChatLocked) palette.secondaryText else palette.secondaryText.copy(alpha = 0.5f)
                         )
                     }
                     Switch(
@@ -7862,13 +8201,15 @@ fun FullScreenPeepProfileDetailScreen(
                         onCheckedChange = { desired -> onToggleHideFromChats?.invoke(desired) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
-                            checkedTrackColor = DeepPurplePrimary
+                            checkedTrackColor = palette.themeAccent,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = palette.toggleOffTrack
                         ),
                         modifier = Modifier.testTag("chat_info_hide_toggle")
                     )
                 }
 
-                // Disappearing messages row (exact order after Hide from Chats — purple Timer vector icon)
+                // Disappearing messages row (exact order after Hide from Chats — theme Timer vector icon)
                 if (onDisappearingClick != null) {
                     val disappLabel = com.example.network.formatDisappearingShort(disappearingDurationSeconds)
                     val isDisappOn = disappearingDurationSeconds != null && disappearingDurationSeconds > 0
@@ -7883,7 +8224,7 @@ fun FullScreenPeepProfileDetailScreen(
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Filled.Timer,
                             contentDescription = "Disappearing messages",
-                            tint = DeepPurplePrimary,
+                            tint = palette.actionIconTint,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -7891,26 +8232,26 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Disappearing messages",
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = textColor,
+                            color = palette.primaryText,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = disappLabel,
                             fontSize = 13.5.sp,
                             fontWeight = if (isDisappOn) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isDisappOn) DeepPurplePrimary else subtleColor
+                            color = if (isDisappOn) palette.actionIconTint else palette.secondaryText
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
                             contentDescription = null,
-                            tint = subtleColor,
+                            tint = palette.secondaryText,
                             modifier = Modifier.size(19.dp)
                         )
                     }
                 }
 
-                // Kept messages row (exact order after Disappearing messages — purple Bookmark outline vector icon)
+                // Kept messages row (exact order after Disappearing messages — theme Bookmark outline vector icon)
                 if (onKeptMessagesClick != null) {
                     Row(
                         modifier = Modifier
@@ -7923,7 +8264,7 @@ fun FullScreenPeepProfileDetailScreen(
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Outlined.BookmarkBorder,
                             contentDescription = "Kept messages",
-                            tint = DeepPurplePrimary,
+                            tint = palette.actionIconTint,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -7931,7 +8272,7 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Kept messages",
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = textColor,
+                            color = palette.primaryText,
                             modifier = Modifier.weight(1f)
                         )
                         if (keptMessagesCount > 0) {
@@ -7939,14 +8280,14 @@ fun FullScreenPeepProfileDetailScreen(
                                 text = keptMessagesCount.toString(),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = subtleColor
+                                color = palette.secondaryText
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
                             contentDescription = null,
-                            tint = subtleColor,
+                            tint = palette.secondaryText,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -7965,7 +8306,7 @@ fun FullScreenPeepProfileDetailScreen(
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Filled.Schedule,
                             contentDescription = "Scheduled messages",
-                            tint = DeepPurplePrimary,
+                            tint = palette.actionIconTint,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -7973,7 +8314,7 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Scheduled messages",
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = textColor,
+                            color = palette.primaryText,
                             modifier = Modifier.weight(1f)
                         )
                         if (scheduledMessagesCount > 0) {
@@ -7981,14 +8322,74 @@ fun FullScreenPeepProfileDetailScreen(
                                 text = scheduledMessagesCount.toString(),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = subtleColor
+                                color = palette.secondaryText
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
                         Icon(
                             imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
                             contentDescription = null,
-                            tint = subtleColor,
+                            tint = palette.secondaryText,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                // Reminders row (exact existing row style, purple pending count badge + next time subtitle)
+                if (onRemindersClick != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (isMediaLocked && onRequireUnlockBeforeAction != null) {
+                                    onRequireUnlockBeforeAction { onRemindersClick() }
+                                } else {
+                                    onRemindersClick()
+                                }
+                            }
+                            .padding(vertical = 12.dp)
+                            .testTag("chat_info_reminders_row"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.NotificationsActive,
+                            contentDescription = "Reminders",
+                            tint = palette.actionIconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Reminders",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.primaryText
+                            )
+                            Text(
+                                text = if (remindersCount > 0 && !nextReminderLabel.isNullOrBlank()) nextReminderLabel else "None",
+                                fontSize = 12.5.sp,
+                                color = palette.secondaryText
+                            )
+                        }
+                        if (remindersCount > 0) {
+                            Surface(
+                                color = DeepPurplePrimary,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    text = remindersCount.toString(),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.secondaryText,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -8012,7 +8413,7 @@ fun FullScreenPeepProfileDetailScreen(
                         Icon(
                             imageVector = Icons.Filled.Flag,
                             contentDescription = null,
-                            tint = Color(0xFFE57373),
+                            tint = palette.destructiveRed,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -8020,7 +8421,7 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Report $editedPeepName",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFFE57373)
+                            color = palette.destructiveRed
                         )
                     }
                 }
@@ -8039,7 +8440,7 @@ fun FullScreenPeepProfileDetailScreen(
                         Icon(
                             imageVector = Icons.Filled.Block,
                             contentDescription = null,
-                            tint = Color(0xFFE57373),
+                            tint = palette.destructiveRed,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(14.dp))
@@ -8047,14 +8448,201 @@ fun FullScreenPeepProfileDetailScreen(
                             text = "Block $editedPeepName",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
-                            color = Color(0xFFE57373)
+                            color = palette.destructiveRed
                         )
                     }
                 }
+
+                if (onDeleteChat != null) {
+                    Surface(
+                        onClick = onDeleteChat,
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("peep_profile_delete_chat_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = palette.destructiveRed,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = "Delete chat",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.destructiveRed
+                            )
+                        }
+                    }
+                }
     }
+            Spacer(modifier = Modifier.height(24.dp))
+                } // End else-if padded Column
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+                } // End verticalScroll Column
+
+                // Sticky Collapsing Header overlay (top-left back arrow ONLY + compact avatar + name + @username on scroll)
+                com.example.ui.components.ChatInfoStickyCollapsedHeader(
+                    collapseFraction = collapseFraction,
+                    displayName = editedPeepName,
+                    handle = handle,
+                    avatarResName = effectiveAvatar,
+                    hasActiveStory = hasActiveStory,
+                    isStoryViewed = isStoryViewed,
+                    isVerified = isAccountVerified,
+                    isOwnerOverride = isOwnerOverride,
+                    isAiBot = isMegaAi,
+                    isGroup = chat.isGroup,
+                    groupInitials = chat.groupMemberInitials,
+                    ownerId = if (!chat.isGroup && !isMegaAi) resolvedPeerUuid.ifBlank { null } else null,
+                    isOwnProfileMedia = isSelfAccount,
+                    updatedAt = freshPeerHeader?.updatedAt,
+                    palette = palette,
+                    onBack = onClose,
+                    onAvatarClick = handleAvatarTap,
+                    onTitleClick = {
+                        scope.launch { scrollState.animateScrollTo(0) }
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
+        }
+
+        // Story options bottom sheet (View story / View profile picture / Cancel)
+        if (showStoryOptionsSheet) {
+            com.example.ui.components.ChatInfoStoryOptionsSheet(
+                palette = palette,
+                onViewStory = {
+                    val target = matchingStories.firstOrNull { !it.isViewed } ?: matchingStories.firstOrNull()
+                    if (target != null) {
+                        onViewStory?.invoke(target)
+                    }
+                },
+                onViewProfilePicture = {
+                    openDirectProfilePictureViewer()
+                },
+                onDismiss = { showStoryOptionsSheet = false }
+            )
+        }
+
+        // Streak details bottom sheet
+        var showShareStreakFromChatInfo by remember { mutableStateOf(false) }
+        if (showStreakDetailsSheet) {
+            com.example.ui.components.StreakDetailsModalSheet(
+                streak = chatStreak,
+                currentUserId = userProfile.id,
+                myName = userProfile.name,
+                myAvatar = userProfile.avatarResName,
+                peerName = editedPeepName,
+                peerAvatar = chat.avatarResName,
+                peerUserId = resolvedPeerUuid,
+                peerIsVerified = chat.isVerified || matchedPeep?.isVerified == true,
+                peerIsOwner = matchedPeep?.isOwner == true,
+                isDarkMode = isDarkMode,
+                isStreakMuted = isStreakMuted,
+                onSendMessage = {
+                    showStreakDetailsSheet = false
+                    onMessage()
+                },
+                onShareStreak = {
+                    if (chatStreak != null) {
+                        showStreakDetailsSheet = false
+                        showShareStreakFromChatInfo = true
+                    }
+                },
+                onToggleMuteStreak = {
+                    val desiredMute = !isStreakMuted
+                    isStreakMuted = desiredMute
+                    val targetPeer = resolvedPeerUuid
+                    scope.launch {
+                        val ok = com.example.network.ChatStreaksApi.setStreakMuted(
+                            userId = userProfile.id,
+                            peerId = targetPeer,
+                            muted = desiredMute
+                        )
+                        if (ok) {
+                            val cached = com.example.network.MutedStreaksCache.loadPeerIds(context, userProfile.id).toMutableSet()
+                            if (desiredMute) cached.add(targetPeer.lowercase()) else cached.remove(targetPeer.lowercase())
+                            com.example.network.MutedStreaksCache.savePeerIds(context, userProfile.id, cached)
+                            com.example.network.MutedStreaksEventBus.emit(targetPeer)
+                            Toast.makeText(
+                                context,
+                                if (desiredMute) "Streak reminders muted for $editedPeepName" else "Streak reminders turned on for $editedPeepName",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            isStreakMuted = !desiredMute
+                            Toast.makeText(context, "Could not update streak reminders", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onOpenStreakSettings = {
+                    showStreakDetailsSheet = false
+                    onOpenStreakSettings?.invoke()
+                },
+                onDismiss = { showStreakDetailsSheet = false }
+            )
+        }
+        if (showShareStreakFromChatInfo && chatStreak != null) {
+            val s = chatStreak!!
+            com.example.ui.components.ShareStreakOrBadgeModalSheet(
+                title = "${s.streak_count} day streak with $editedPeepName",
+                subtitle = "Keep the flame alive on MegaChat Go",
+                shareText = "${s.streak_count} day streak with $editedPeepName on MegaChat Go",
+                isDarkMode = isDarkMode,
+                myAvatar = userProfile.avatarResName,
+                myName = userProfile.name,
+                peerAvatar = chat.avatarResName,
+                peerName = editedPeepName,
+                streakCount = s.streak_count,
+                onDismiss = { showShareStreakFromChatInfo = false }
+            )
+        }
+
+        // Full-screen profile picture viewer with real Supabase likes
+        activeProfilePicViewerItem?.let { picItem ->
+            com.example.ui.components.FullScreenMediaViewerModal(
+                item = picItem,
+                isLiked = profilePicLikedByMe,
+                likesCount = profilePicLikesCount,
+                onToggleLike = {
+                    val ownerIdForLikes = resolvedPeerUuid
+                    if (com.example.network.SupabaseClient.isValidUuid(ownerIdForLikes)) {
+                        val prevLiked = profilePicLikedByMe
+                        val prevCount = profilePicLikesCount
+                        val nowLiked = !prevLiked
+                        profilePicLikedByMe = nowLiked
+                        profilePicLikesCount = (if (nowLiked) prevCount + 1 else prevCount - 1).coerceAtLeast(0)
+                        scope.launch {
+                            val res = if (nowLiked) {
+                                com.example.network.ProfilePrivacyAndLikesApi.likeProfilePicture(
+                                    profileId = ownerIdForLikes,
+                                    likerId = userProfile.id
+                                )
+                            } else {
+                                com.example.network.ProfilePrivacyAndLikesApi.unlikeProfilePicture(
+                                    profileId = ownerIdForLikes,
+                                    likerId = userProfile.id
+                                )
+                            }
+                            res.onFailure {
+                                profilePicLikedByMe = prevLiked
+                                profilePicLikesCount = prevCount
+                                Toast.makeText(context, "Could not update like", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+                onDismiss = { activeProfilePicViewerItem = null },
+                isOwnProfilePicture = isSelfAccount
+            )
         }
     }
 
@@ -8102,7 +8690,6 @@ fun FullScreenPeepProfileDetailScreen(
             }
         )
     }
-}
 }
 
 /**

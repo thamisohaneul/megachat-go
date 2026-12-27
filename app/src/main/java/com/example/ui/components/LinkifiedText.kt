@@ -213,111 +213,44 @@ fun LinkifiedText(
         linkColor,
         mentionColor,
         mentionFontWeight,
+        fontWeight,
         ambientInternalLinkClick,
         effectiveMentionClick,
         badgeDirectory
     ) {
-        buildAnnotatedString {
-            val combinedRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachatgo\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_]+)""")
-            var lastIdx = 0
-            val matches = combinedRegex.findAll(text)
-
-            for (match in matches) {
-                if (match.range.first > lastIdx) {
-                    append(text.substring(lastIdx, match.range.first))
+        buildMegaRichAnnotatedText(
+            text = text,
+            baseColor = color,
+            baseFontWeight = fontWeight,
+            linkColor = linkColor,
+            mentionColor = mentionColor,
+            mentionFontWeight = mentionFontWeight,
+            hashtagColor = linkColor,
+            useLinkAnnotations = true,
+            onUrlClick = { targetUrl ->
+                handleMegaChatLinkClick(
+                    rawUrl = targetUrl,
+                    context = context,
+                    onInternalLinkClick = ambientInternalLinkClick,
+                    onMentionClick = effectiveMentionClick
+                )
+            },
+            onMentionClick = { mentionToken ->
+                if (effectiveMentionClick != null) {
+                    effectiveMentionClick(mentionToken)
+                } else {
+                    ambientInternalLinkClick?.invoke("/@${mentionToken.removePrefix("@")}")
                 }
-                val rawToken = match.value
-                val (token, trailingPunct) = stripTrailingUrlPunctuation(rawToken)
-                val isUrl = urlPattern.matches(token) || token.startsWith("/")
-                val isMention = !isUrl && mentionRegex.matches(token) && !token.equals("@highlight", ignoreCase = true)
-                val isHashtag = !isUrl && !isMention && hashtagRegex.matches(token)
-
-                when {
-                    isUrl && token.isNotBlank() -> {
-                        val targetUrl = token
-                        withLink(
-                            LinkAnnotation.Clickable(
-                                tag = "URL",
-                                styles = TextLinkStyles(
-                                    style = SpanStyle(
-                                        color = linkColor,
-                                        fontWeight = FontWeight.SemiBold,
-                                        textDecoration = TextDecoration.Underline
-                                    )
-                                ),
-                                linkInteractionListener = {
-                                    handleMegaChatLinkClick(
-                                        rawUrl = targetUrl,
-                                        context = context,
-                                        onInternalLinkClick = ambientInternalLinkClick,
-                                        onMentionClick = effectiveMentionClick
-                                    )
-                                }
-                            )
-                        ) {
-                            append(token)
-                        }
-                        if (trailingPunct.isNotEmpty()) append(trailingPunct)
-                    }
-                    isMention && token.length > 1 -> {
-                        val mentionToken = token
-                        val isOwnerMention = isOwnerMentionHandle(mentionToken, badgeDirectory)
-                        withLink(
-                            LinkAnnotation.Clickable(
-                                tag = "MENTION",
-                                styles = TextLinkStyles(
-                                    style = SpanStyle(
-                                        color = mentionColor,
-                                        fontWeight = mentionFontWeight,
-                                        textDecoration = TextDecoration.Underline
-                                    )
-                                ),
-                                linkInteractionListener = {
-                                    if (effectiveMentionClick != null) {
-                                        effectiveMentionClick(mentionToken)
-                                    } else {
-                                        ambientInternalLinkClick?.invoke("/@${mentionToken.removePrefix("@")}")
-                                    }
-                                }
-                            )
-                        ) {
-                            append(token)
-                        }
-                        if (isOwnerMention) {
-                            appendInlineContent(INLINE_OWNER_BADGE_ID, " [Owner]")
-                        }
-                        if (trailingPunct.isNotEmpty()) append(trailingPunct)
-                    }
-                    isHashtag && token.length > 1 -> {
-                        val hashtagToken = token
-                        withLink(
-                            LinkAnnotation.Clickable(
-                                tag = "HASHTAG",
-                                styles = TextLinkStyles(
-                                    style = SpanStyle(
-                                        color = linkColor,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                ),
-                                linkInteractionListener = {
-                                    ambientInternalLinkClick?.invoke(hashtagToken)
-                                }
-                            )
-                        ) {
-                            append(token)
-                        }
-                        if (trailingPunct.isNotEmpty()) append(trailingPunct)
-                    }
-                    else -> {
-                        append(rawToken)
-                    }
+            },
+            onHashtagClick = { hashtagToken ->
+                ambientInternalLinkClick?.invoke(hashtagToken)
+            },
+            onOwnerBadgeInline = { builder, mentionToken ->
+                if (isOwnerMentionHandle(mentionToken, badgeDirectory)) {
+                    builder.appendInlineContent(INLINE_OWNER_BADGE_ID, " [Owner]")
                 }
-                lastIdx = match.range.last + 1
             }
-            if (lastIdx < text.length) {
-                append(text.substring(lastIdx))
-            }
-        }
+        )
     }
 
     Text(

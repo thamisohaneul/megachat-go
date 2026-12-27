@@ -497,7 +497,6 @@ fun ScheduledMessagesScreen(
                                 Box(
                                     modifier = Modifier
                                         .widthIn(min = if (isVoiceNote) 230.dp else 0.dp, max = 285.dp)
-                                        .background(outgoingBubbleFillColor, defaultOutgoingShape)
                                         .megaStyledChatBubble(
                                             spec = msgBubbleSpec,
                                             isMine = true,

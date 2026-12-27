@@ -292,7 +292,7 @@ fun ViewOnceBubbleContent(
                     isRead && showReadTicks -> Icon(
                         imageVector = Icons.Filled.DoneAll,
                         contentDescription = "Read",
-                        tint = Color(0xFF34B7F1),
+                        tint = TickGreenRead,
                         modifier = Modifier.size(15.dp)
                     )
                     isDelivered -> Icon(

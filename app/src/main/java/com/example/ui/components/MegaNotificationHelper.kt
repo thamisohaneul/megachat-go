@@ -1461,22 +1461,83 @@ object MegaNotificationHelper {
         dataActions: List<PushActionSpec> = emptyList(),
         chatThumbnail: String? = null,
         notificationTag: String? = null,
-        isLockedChat: Boolean = false
+        isLockedChat: Boolean = false,
+        notificationTitle: String = "MegaChat Go",
+        rightImageUrl: String? = null,
+        bigImageUrl: String? = null,
+        useBigPicture: Boolean = false,
+        isViewOnce: Boolean = false
     ): NotificationCompat.Builder {
         ensureChannels(context)
-        val effectiveSenderName = if (isLockedChat) "MegaChat Go" else senderName
-        val effectiveAvatarUrl = if (isLockedChat) "" else senderAvatar
-        val avatarBitmap = createMessengerAvatarWithBadgeBitmap(
-            context = context,
-            senderName = effectiveSenderName,
-            senderAvatar = effectiveAvatarUrl,
-            sizePx = 192,
-            peerUserId = if (isLockedChat) "" else peerUserId,
-            allowUnloadedPrivacy = true
-        )
-
         val normType = type.orEmpty().trim().lowercase(Locale.US)
         val normMsgType = msgType.orEmpty().trim().lowercase(Locale.US)
+        val isStreakReminder = normType == "streak_reminder"
+        val isBadgeEarned = normType == "badge_earned"
+        val resolvedNotificationTitle = if (isLockedChat) {
+            "MegaChat Go"
+        } else {
+            notificationTitle.trim().ifBlank { "MegaChat Go" }
+        }
+        val effectiveSenderName = if (isLockedChat) "MegaChat Go" else senderName.trim()
+        val effectiveAvatarUrl = if (isLockedChat) "" else senderAvatar.trim()
+        val effectiveRightImageUrl = if (isLockedChat) "" else rightImageUrl?.trim().orEmpty().ifBlank { effectiveAvatarUrl }
+        val isPhotoOrVideoMsgType = normMsgType.contains("photo") ||
+            normMsgType.contains("image") ||
+            (normMsgType.contains("video") && !normMsgType.contains("video_note"))
+        val largeIconBitmap: Bitmap = when {
+            isLockedChat -> createMessengerAvatarWithBadgeBitmap(
+                context = context,
+                senderName = "MegaChat Go",
+                senderAvatar = "",
+                sizePx = 192,
+                peerUserId = "",
+                allowUnloadedPrivacy = true
+            )
+            isBadgeEarned -> {
+                val badgeOrLogo = if (effectiveRightImageUrl.startsWith("http://", ignoreCase = true) ||
+                    effectiveRightImageUrl.startsWith("https://", ignoreCase = true)
+                ) {
+                    loadNotificationBitmapWithCoil(context, effectiveRightImageUrl)
+                } else if (effectiveRightImageUrl.isNotBlank()) {
+                    val resId = context.resources.getIdentifier(effectiveRightImageUrl, "drawable", context.packageName)
+                    if (resId != 0) runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull() else null
+                } else null
+                badgeOrLogo
+                    ?: runCatching { BitmapFactory.decodeResource(context.resources, EXACT_APP_ICON_RES) }.getOrNull()
+                    ?: createMessengerAvatarWithBadgeBitmap(
+                        context = context,
+                        senderName = "MegaChat Go",
+                        senderAvatar = "",
+                        sizePx = 192,
+                        peerUserId = "",
+                        allowUnloadedPrivacy = true
+                    )
+            }
+            !isViewOnce &&
+                isPhotoOrVideoMsgType &&
+                effectiveRightImageUrl.isNotBlank() &&
+                !effectiveRightImageUrl.equals(effectiveAvatarUrl, ignoreCase = true) &&
+                (effectiveRightImageUrl.startsWith("http://", ignoreCase = true) || effectiveRightImageUrl.startsWith("https://", ignoreCase = true)) -> {
+                loadNotificationBitmapWithCoil(context, effectiveRightImageUrl)
+                    ?: createMessengerAvatarWithBadgeBitmap(
+                        context = context,
+                        senderName = effectiveSenderName.ifBlank { "MegaChat Go" },
+                        senderAvatar = effectiveAvatarUrl,
+                        sizePx = 192,
+                        peerUserId = peerUserId,
+                        allowUnloadedPrivacy = true
+                    )
+            }
+            else -> createMessengerAvatarWithBadgeBitmap(
+                context = context,
+                senderName = effectiveSenderName.ifBlank { "MegaChat Go" },
+                senderAvatar = effectiveRightImageUrl,
+                sizePx = 192,
+                peerUserId = peerUserId,
+                allowUnloadedPrivacy = true
+            )
+        }
+
         val resolvedTargetId = targetId.orEmpty().trim()
         val resolvedPostId = postId.orEmpty().trim().ifBlank {
             if (normType == "post" || normType == "new_post" || normType.contains("repost") || normType.contains("like") || normType.contains("comment")) {
@@ -1489,6 +1550,8 @@ object MegaNotificationHelper {
             normType == "verified" ||
             normType == "verification" ||
             normType == "verify_reminder" ||
+            isBadgeEarned ||
+            isStreakReminder ||
             normType.contains("follow") ||
             normType.contains("repost") ||
             normType.contains("like") ||
@@ -1497,6 +1560,7 @@ object MegaNotificationHelper {
         val rawTrimmedText = messageText.trim()
         val effectiveMessageText = if (rawTrimmedText.isBlank() || rawTrimmedText == "New message" || rawTrimmedText == "New activity") {
             when {
+                isViewOnce -> VIEW_ONCE_NOTIFICATION_TEXT
                 normMsgType == "photo" || normMsgType == "image" -> "📷 Photo"
                 normMsgType == "video_note" -> "Video note"
                 normMsgType == "video" -> "🎥 Video"
@@ -1507,7 +1571,37 @@ object MegaNotificationHelper {
             messageText
         }
 
-        val resolvedThumbUrl = chatThumbnail?.trim()?.takeIf { it.isNotBlank() } ?: ""
+        val resolvedThumbUrl = if (isViewOnce || isStreakReminder || isBadgeEarned || isLockedChat) {
+            ""
+        } else {
+            chatThumbnail?.trim()?.takeIf { it.isNotBlank() } ?: ""
+        }
+        val resolvedBigImageUrl = if (
+            useBigPicture &&
+            !isLockedChat &&
+            !isViewOnce &&
+            !isStreakReminder &&
+            !isBadgeEarned &&
+            !isSocialNotification &&
+            appendSelfReplyText.isNullOrBlank()
+        ) {
+            bigImageUrl?.trim()?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals(effectiveAvatarUrl, ignoreCase = true)
+            } ?: resolvedThumbUrl.takeIf {
+                it.isNotBlank() &&
+                    !it.equals(effectiveAvatarUrl, ignoreCase = true)
+            }.orEmpty()
+        } else {
+            ""
+        }
+        val resolvedNotifTag = notificationTag?.takeIf { it.isNotBlank() }
+            ?: when {
+                isStreakReminder && peerUserId.isNotBlank() -> "streak_reminder_$peerUserId"
+                isBadgeEarned -> "badge_earned_${resolvedTargetId.ifBlank { "self" }}"
+                !isSocialNotification && peerUserId.isNotBlank() -> "message_$peerUserId"
+                else -> ""
+            }
 
         if (recordInHistory && !isSocialNotification && effectiveMessageText.isNotBlank()) {
             val list = conversationHistory.getOrPut(notificationId) { mutableListOf() }
@@ -1567,8 +1661,12 @@ object MegaNotificationHelper {
             putExtra("target_id", resolvedTargetId)
             putExtra("post_id", resolvedPostId)
             putExtra("message_id", messageId)
-            putExtra("sender_name", senderName)
-            putExtra("sender_avatar", senderAvatar)
+            putExtra("sender_name", effectiveSenderName)
+            putExtra("sender_avatar", effectiveAvatarUrl)
+            putExtra("peer_user_id", if (isLockedChat) "" else peerUserId)
+            putExtra("notification_title", resolvedNotificationTitle)
+            putExtra("notification_id", notificationId)
+            if (resolvedNotifTag.isNotBlank()) putExtra("notification_tag", resolvedNotifTag)
             putExtra("media_url", mediaUrl ?: "")
             if (!chatId.isNullOrBlank()) putExtra("chat_id", chatId)
         }
@@ -1593,10 +1691,16 @@ object MegaNotificationHelper {
 
         fun Intent.putCommonNotificationExtras() {
             putExtra("notification_id", notificationId)
+            putExtra("notification_title", resolvedNotificationTitle)
             putExtra("chat_id", chatId.orEmpty())
             putExtra("message_id", messageId)
-            putExtra("sender_name", senderName)
-            putExtra("sender_avatar", senderAvatar)
+            putExtra("sender_name", effectiveSenderName)
+            putExtra("sender_avatar", effectiveAvatarUrl)
+            putExtra("right_image", effectiveRightImageUrl)
+            putExtra("big_image", resolvedBigImageUrl)
+            putExtra("use_big_picture", useBigPicture)
+            putExtra("is_view_once", isViewOnce)
+            putExtra("is_locked_chat", isLockedChat)
             putExtra("message_text", effectiveMessageText)
             putExtra("peer_user_id", peerUserId)
             putExtra("my_user_id", myUserId)
@@ -1615,11 +1719,7 @@ object MegaNotificationHelper {
             putExtra("action_3", action3.orEmpty())
             putExtra("is_liked", isLiked)
             putExtra("is_reposted", isReposted)
-            putExtra(
-                "notification_tag",
-                notificationTag?.takeIf { it.isNotBlank() }
-                    ?: if (!isSocialNotification && peerUserId.isNotBlank()) "message_$peerUserId" else ""
-            )
+            putExtra("notification_tag", resolvedNotifTag)
         }
 
         val isPostLikeTarget = resolvedPostId.isNotBlank() && (
@@ -2046,38 +2146,119 @@ object MegaNotificationHelper {
                         renewPendingIntent
                     ).build()
                 }
+                normId == "mute_streak" || normTitle == "mute streak" || normTitle == "mute_streak" -> {
+                    val muteStreakIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_MUTE_STREAK
+                        putCommonNotificationExtras()
+                    }
+                    val muteStreakPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        notificationId + 94001 + actionIndex,
+                        muteStreakIntent,
+                        immutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        spec.title.ifBlank { "Mute streak" },
+                        muteStreakPendingIntent
+                    )
+                        .setShowsUserInterface(false)
+                        .build()
+                }
+                normId == "view_chat" || normTitle == "view chat" || normTitle == "view_chat" -> {
+                    val resolvedChatLink = linkUrlStr.takeIf { it.startsWith("/chat/") }
+                        ?: chatId?.takeIf { it.isNotBlank() }?.let { "/chat/$it" }
+                        ?: if (myUserId.isNotBlank() && peerUserId.isNotBlank()) {
+                            val s1 = com.example.network.SupabaseClient.ensureValidUuidString(myUserId)
+                            val s2 = com.example.network.SupabaseClient.ensureValidUuidString(peerUserId)
+                            "/chat/chat_${listOf(s1, s2).sorted().joinToString("_")}"
+                        } else linkUrlStr
+                    val viewChatIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        data = android.net.Uri.parse("https://megachat.app$resolvedChatLink")
+                        putExtra("deep_link", resolvedChatLink)
+                        putExtra("link_url", resolvedChatLink)
+                        putExtra("notification_action", "view_chat")
+                        putExtra("notification_id", notificationId)
+                        if (resolvedNotifTag.isNotBlank()) putExtra("notification_tag", resolvedNotifTag)
+                        putExtra("type", type.orEmpty())
+                        putExtra("peer_user_id", peerUserId)
+                        putExtra("sender_name", effectiveSenderName)
+                        if (!chatId.isNullOrBlank()) putExtra("chat_id", chatId)
+                    }
+                    val viewChatPendingIntent = PendingIntent.getActivity(
+                        context,
+                        notificationId + 97001 + actionIndex,
+                        viewChatIntent,
+                        immutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        spec.title.ifBlank { "View chat" },
+                        viewChatPendingIntent
+                    ).build()
+                }
+                normId == "view_badge" || normTitle == "view badge" || normTitle == "view_badge" -> {
+                    val badgeIntent = Intent(context, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        data = android.net.Uri.parse("https://megachat.app/badges_claimable")
+                        putExtra("deep_link", "/badges_claimable")
+                        putExtra("link_url", "/badges_claimable")
+                        putExtra("notification_action", "view_badge")
+                        putExtra("notification_id", notificationId)
+                        if (resolvedNotifTag.isNotBlank()) putExtra("notification_tag", resolvedNotifTag)
+                        putExtra("type", type.orEmpty())
+                    }
+                    val badgePendingIntent = PendingIntent.getActivity(
+                        context,
+                        notificationId + 95001 + actionIndex,
+                        badgeIntent,
+                        immutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        spec.title.ifBlank { "View badge" },
+                        badgePendingIntent
+                    ).build()
+                }
+                normId == "dismiss" || normTitle == "dismiss" -> {
+                    val dismissIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_CLEAR_NOTIFICATION
+                        putCommonNotificationExtras()
+                    }
+                    val dismissPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        notificationId + 96001 + actionIndex,
+                        dismissIntent,
+                        immutableFlags
+                    )
+                    NotificationCompat.Action.Builder(
+                        NOTIFICATION_TRANSPARENT_ICON_RES,
+                        spec.title.ifBlank { "Dismiss" },
+                        dismissPendingIntent
+                    )
+                        .setShowsUserInterface(false)
+                        .build()
+                }
                 else -> buildActionForLabel(spec.title.ifBlank { spec.id }, actionIndex)
             }
         }
 
-        val mePerson = Person.Builder()
-            .setName("You")
-            .setKey(myUserId.ifBlank { "self" })
-            .build()
-        val senderPerson = Person.Builder()
-            .setName(senderName)
-            .setKey(peerUserId.ifBlank { chatId ?: senderName })
-            .setIcon(IconCompat.createWithBitmap(avatarBitmap))
-            .build()
-
-        val messagingStyle = NotificationCompat.MessagingStyle(mePerson)
-        if (isGroup) {
-            messagingStyle.conversationTitle = senderName
-            messagingStyle.isGroupConversation = true
-        }
-        entries.forEach { entry ->
-            val person = if (entry.isFromMe) mePerson else senderPerson
-            messagingStyle.addMessage(entry.messageText, entry.timestampMillis, person)
-        }
-
         val lastEntry = entries.last()
         val previewText = if (lastEntry.isFromMe) "You: ${lastEntry.messageText}" else lastEntry.messageText
+        val expandedBodyText = if (entries.size > 1 && !isSocialNotification && !isStreakReminder && !isBadgeEarned) {
+            entries.joinToString("\n") { entry ->
+                if (entry.isFromMe) "You: ${entry.messageText}" else entry.messageText
+            }
+        } else {
+            previewText
+        }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_FCM_MESSAGES)
             .setSmallIcon(NOTIFICATION_TRANSPARENT_ICON_RES)
-            .setLargeIcon(avatarBitmap)
+            .setLargeIcon(largeIconBitmap)
             .setColor(DEEP_PURPLE_COLOR)
-            .setContentTitle(senderName)
+            .setContentTitle(resolvedNotificationTitle)
             .setContentText(previewText)
             .setWhen(timestampMillis)
             .setShowWhen(true)
@@ -2190,37 +2371,32 @@ object MegaNotificationHelper {
                     } else {
                         rawSpecs
                     }
-                    val isPhotoOrVideo = !isSocialNotification && (
-                        normMsgType.contains("photo") ||
-                            normMsgType.contains("image") ||
-                            (normMsgType.contains("video") && !normMsgType.contains("video_note")) ||
-                            resolvedThumbUrl.isNotBlank()
-                        )
-                    val bigBitmap = if (appendSelfReplyText.isNullOrBlank() && isPhotoOrVideo && resolvedThumbUrl.isNotBlank()) {
-                        loadNotificationBitmapWithCoil(context, resolvedThumbUrl)
+                    val bigBitmap = if (resolvedBigImageUrl.isNotBlank()) {
+                        loadNotificationBitmapWithCoil(context, resolvedBigImageUrl)
                     } else {
                         null
                     }
+                    val isChatCategory = !isSocialNotification && (!chatId.isNullOrBlank() || normMsgType in setOf("text", "voice_note", "voice", "audio", "video_note", "photo", "image", "video", "media", "view_once"))
                     if (bigBitmap != null) {
                         builder
                             .setStyle(
                                 NotificationCompat.BigPictureStyle()
                                     .bigPicture(bigBitmap)
-                                    .setBigContentTitle(senderName)
+                                    .setBigContentTitle(resolvedNotificationTitle)
                                     .setSummaryText(previewText)
                             )
                             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     } else {
-                        val isChatLike = !isSocialNotification && (!chatId.isNullOrBlank() || normMsgType in setOf("text", "voice_note", "voice", "audio", "video_note", "photo", "image", "video", "media"))
-                        if (isChatLike) {
-                            builder
-                                .setStyle(messagingStyle)
-                                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-                        } else {
-                            builder
-                                .setStyle(NotificationCompat.BigTextStyle().bigText(previewText))
-                                .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-                        }
+                        builder
+                            .setStyle(
+                                NotificationCompat.BigTextStyle()
+                                    .setBigContentTitle(resolvedNotificationTitle)
+                                    .bigText(expandedBodyText)
+                            )
+                            .setCategory(
+                                if (isChatCategory) NotificationCompat.CATEGORY_MESSAGE
+                                else NotificationCompat.CATEGORY_SOCIAL
+                            )
                     }
                     effectiveActionSpecs.take(3).forEachIndexed { idx, spec ->
                         builder.addAction(buildActionForSpec(spec, idx))
@@ -2255,7 +2431,13 @@ object MegaNotificationHelper {
         isLiked: Boolean = false,
         isReposted: Boolean = false,
         chatThumbnail: String? = null,
-        notificationTag: String? = null
+        notificationTag: String? = null,
+        notificationTitle: String = "MegaChat Go",
+        rightImageUrl: String? = null,
+        bigImageUrl: String? = null,
+        useBigPicture: Boolean = false,
+        isViewOnce: Boolean = false,
+        isLockedChat: Boolean = false
     ) {
         val builder = buildFcmSystemMessageNotification(
             context = context,
@@ -2282,7 +2464,13 @@ object MegaNotificationHelper {
             isReposted = isReposted,
             recordInHistory = false,
             chatThumbnail = chatThumbnail,
-            notificationTag = notificationTag
+            notificationTag = notificationTag,
+            isLockedChat = isLockedChat,
+            notificationTitle = notificationTitle,
+            rightImageUrl = rightImageUrl,
+            bigImageUrl = bigImageUrl,
+            useBigPicture = useBigPicture,
+            isViewOnce = isViewOnce
         )
         runCatching {
             val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -2321,7 +2509,11 @@ object MegaNotificationHelper {
         mediaUrl: String? = null,
         isGroup: Boolean = false,
         chatThumbnail: String? = null,
-        notificationTag: String? = null
+        notificationTag: String? = null,
+        notificationTitle: String = "MegaChat Go",
+        rightImageUrl: String? = null,
+        bigImageUrl: String? = null,
+        useBigPicture: Boolean = false
     ) {
         val nowMs = System.currentTimeMillis()
         val resolvedTag = notificationTag?.takeIf { it.isNotBlank() }
@@ -2349,7 +2541,11 @@ object MegaNotificationHelper {
             appendSelfReplyText = replyText,
             recordInHistory = true,
             chatThumbnail = chatThumbnail,
-            notificationTag = resolvedTag
+            notificationTag = resolvedTag,
+            notificationTitle = notificationTitle,
+            rightImageUrl = rightImageUrl,
+            bigImageUrl = bigImageUrl,
+            useBigPicture = useBigPicture
         )
         runCatching {
             val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

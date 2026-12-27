@@ -17,6 +17,9 @@ import com.example.ui.components.DeleteFolderConfirmationDialog
 import com.example.ui.components.OrganizeChatIntoFoldersDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +29,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +77,7 @@ import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material.icons.filled.FamilyRestroom
@@ -81,7 +87,9 @@ import androidx.compose.material.icons.filled.DesignServices
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.MarkChatUnread
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
@@ -96,6 +104,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.minimumInteractiveComponentSize
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -149,6 +158,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -238,6 +248,7 @@ fun ChatsScreen(
     onDeclineRequest: (String) -> Unit,
     onToggleDataSaver: () -> Unit,
     onMarkAllRead: () -> Unit,
+    onOpenReminders: () -> Unit = {},
     onSubScreenFullScreenChanged: (Boolean) -> Unit = {},
     onSetChatLockPin: ((String, String, String, String) -> Unit)? = null,
     onBlockPeep: ((String) -> Unit)? = null,
@@ -300,6 +311,12 @@ fun ChatsScreen(
     onRetryInterruptedBackup: () -> Unit = {},
     onDismissInterruptedBackup: () -> Unit = {},
     onConfirmMobileDataBackup: (Boolean) -> Unit = {},
+    chatStreaksByPeer: Map<String, com.example.network.ChatStreakRow> = emptyMap(),
+    mutedStreakPeerIds: Set<String> = emptySet(),
+    onToggleMuteStreak: ((peerId: String, peerName: String, mute: Boolean) -> Unit)? = null,
+    onClaimBadge: ((com.example.network.BadgeCatalogItem) -> Unit)? = null,
+    onOpenStreakSettings: (() -> Unit)? = null,
+    claimableBadgeForStreak: ((Int) -> com.example.network.BadgeCatalogItem?)? = null,
     onDisposeCleanup: () -> Unit = {}
 ) {
     DisposableEffect(Unit) {
@@ -391,6 +408,7 @@ fun ChatsScreen(
             onDeclineRequest = onDeclineRequest,
             onToggleDataSaver = onToggleDataSaver,
             onMarkAllRead = onMarkAllRead,
+            onOpenReminders = onOpenReminders,
             onSubScreenFullScreenChanged = onSubScreenFullScreenChanged,
             onSetChatLockPin = onSetChatLockPin,
             onBlockPeep = onBlockPeep,
@@ -453,6 +471,12 @@ fun ChatsScreen(
             onRetryInterruptedBackup = onRetryInterruptedBackup,
             onDismissInterruptedBackup = onDismissInterruptedBackup,
             onConfirmMobileDataBackup = onConfirmMobileDataBackup,
+            chatStreaksByPeer = chatStreaksByPeer,
+            mutedStreakPeerIds = mutedStreakPeerIds,
+            onToggleMuteStreak = onToggleMuteStreak,
+            onClaimBadge = onClaimBadge,
+            onOpenStreakSettings = onOpenStreakSettings,
+            claimableBadgeForStreak = claimableBadgeForStreak,
             onOpenCreateStory = {
                 if (onOpenCreateStoryScreen != null) {
                     onOpenCreateStoryScreen()
@@ -490,6 +514,7 @@ private fun ChatsScreenContent(
     onDeclineRequest: (String) -> Unit,
     onToggleDataSaver: () -> Unit,
     onMarkAllRead: () -> Unit,
+    onOpenReminders: () -> Unit = {},
     onSubScreenFullScreenChanged: (Boolean) -> Unit,
     onSetChatLockPin: ((String, String, String, String) -> Unit)?,
     onBlockPeep: ((String) -> Unit)?,
@@ -552,6 +577,12 @@ private fun ChatsScreenContent(
     onRetryInterruptedBackup: () -> Unit = {},
     onDismissInterruptedBackup: () -> Unit = {},
     onConfirmMobileDataBackup: (Boolean) -> Unit = {},
+    chatStreaksByPeer: Map<String, com.example.network.ChatStreakRow> = emptyMap(),
+    mutedStreakPeerIds: Set<String> = emptySet(),
+    onToggleMuteStreak: ((peerId: String, peerName: String, mute: Boolean) -> Unit)? = null,
+    onClaimBadge: ((com.example.network.BadgeCatalogItem) -> Unit)? = null,
+    onOpenStreakSettings: (() -> Unit)? = null,
+    claimableBadgeForStreak: ((Int) -> com.example.network.BadgeCatalogItem?)? = null,
     onOpenCreateStory: () -> Unit
 ) {
     val context = LocalContext.current
@@ -562,13 +593,16 @@ private fun ChatsScreenContent(
     var showCreateMasterPinDialog by remember { mutableStateOf(false) }
     var pendingUnlockChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var pendingUnlockPeerId by remember { mutableStateOf("") }
-    var unlockActionMode by remember { mutableStateOf("open") } // "open" or "disable_lock"
+    var unlockActionMode by remember { mutableStateOf("open") } // "open", "disable_lock", or "open_story"
+    var pendingStoryAfterUnlock by remember { mutableStateOf<StoryEntity?>(null) }
     var showForgotPinSheet by remember { mutableStateOf(false) }
     var pendingDeleteChatTarget by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var searchMaskedOverride by remember { mutableStateOf(false) }
     var viewingDetailChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var pendingBlockChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var localBlockedChatIds by remember { mutableStateOf(setOf<String>()) }
+    var selectedStreakTarget by remember { mutableStateOf<Pair<ChatThreadEntity, String>?>(null) }
+    var shareStreakTarget by remember { mutableStateOf<Pair<ChatThreadEntity, com.example.network.ChatStreakRow>?>(null) }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRequestsSheet by remember { mutableStateOf(false) }
@@ -705,13 +739,22 @@ private fun ChatsScreenContent(
         }
     }
 
+    val isPeerUnlockedWithTimeout: (String) -> Boolean = { peerId ->
+        if (peerId.isBlank() || peerId !in sessionUnlockedPeerIds) false
+        else {
+            val timeoutSec = chatLockSettings?.lock_timeout_seconds ?: 0
+            !com.example.network.ChatLockLocalPrefs.isPeerExitedTimeoutExpired(context, peerId, timeoutSec)
+        }
+    }
+
     val openChatWithLockCheck: (ChatThreadEntity) -> Unit = { targetChat ->
         val peerId = resolvePeerIdForChat(targetChat)
         val isLocked = peerId in lockedPeerIdSet || lockedChatPins.containsKey(targetChat.id)
-        if (!isLocked || peerId in sessionUnlockedPeerIds) {
+        if (!isLocked || isPeerUnlockedWithTimeout(peerId)) {
             onChatClick(targetChat.id)
         } else {
             unlockActionMode = "open"
+            pendingStoryAfterUnlock = null
             pendingUnlockPeerId = peerId
             val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
                 .filterIsInstance<androidx.fragment.app.FragmentActivity>()
@@ -732,6 +775,62 @@ private fun ChatsScreenContent(
                 )
             } else {
                 pendingUnlockChat = targetChat
+            }
+        }
+    }
+
+    val openStoryWithLockCheck: (StoryEntity, ChatThreadEntity?, String) -> Unit = { story, targetChatHint, peerIdHint ->
+        val resolvedChat = targetChatHint
+            ?: visibleBaseChats.firstOrNull {
+                val pid = resolvePeerIdForChat(it)
+                (peerIdHint.isNotBlank() && pid.equals(peerIdHint, ignoreCase = true)) ||
+                    (story.userId.isNotBlank() && pid.equals(story.userId.removePrefix("peep_"), ignoreCase = true)) ||
+                    (story.userHandle.isNotBlank() && it.handle.removePrefix("@").equals(story.userHandle.removePrefix("@"), ignoreCase = true))
+            }
+            ?: chats.firstOrNull {
+                val pid = resolvePeerIdForChat(it)
+                (peerIdHint.isNotBlank() && pid.equals(peerIdHint, ignoreCase = true)) ||
+                    (story.userId.isNotBlank() && pid.equals(story.userId.removePrefix("peep_"), ignoreCase = true)) ||
+                    (story.userHandle.isNotBlank() && it.handle.removePrefix("@").equals(story.userHandle.removePrefix("@"), ignoreCase = true))
+            }
+        val peerId = peerIdHint.ifBlank { resolvedChat?.let(resolvePeerIdForChat).orEmpty() }.ifBlank { story.userId.removePrefix("peep_") }
+        val isLocked = (peerId.isNotBlank() && peerId in lockedPeerIdSet) ||
+            (resolvedChat != null && lockedChatPins.containsKey(resolvedChat.id))
+        if (!isLocked || isPeerUnlockedWithTimeout(peerId)) {
+            onStoryClick(story)
+        } else {
+            val unlockTarget = resolvedChat ?: ChatThreadEntity(
+                id = "chat_$peerId",
+                name = story.userName.ifBlank { "Locked chat" },
+                handle = story.userHandle,
+                avatarResName = story.avatarResName,
+                lastMessagePreview = "",
+                timestampText = "",
+                unreadCount = 0
+            )
+            unlockActionMode = "open_story"
+            pendingStoryAfterUnlock = story
+            pendingUnlockPeerId = peerId
+            val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                .firstOrNull()
+            if (fragAct != null &&
+                com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+            ) {
+                com.example.network.BiometricUnlockHelper.showPrompt(
+                    activity = fragAct,
+                    title = "Unlock chat",
+                    subtitle = "Verify to view ${unlockTarget.name}'s story",
+                    onSuccess = {
+                        onMarkPeerUnlocked?.invoke(peerId)
+                        pendingStoryAfterUnlock = null
+                        onStoryClick(story)
+                    },
+                    onFallbackToPin = { pendingUnlockChat = unlockTarget }
+                )
+            } else {
+                pendingUnlockChat = unlockTarget
             }
         }
     }
@@ -854,6 +953,7 @@ private fun ChatsScreenContent(
                     onShowOverflowChange = { showOverflowMenu = it },
                     onNavigateToPeeps = onNavigateToPeeps,
                     onMarkAllRead = onMarkAllRead,
+                    onOpenReminders = onOpenReminders,
                     totalWarningsCount = totalWarningsCount,
                     unreadWarningsCount = unreadWarningsCount,
                     onOpenWarnings = onOpenWarnings
@@ -1050,8 +1150,16 @@ private fun ChatsScreenContent(
                 followsPairs = followsPairs,
                 userProfile = userProfile,
                 onOpenCreateStory = onOpenCreateStory,
-                onStoryClick = onStoryClick,
-                onChatClick = onChatClick
+                onStoryClick = { story -> openStoryWithLockCheck(story, null, "") },
+                onChatClick = { clickedId ->
+                    val target = visibleBaseChats.firstOrNull { it.id == clickedId }
+                        ?: chats.firstOrNull { it.id == clickedId }
+                    if (target != null) {
+                        openChatWithLockCheck(target)
+                    } else {
+                        onChatClick(clickedId)
+                    }
+                }
             )
 
             HorizontalDivider(
@@ -1102,7 +1210,7 @@ private fun ChatsScreenContent(
                         onChatClick(clickedId)
                     }
                 },
-                onStoryClick = onStoryClick,
+                onStoryClick = { story -> openStoryWithLockCheck(story, null, "") },
                 onShowContextMenuChange = { showContextMenuFor = it },
                 onAssignFolder = { chatNeedingFolderAssignment = it },
                 onViewDetail = { target ->
@@ -1162,6 +1270,15 @@ private fun ChatsScreenContent(
                     } else {
                         showCreateFolderSheet = true
                     }
+                },
+                chatStreaksByPeer = chatStreaksByPeer,
+                mutedStreakPeerIds = mutedStreakPeerIds,
+                onViewStreak = { targetChat, peerKey ->
+                    selectedStreakTarget = targetChat to peerKey
+                },
+                onToggleMuteStreak = onToggleMuteStreak,
+                onShareStreak = { targetChat, streakRow ->
+                    shareStreakTarget = targetChat to streakRow
                 }
             )
             }
@@ -1388,9 +1505,14 @@ private fun ChatsScreenContent(
                         subtitle = "Verify to continue",
                         onSuccess = {
                             val mode = unlockActionMode
+                            val storyToOpen = pendingStoryAfterUnlock
                             pendingUnlockChat = null
+                            pendingStoryAfterUnlock = null
                             if (mode == "disable_lock") {
                                 onUnlockChatPeer?.invoke(peerId)
+                            } else if (mode == "open_story" && storyToOpen != null) {
+                                onMarkPeerUnlocked?.invoke(peerId)
+                                onStoryClick(storyToOpen)
                             } else {
                                 onMarkPeerUnlocked?.invoke(peerId)
                                 onChatClick(targetChat.id)
@@ -1402,19 +1524,28 @@ private fun ChatsScreenContent(
             } else null,
             onForgotPinClick = {
                 pendingUnlockChat = null
+                pendingStoryAfterUnlock = null
                 showForgotPinSheet = true
             },
             onPinVerified = {
                 val mode = unlockActionMode
+                val storyToOpen = pendingStoryAfterUnlock
                 pendingUnlockChat = null
+                pendingStoryAfterUnlock = null
                 if (mode == "disable_lock") {
                     onUnlockChatPeer?.invoke(peerId)
+                } else if (mode == "open_story" && storyToOpen != null) {
+                    onMarkPeerUnlocked?.invoke(peerId)
+                    onStoryClick(storyToOpen)
                 } else {
                     onMarkPeerUnlocked?.invoke(peerId)
                     onChatClick(targetChat.id)
                 }
             },
-            onDismiss = { pendingUnlockChat = null }
+            onDismiss = {
+                pendingUnlockChat = null
+                pendingStoryAfterUnlock = null
+            }
         )
     }
 
@@ -1517,6 +1648,69 @@ private fun ChatsScreenContent(
                 selectedChatIds.clear()
                 onBlockPeep?.invoke(idToBlock)
             }
+        )
+    }
+
+    selectedStreakTarget?.let { (targetChat, peerKey) ->
+        val normPeer = peerKey.trim().removePrefix("peep_").lowercase()
+        val liveStreak = chatStreaksByPeer[normPeer]
+        val isStreakMuted = normPeer in mutedStreakPeerIds
+        val matchedPeep = peeps.firstOrNull {
+            it.id.removePrefix("peep_").equals(normPeer, ignoreCase = true) ||
+                it.linkedChatId == targetChat.id
+        }
+        val claimableBadge = if (liveStreak != null && liveStreak.streak_count > 0) {
+            claimableBadgeForStreak?.invoke(maxOf(liveStreak.best_streak, liveStreak.streak_count))
+        } else null
+        com.example.ui.components.StreakDetailsModalSheet(
+            streak = liveStreak,
+            currentUserId = userProfile.id,
+            myName = userProfile.name,
+            myAvatar = userProfile.avatarResName,
+            peerName = targetChat.name,
+            peerAvatar = targetChat.avatarResName,
+            peerUserId = peerKey,
+            peerIsVerified = targetChat.isVerified || matchedPeep?.isVerified == true,
+            peerIsOwner = matchedPeep?.isOwner == true,
+            isDarkMode = isDarkMode,
+            isStreakMuted = isStreakMuted,
+            claimableBadge = claimableBadge,
+            onSendMessage = {
+                selectedStreakTarget = null
+                onChatClick(targetChat.id)
+            },
+            onClaimBadge = onClaimBadge?.let { cb ->
+                { badge -> cb(badge) }
+            },
+            onShareStreak = {
+                if (liveStreak != null) {
+                    selectedStreakTarget = null
+                    shareStreakTarget = targetChat to liveStreak
+                }
+            },
+            onToggleMuteStreak = {
+                onToggleMuteStreak?.invoke(peerKey, targetChat.name, !isStreakMuted)
+            },
+            onOpenStreakSettings = {
+                selectedStreakTarget = null
+                onOpenStreakSettings?.invoke()
+            },
+            onDismiss = { selectedStreakTarget = null }
+        )
+    }
+
+    shareStreakTarget?.let { (targetChat, streakRow) ->
+        com.example.ui.components.ShareStreakOrBadgeModalSheet(
+            title = "${streakRow.streak_count} day streak with ${targetChat.name}",
+            subtitle = "Keep the flame alive on MegaChat Go",
+            shareText = "${streakRow.streak_count} day streak with ${targetChat.name} on MegaChat Go",
+            isDarkMode = isDarkMode,
+            myAvatar = userProfile.avatarResName,
+            myName = userProfile.name,
+            peerAvatar = targetChat.avatarResName,
+            peerName = targetChat.name,
+            streakCount = streakRow.streak_count,
+            onDismiss = { shareStreakTarget = null }
         )
     }
 }
@@ -1664,6 +1858,7 @@ private fun ChatsMainHeaderBar(
     onShowOverflowChange: (Boolean) -> Unit,
     onNavigateToPeeps: () -> Unit,
     onMarkAllRead: () -> Unit,
+    onOpenReminders: () -> Unit = {},
     totalWarningsCount: Int = 0,
     unreadWarningsCount: Int = 0,
     onOpenWarnings: () -> Unit = {}
@@ -1685,20 +1880,17 @@ private fun ChatsMainHeaderBar(
                 modifier = Modifier.testTag("chats_header_title")
             )
             if (isDataSaverEnabled) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = SoftPurpleTint,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable { onToggleDataSaver() }
-                ) {
-                    Text(
-                        text = "⚡ Go Saver",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = DeepPurplePrimary,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Filled.DataSaverOn,
+                    contentDescription = "Data Saver on",
+                    tint = DeepPurplePrimary,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(15.dp)
+                        .clickable { onToggleDataSaver() }
+                        .testTag("chats_header_data_saver_icon")
+                )
             }
         }
 
@@ -1783,14 +1975,25 @@ private fun ChatsMainHeaderBar(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text(if (isDataSaverEnabled) "Data Saver: ON (78% saved)" else "Data Saver: OFF") },
+                        text = { Text(if (isDataSaverEnabled) "Data Saver: ON" else "Data Saver: OFF") },
                         leadingIcon = {
-                            Icon(Icons.Filled.DataSaverOn, contentDescription = null, tint = OnlineGreen)
+                            Icon(Icons.Filled.DataSaverOn, contentDescription = null, tint = DeepPurplePrimary)
                         },
                         onClick = {
                             onShowOverflowChange(false)
                             onToggleDataSaver()
                         }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Reminders") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = DeepPurplePrimary)
+                        },
+                        onClick = {
+                            onShowOverflowChange(false)
+                            onOpenReminders()
+                        },
+                        modifier = Modifier.testTag("chats_menu_reminders")
                     )
                 }
             }
@@ -2177,11 +2380,21 @@ private fun ChatsStoriesHeaderRow(
                     }
                 }
             } else {
+                val plainInteractionSource = remember { MutableInteractionSource() }
+                val isPlainPressed by plainInteractionSource.collectIsPressedAsState()
+                val plainPressScale by animateFloatAsState(
+                    targetValue = if (isPlainPressed) 0.93f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+                    label = "plainHeaderTapScale"
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .width(76.dp)
-                        .clickable {
+                        .clickable(
+                            interactionSource = plainInteractionSource,
+                            indication = null
+                        ) {
                             if (entry.targetChatId.isNotBlank()) {
                                 onChatClick(entry.targetChatId)
                             }
@@ -2189,7 +2402,9 @@ private fun ChatsStoriesHeaderRow(
                         .testTag("peep_plain_circle_${entry.peep?.id ?: entry.key}")
                 ) {
                     Box(
-                        modifier = Modifier.size(71.dp),
+                        modifier = Modifier
+                            .size(71.dp)
+                            .scale(plainPressScale),
                         contentAlignment = Alignment.Center
                     ) {
                         MegaAvatar(
@@ -2303,7 +2518,12 @@ private fun ChatsListArea(
     onAddPeepsToFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
     onEditFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
     onDeleteFolder: ((com.example.network.ChatFolderRow) -> Unit)? = null,
-    onAddPeepsClickForEmptyState: (() -> Unit)? = null
+    onAddPeepsClickForEmptyState: (() -> Unit)? = null,
+    chatStreaksByPeer: Map<String, com.example.network.ChatStreakRow> = emptyMap(),
+    mutedStreakPeerIds: Set<String> = emptySet(),
+    onViewStreak: ((ChatThreadEntity, String) -> Unit)? = null,
+    onToggleMuteStreak: ((peerId: String, peerName: String, mute: Boolean) -> Unit)? = null,
+    onShareStreak: ((ChatThreadEntity, com.example.network.ChatStreakRow) -> Unit)? = null
 ) {
     val listFocusManager = LocalFocusManager.current
     val activeStories = remember(stories) {
@@ -2594,6 +2814,15 @@ private fun ChatsListArea(
                             chat.id != "chat_mega_ai" && !chat.isAiBot &&
                             userProfile.id.isNotBlank() && rowMutePeerKey.isNotBlank() &&
                             chatDisappearingRows.any { it.matchesPair(userProfile.id, rowMutePeerKey) && it.isEnabled() }
+                        val isEligibleStreakRow = !chat.isGroup && !isSelfChatRow &&
+                            !chat.isAiBot && chat.id != "chat_mega_ai" &&
+                            chat.id != com.example.network.OFFICIAL_CHAT_ID
+                        val rowStreakKey = rowMutePeerKey.trim().removePrefix("peep_").lowercase()
+                        val rowStreak = if (isEligibleStreakRow && !isLocked && userProfile.showStreaks) {
+                            chatStreaksByPeer[rowStreakKey]
+                        } else null
+                        val rowRawStreak = if (isEligibleStreakRow) chatStreaksByPeer[rowStreakKey] else null
+                        val rowIsStreakMuted = rowStreakKey in mutedStreakPeerIds
                         CompactChatRowItem(
                             chat = chat,
                             isSelfChat = isSelfChatRow,
@@ -2643,7 +2872,13 @@ private fun ChatsListArea(
                             latestMyMessage = latestMyMessagesByChat[chat.id],
                             reactionDetails = latestMessagesByChat[chat.id]?.id?.let { messageReactionsMap[it] } ?: emptyList(),
                             userReactedMessageIds = userReactedMessageIds,
-                            activeCallForRow = matchedActiveCall
+                            activeCallForRow = matchedActiveCall,
+                            streakRow = rowStreak,
+                            currentUserId = userProfile.id,
+                            showStreaks = userProfile.showStreaks,
+                            onStreakClick = if (rowStreak != null && onViewStreak != null) {
+                                { onViewStreak(chat, rowMutePeerKey) }
+                            } else null
                         )
 
                         ChatsRowContextMenu(
@@ -2703,6 +2938,31 @@ private fun ChatsListArea(
                                 val target = showContextMenuFor ?: chat
                                 onShowContextMenuChange(null)
                                 onRemoveFromFolder?.invoke(target)
+                            },
+                            showStreakActions = isEligibleStreakRow && userProfile.showStreaks && !isLocked,
+                            hasActiveStreak = rowRawStreak != null && rowRawStreak.streak_count >= 1 && !rowRawStreak.isExpired(),
+                            isStreakMuted = rowIsStreakMuted,
+                            onViewStreak = {
+                                val target = showContextMenuFor ?: chat
+                                val peerKey = resolvePeerIdForChat(target)
+                                onShowContextMenuChange(null)
+                                onViewStreak?.invoke(target, peerKey)
+                            },
+                            onToggleMuteStreak = {
+                                val target = showContextMenuFor ?: chat
+                                val peerKey = resolvePeerIdForChat(target)
+                                val currentlyMuted = peerKey.trim().removePrefix("peep_").lowercase() in mutedStreakPeerIds
+                                onShowContextMenuChange(null)
+                                onToggleMuteStreak?.invoke(peerKey, target.name, !currentlyMuted)
+                            },
+                            onShareStreak = {
+                                val target = showContextMenuFor ?: chat
+                                val peerKey = resolvePeerIdForChat(target).trim().removePrefix("peep_").lowercase()
+                                val streak = chatStreaksByPeer[peerKey]
+                                onShowContextMenuChange(null)
+                                if (streak != null) {
+                                    onShareStreak?.invoke(target, streak)
+                                }
                             }
                         )
                     }
@@ -2752,7 +3012,13 @@ private fun ChatsRowContextMenu(
     onLockChat: () -> Unit,
     onDeleteChat: () -> Unit,
     onAssignFolder: () -> Unit,
-    onRemoveFromFolder: (() -> Unit)? = null
+    onRemoveFromFolder: (() -> Unit)? = null,
+    showStreakActions: Boolean = false,
+    hasActiveStreak: Boolean = false,
+    isStreakMuted: Boolean = false,
+    onViewStreak: () -> Unit = {},
+    onToggleMuteStreak: () -> Unit = {},
+    onShareStreak: () -> Unit = {}
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -2873,6 +3139,47 @@ private fun ChatsRowContextMenu(
                 onClick = onToggleMuteNotifications,
                 modifier = Modifier.testTag("chat_context_menu_mute_chat")
             )
+        }
+
+        if (showStreakActions) {
+            DropdownMenuItem(
+                text = { Text("View streak") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary
+                    )
+                },
+                onClick = onViewStreak,
+                modifier = Modifier.testTag("chat_context_menu_view_streak")
+            )
+            DropdownMenuItem(
+                text = { Text(if (isStreakMuted) "Unmute streak reminders" else "Mute streak reminders") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isStreakMuted) Icons.Filled.Notifications else Icons.Filled.NotificationsOff,
+                        contentDescription = null,
+                        tint = DeepPurplePrimary
+                    )
+                },
+                onClick = onToggleMuteStreak,
+                modifier = Modifier.testTag("chat_context_menu_mute_streak")
+            )
+            if (hasActiveStreak) {
+                DropdownMenuItem(
+                    text = { Text("Share streak") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = null,
+                            tint = DeepPurplePrimary
+                        )
+                    },
+                    onClick = onShareStreak,
+                    modifier = Modifier.testTag("chat_context_menu_share_streak")
+                )
+            }
         }
 
         DropdownMenuItem(
@@ -3702,7 +4009,11 @@ private fun CompactChatRowItem(
     latestMyMessage: ChatMessageEntity? = null,
     reactionDetails: List<MessageReactionDetail> = emptyList(),
     userReactedMessageIds: Set<String> = emptySet(),
-    activeCallForRow: ActiveCallState? = null
+    activeCallForRow: ActiveCallState? = null,
+    streakRow: com.example.network.ChatStreakRow? = null,
+    currentUserId: String = "",
+    showStreaks: Boolean = true,
+    onStreakClick: (() -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -4390,8 +4701,9 @@ private fun CompactChatRowItem(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
+                                    val videoCaption = "${editedPrefix}${if (cleanRaw.isBlank() || cleanRaw.equals("Video", true)) "Video" else cleanRaw}"
                                     Text(
-                                        text = "${editedPrefix}${if (cleanRaw.isBlank() || cleanRaw.equals("Video", true)) "Video" else cleanRaw}",
+                                        text = remember(videoCaption) { com.example.ui.components.formatMegaRichText(videoCaption) },
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -4405,8 +4717,9 @@ private fun CompactChatRowItem(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
+                                    val photoCaption = "${editedPrefix}${if (cleanRaw.isBlank() || cleanRaw.equals("Photo", true) || cleanRaw.equals("Sent a photo", true)) "Photo" else cleanRaw}"
                                     Text(
-                                        text = "${editedPrefix}${if (cleanRaw.isBlank() || cleanRaw.equals("Photo", true) || cleanRaw.equals("Sent a photo", true)) "Photo" else cleanRaw}",
+                                        text = remember(photoCaption) { com.example.ui.components.formatMegaRichText(photoCaption) },
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -4513,7 +4826,7 @@ private fun CompactChatRowItem(
                                     chat.lastMessagePreview.contains("deleted", ignoreCase = true)
                                 val finalText = if (isDeletedText) rawPreview else "${editedPrefix}$rawPreview"
                                 Text(
-                                    text = finalText,
+                                    text = remember(finalText) { com.example.ui.components.formatMegaRichText(finalText) },
                                     fontSize = 14.sp,
                                     color = if (isDeletedText) Color.Gray else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -4526,13 +4839,17 @@ private fun CompactChatRowItem(
                 }
 
                 val showUnreadBadge = chat.unreadCount > 0 && !isScheduledRowPreview
-                if (chat.isPinned || showUnreadBadge) {
+                val showStreakBadge = showStreaks &&
+                    streakRow != null &&
+                    streakRow.streak_count >= 1 &&
+                    !streakRow.isExpired()
+                if (chat.isPinned || showUnreadBadge || showStreakBadge) {
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    // Right-side indicators on Row 2 (under timestamp): Pin + Unread Badge
+                    // Right-side indicators on Row 2 (under timestamp): Pin + Streak + Unread Badge
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (chat.isPinned) {
                             Icon(
@@ -4540,6 +4857,14 @@ private fun CompactChatRowItem(
                                 contentDescription = "Pinned",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        if (showStreakBadge && streakRow != null) {
+                            com.example.ui.components.ChatListStreakBadge(
+                                streak = streakRow,
+                                currentUserId = currentUserId,
+                                isDarkMode = isDarkMode,
+                                onClick = { onStreakClick?.invoke() }
                             )
                         }
                         if (showUnreadBadge) {

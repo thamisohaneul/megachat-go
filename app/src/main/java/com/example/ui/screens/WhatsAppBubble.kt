@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -558,7 +559,9 @@ fun WhatsAppBubble(
     isSelfChat: Boolean = false,
     isOwnerOverride: Boolean? = null,
     onReplyQuoteClick: ((String) -> Unit)? = null,
-    onViewOnceClick: (() -> Unit)? = null
+    onViewOnceClick: (() -> Unit)? = null,
+    hasReminder: Boolean = false,
+    onReminderIconClick: (() -> Unit)? = null
 ) {
     val isDeleted = message.isDeleted
     val badgeDir = com.example.ui.components.LocalMegaChatBadgeDirectory.current
@@ -1159,7 +1162,9 @@ fun WhatsAppBubble(
                                             Spacer(modifier = Modifier.width(4.dp))
                                         }
                                         Text(
-                                            text = normalizedReplyPreview,
+                                            text = remember(normalizedReplyPreview) {
+                                                com.example.ui.components.formatMegaRichText(normalizedReplyPreview)
+                                            },
                                             fontSize = 12.sp,
                                             color = replyBodyTextColor,
                                             maxLines = 2,
@@ -1407,6 +1412,18 @@ fun WhatsAppBubble(
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                 }
+                                if (hasReminder && !message.isViewOnce && !isDeleted) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsActive,
+                                        contentDescription = "Reminder set",
+                                        tint = if (isMine) Color.White.copy(alpha = 0.92f) else DeepPurplePrimary,
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clickable(enabled = onReminderIconClick != null) { onReminderIconClick?.invoke() }
+                                            .testTag("chat_reminder_bell_${message.id}")
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                }
                                 Text(
                                     text = bubbleTimeStr,
                                     fontSize = 11.sp,
@@ -1445,6 +1462,8 @@ fun WhatsAppBubble(
                             isMsgTemp = isMsgTemp,
                             isEdited = message.isEdited && !isDeleted,
                             isKept = message.isKept && !message.isViewOnce && !isDeleted,
+                            hasReminder = hasReminder && !message.isViewOnce && !isDeleted,
+                            onReminderIconClick = onReminderIconClick,
                             receiverIsOnline = receiverIsOnline,
                             showTicksOnOverlay = !shouldShowText && !isDeleted,
                             onDownloadMedia = onDownloadMedia,
@@ -1589,6 +1608,18 @@ fun WhatsAppBubble(
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                 }
+                                if (hasReminder && !message.isViewOnce && !isDeleted) {
+                                    Icon(
+                                        imageVector = Icons.Filled.NotificationsActive,
+                                        contentDescription = "Reminder set",
+                                        tint = if (isMine) Color.White.copy(alpha = 0.92f) else DeepPurplePrimary,
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clickable(enabled = onReminderIconClick != null) { onReminderIconClick?.invoke() }
+                                            .testTag("chat_reminder_bell_${message.id}")
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                }
                                 Text(
                                     text = bubbleTimeStr,
                                     fontSize = 10.sp,
@@ -1677,6 +1708,8 @@ fun ChatMediaCollage(
     isMsgTemp: Boolean = false,
     isEdited: Boolean = false,
     isKept: Boolean = false,
+    hasReminder: Boolean = false,
+    onReminderIconClick: (() -> Unit)? = null,
     receiverIsOnline: Boolean = false,
     showTicksOnOverlay: Boolean = false,
     onDownloadMedia: ((String) -> Unit)? = null,
@@ -1940,6 +1973,17 @@ fun ChatMediaCollage(
                                 contentDescription = "Kept message",
                                 tint = Color.White.copy(alpha = 0.94f),
                                 modifier = Modifier.size(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                        }
+                        if (hasReminder) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsActive,
+                                contentDescription = "Reminder set",
+                                tint = Color(0xFFD8B4FE),
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clickable(enabled = onReminderIconClick != null) { onReminderIconClick?.invoke() }
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                         }

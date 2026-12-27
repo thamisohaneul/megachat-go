@@ -113,6 +113,11 @@ data class SupabaseProfileRow(
     val country: String? = null,
     val location: String? = null,
     val bio: String? = null,
+    val mega_vibe: String? = null,
+    val show_streaks: Boolean? = true,
+    val streak_reminders: Boolean? = true,
+    val badge_notifications: Boolean? = true,
+    val main_badge_id: String? = null,
     val gender: String? = null,
     val public_key: String? = null,
     val is_verified: Boolean? = false,
@@ -3995,7 +4000,7 @@ object SupabaseClient {
         val clean = rawFullName.trim()
         if (clean.isBlank()) return@withContext null
         val service = api ?: return@withContext null
-        val publicCols = "id,username,public_key,full_name,display_name,avatar_url,cover_url,bio,location,is_online,last_seen,last_seen_text,is_verified,is_private,is_private_account,ghost_mode,profile_qr_link,profile_qr_code,qr_updated_at,updated_at,is_deleted"
+        val publicCols = "id,username,public_key,full_name,display_name,avatar_url,cover_url,bio,mega_vibe,show_streaks,streak_reminders,badge_notifications,main_badge_id,location,is_online,last_seen,last_seen_text,is_verified,is_private,is_private_account,ghost_mode,profile_qr_link,profile_qr_code,qr_updated_at,updated_at,is_deleted"
         val minimalCols = "id,username,full_name,avatar_url,is_deleted"
         withTimeoutOrNull(BACKGROUND_SYNC_TIMEOUT_MS) {
             runCatching {
@@ -5607,7 +5612,7 @@ object SupabaseClient {
     suspend fun signInWithEmailPassword(email: String, password: String): SupabaseAuthResponse? = withContext(Dispatchers.IO) {
         if (email.isBlank() || password.isBlank()) return@withContext null
         runCatching {
-            val user = auth.signInWithPassword(email.trim(), password.trim())
+            val user = auth.signInWithPassword(email.trim(), password)
             SupabaseAuthResponse(
                 access_token = currentAccessToken,
                 user = user
@@ -6741,7 +6746,20 @@ object SupabaseClient {
         fallback: String = NO_INTERNET_MESSAGE
     ): String {
         if (e == null) return fallback
-        Log.e("MEGA_AUTH", "Operation error (hidden from UI): ${e.message}", e)
+        val msgLower = e.message.orEmpty().lowercase()
+        val isExpectedUserFacing = (e is retrofit2.HttpException && e.code() in 400..499) ||
+            msgLower.contains("invalid email or password") ||
+            msgLower.contains("invalid login credentials") ||
+            msgLower.contains("no account found") ||
+            msgLower.contains("email not confirmed") ||
+            msgLower.contains("already registered") ||
+            msgLower.contains("rate limit") ||
+            msgLower.contains("cannot be empty")
+        if (isExpectedUserFacing) {
+            Log.w("MEGA_AUTH", "Auth operation rejected: ${e.message}")
+        } else {
+            Log.e("MEGA_AUTH", "Operation error (hidden from UI): ${e.message}", e)
+        }
         if (e is java.net.UnknownHostException ||
             e is java.net.ConnectException ||
             e is java.net.SocketTimeoutException ||
@@ -6755,8 +6773,12 @@ object SupabaseClient {
     }
 
     internal fun extractSupabaseAuthError(e: Exception, fallback: String): String {
-        Log.e("MEGA_AUTH", "Supabase auth exception: ${e.message}", e)
         if (e is retrofit2.HttpException) {
+            if (e.code() in 400..499) {
+                Log.w("MEGA_AUTH", "Supabase auth rejected (HTTP ${e.code()})")
+            } else {
+                Log.e("MEGA_AUTH", "Supabase auth exception: ${e.message}", e)
+            }
             val rawBody = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
             if (rawBody.isNotBlank()) {
                 Log.w("MEGA_AUTH", "Supabase auth error body: $rawBody")
@@ -6768,6 +6790,8 @@ object SupabaseClient {
                     ?: rawBody
                 return sanitizeAuthErrorMessageForUi(detail, fallback)
             }
+        } else {
+            Log.w("MEGA_AUTH", "Supabase auth warning: ${e.message}")
         }
         return sanitizeAuthErrorForUi(e, fallback)
     }
@@ -6779,8 +6803,8 @@ object SupabaseClient {
         ): SupabaseAuthUser = withContext(Dispatchers.IO) {
             val cfg = Email.Config().apply(block)
             val email = cfg.email.trim().lowercase()
-            val password = cfg.password.trim()
-            if (email.isBlank() || password.isBlank()) {
+            val password = cfg.password
+            if (email.isBlank() || password.isEmpty()) {
                 throw Exception("Email and password cannot be empty")
             }
             try {
@@ -6849,7 +6873,7 @@ object SupabaseClient {
         ): SupabaseAuthUser = withContext(Dispatchers.IO) {
             val cfg = Email.Config().apply(block)
             val email = cfg.email.trim().lowercase()
-            val password = cfg.password.trim()
+            val password = cfg.password
             
             try {
                 val service = api ?: getOrInitApi()

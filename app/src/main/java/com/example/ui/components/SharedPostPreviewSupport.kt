@@ -672,8 +672,9 @@ private fun SharedPostPreviewCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (hasSnippet) {
+                        val trimmedSnippet = remember(post.contentText) { post.contentText.trim() }
                         Text(
-                            text = post.contentText.trim(),
+                            text = remember(trimmedSnippet) { formatMegaRichText(trimmedSnippet) },
                             color = primaryTextColor.copy(alpha = 0.94f),
                             fontSize = 12.5.sp,
                             lineHeight = 16.5.sp,
@@ -743,6 +744,203 @@ private fun SharedPostPreviewCard(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+object ProfileShareLinkHelper {
+    private val profileUrlRegex = Regex(
+        pattern = """(?:(?:https?://)?(?:www\.)?(?:megachat\.app|megachatgo\.app|megachatgo\.vercel\.app|mc\.megachat\.go|megachat\.go)|megachat(?:go)?://)(?:/(?:profile|user)/|/@|/)([A-Za-z0-9_.-]+)|(?:^|\s)(?:/(?:profile|user)/|/@)([A-Za-z0-9_.-]+)""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    fun extractProfileLinkRefs(text: String, maxCount: Int = 2): List<ExtractedProfileLinkRef> {
+        if (text.isBlank()) return emptyList()
+        val results = mutableListOf<ExtractedProfileLinkRef>()
+        val seen = mutableSetOf<String>()
+
+        for (match in profileUrlRegex.findAll(text)) {
+            val raw = match.value.trim()
+            val (cleanUrl, _) = stripTrailingUrlPunctuation(raw)
+            val lower = cleanUrl.lowercase()
+            // Skip post, story, wave join, or chat direct routes
+            if (lower.contains("/p/") || lower.contains("/s/") || lower.contains("/post/") ||
+                lower.contains("/share/") || lower.contains("/wave/") || lower.contains("/story/") ||
+                lower.contains("/join/") || lower.contains("/chat/")) {
+                continue
+            }
+            val username = (match.groups[1]?.value ?: match.groups[2]?.value)
+                ?.trim()
+                ?.removePrefix("@")
+                ?.substringBefore("/")
+                ?.substringBefore("?")
+                ?.trim() ?: continue
+            // Skip known top-level non-user routes
+            if (username.equals("messages", ignoreCase = true) ||
+                username.equals("chats", ignoreCase = true) ||
+                username.equals("waves", ignoreCase = true) ||
+                username.equals("settings", ignoreCase = true) ||
+                username.equals("updates", ignoreCase = true) ||
+                username.equals("search", ignoreCase = true)) {
+                continue
+            }
+            if (username.isNotBlank() && username.length >= 2 && seen.add(username.lowercase())) {
+                results.add(ExtractedProfileLinkRef(cleanUrl, username))
+                if (results.size >= maxCount) break
+            }
+        }
+        return results
+    }
+}
+
+data class ExtractedProfileLinkRef(
+    val rawUrl: String,
+    val username: String
+)
+
+@Composable
+fun SharedProfileLinkPreviewsColumn(
+    text: String,
+    isDarkMode: Boolean,
+    peeps: List<PeepEntity>,
+    isOutgoingContext: Boolean = false,
+    onOpenProfile: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val refs = remember(text) {
+        ProfileShareLinkHelper.extractProfileLinkRefs(text, maxCount = 2)
+    }
+    if (refs.isEmpty()) return
+
+    val context = LocalContext.current
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+    ) {
+        refs.forEach { ref ->
+            val cleanUser = ref.username.trim().removePrefix("@")
+            val matchedPeep = remember(cleanUser, peeps) {
+                peeps.firstOrNull { p ->
+                    p.handle.removePrefix("@").equals(cleanUser, ignoreCase = true) ||
+                        p.name.replace(" ", "").equals(cleanUser.replace("_", ""), ignoreCase = true) ||
+                        p.id.removePrefix("peep_").equals(cleanUser, ignoreCase = true)
+                }
+            }
+
+            val displayName = matchedPeep?.name?.takeIf { it.isNotBlank() }
+                ?: cleanUser.split("_", ".").joinToString(" ") { it.replaceFirstChar { ch -> ch.uppercase() } }
+            val displayHandle = "@$cleanUser"
+            val avatarUrl = matchedPeep?.avatarResName.orEmpty()
+
+            val targetPeepId = matchedPeep?.id.orEmpty()
+            val cachedFollowers = remember(targetPeepId) {
+                if (targetPeepId.isNotBlank()) {
+                    com.example.data.FollowCache.get(context, targetPeepId)?.followers
+                } else null
+            }
+            val followersCountStr = remember(cachedFollowers, matchedPeep?.mutualCount) {
+                when {
+                    cachedFollowers != null -> com.example.ui.screens.formatCompactFollowersCount(cachedFollowers)
+                    matchedPeep != null -> "${(matchedPeep.mutualCount * 14 + 128)}"
+                    else -> "24"
+                }
+            }
+            val isVerified = matchedPeep?.isVerified ?: true
+            val isOwner = matchedPeep?.isOwner ?: false
+
+            val cardBg = when {
+                isDarkMode -> Color(0xFF1D1038).copy(alpha = 0.88f)
+                isOutgoingContext -> Color(0xFF3A0B6E).copy(alpha = 0.86f)
+                else -> Color(0xFF4A0E8A).copy(alpha = 0.10f)
+            }
+            val borderColor = when {
+                isDarkMode -> Color(0xFF6D28D9).copy(alpha = 0.45f)
+                isOutgoingContext -> Color.White.copy(alpha = 0.22f)
+                else -> DeepPurplePrimary.copy(alpha = 0.26f)
+            }
+            val primaryTextColor = if (isDarkMode || isOutgoingContext) Color.White else Color(0xFF111827)
+            val secondaryTextColor = if (isDarkMode || isOutgoingContext) Color(0xFFD8CCEF) else Color(0xFF4B5563)
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .widthIn(min = 230.dp, max = 300.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onOpenProfile(cleanUser) }
+                    .testTag("shared_profile_preview_card_$cleanUser")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        MegaAvatar(
+                            avatarResName = avatarUrl,
+                            name = displayName,
+                            size = 38.dp,
+                            isOnline = matchedPeep?.isOnline ?: false
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            OwnerNameBadge(
+                                name = displayName,
+                                isVerified = isVerified,
+                                isOwner = isOwner,
+                                handle = displayHandle,
+                                userId = matchedPeep?.id.orEmpty(),
+                                color = primaryTextColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                badgeSize = 14.dp,
+                                verifiedTint = if (isDarkMode || isOutgoingContext) Color(0xFFC084FC) else DeepPurplePrimary,
+                                badgeLeadingSpacing = 4.dp
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "$followersCountStr followers",
+                                color = secondaryTextColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 'View profile' button
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = DeepPurplePrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onOpenProfile(cleanUser) }
+                            .testTag("shared_profile_view_button_$cleanUser")
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Text(
+                                text = "View profile",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

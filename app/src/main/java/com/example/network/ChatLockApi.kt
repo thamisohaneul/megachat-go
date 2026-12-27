@@ -226,6 +226,47 @@ object ChatLockLocalPrefs {
         val rem = (until - System.currentTimeMillis()) / 1000L
         return if (rem > 0L) rem.toInt() else 0
     }
+
+    private fun unlockedKey(peerId: String) = "chat_lock_unlocked_at_${peerId.trim().lowercase()}"
+    private fun exitedKey(peerId: String) = "chat_lock_exited_at_${peerId.trim().lowercase()}"
+
+    fun setLastUnlockedAt(context: Context, peerId: String, timestampMs: Long) {
+        if (peerId.isBlank()) return
+        val prefs = EncryptedPrefs(context.applicationContext)
+        prefs.save(unlockedKey(peerId), timestampMs.toString())
+        prefs.remove(exitedKey(peerId))
+    }
+
+    fun getLastUnlockedAt(context: Context, peerId: String): Long {
+        if (peerId.isBlank()) return 0L
+        return EncryptedPrefs(context.applicationContext).get(unlockedKey(peerId))?.toLongOrNull() ?: 0L
+    }
+
+    fun setLastExitedAt(context: Context, peerId: String, timestampMs: Long) {
+        if (peerId.isBlank()) return
+        EncryptedPrefs(context.applicationContext).save(exitedKey(peerId), timestampMs.toString())
+    }
+
+    fun getLastExitedAt(context: Context, peerId: String): Long {
+        if (peerId.isBlank()) return 0L
+        return EncryptedPrefs(context.applicationContext).get(exitedKey(peerId))?.toLongOrNull() ?: 0L
+    }
+
+    fun isPeerExitedTimeoutExpired(context: Context, peerId: String, timeoutSeconds: Int, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (peerId.isBlank()) return true
+        val lastUnlocked = getLastUnlockedAt(context, peerId)
+        if (lastUnlocked <= 0L) return true
+        val lastExited = getLastExitedAt(context, peerId)
+        if (timeoutSeconds <= 0) return lastExited > 0L
+        return lastExited > 0L && (nowMs - lastExited) >= timeoutSeconds * 1000L
+    }
+
+    fun clearPeerLockTimestamps(context: Context, peerId: String) {
+        if (peerId.isBlank()) return
+        val prefs = EncryptedPrefs(context.applicationContext)
+        prefs.remove(unlockedKey(peerId))
+        prefs.remove(exitedKey(peerId))
+    }
 }
 
 object BiometricUnlockHelper {

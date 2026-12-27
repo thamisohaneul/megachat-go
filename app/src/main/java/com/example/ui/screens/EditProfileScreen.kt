@@ -102,13 +102,20 @@ fun EditProfileScreen(
     ) -> Unit,
     onImpersonationAttempt: ((attemptedName: String, attemptedUsername: String) -> Unit)? = null,
     onChangePassword: () -> Unit = {},
+    onSaveMegaVibe: ((String) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     // Populate directly from the currently logged-in user's profile state (Username is locked and non-editable)
     var displayName by remember(profile.id) { mutableStateOf(profile.name) }
     val username = profile.handle
     var bio by remember(profile.id) { mutableStateOf(profile.bio) }
+    var megaVibe by remember(profile.id) { mutableStateOf(profile.megaVibe) }
     var location by remember(profile.id) { mutableStateOf(profile.city) }
+    LaunchedEffect(profile.id, profile.megaVibe) {
+        if (megaVibe.isEmpty() && profile.megaVibe.isNotEmpty()) {
+            megaVibe = profile.megaVibe
+        }
+    }
     var isPrivateAccount by remember(profile.id) {
         mutableStateOf(profile.isPrivateAccount)
     }
@@ -207,6 +214,7 @@ fun EditProfileScreen(
             }
         } else {
             saveErrorMessage = null
+            val finalMegaVibe = com.example.network.sanitizeMegaVibe(megaVibe).trim()
             onSaveProfile(
                 finalName,
                 finalHandle,
@@ -216,6 +224,7 @@ fun EditProfileScreen(
                 isPrivateAccount,
                 customAvatarUri
             )
+            onSaveMegaVibe?.invoke(finalMegaVibe)
             onBack()
         }
     }
@@ -445,6 +454,24 @@ fun EditProfileScreen(
                         },
                         charCounterText = "${bio.length}/150",
                         testTag = "input_bio"
+                    )
+
+                    // MEGA VIBE (completely separate from Bio; shown ONLY in Chat info; max 100 graphemes emoji-safe)
+                    val megaVibeGraphemeCount = remember(megaVibe) {
+                        com.example.network.countMegaVibeGraphemes(megaVibe)
+                    }
+                    AppBioCard(
+                        label = "MEGA VIBE",
+                        helperText = "Shown only in Chat info",
+                        placeholder = "Drop your Mega Vibe...",
+                        value = megaVibe,
+                        onValueChange = {
+                            megaVibe = com.example.network.sanitizeMegaVibe(it, maxGraphemes = 100, maxNewlines = 3)
+                            saveErrorMessage = null
+                        },
+                        charCounterText = "$megaVibeGraphemeCount/100",
+                        testTag = "input_mega_vibe",
+                        counterTestTag = "mega_vibe_char_counter"
                     )
 
                     // LOCATION (exact logged-in user's location with pin icon on right)
@@ -713,7 +740,10 @@ private fun AppBioCard(
     value: String,
     onValueChange: (String) -> Unit,
     charCounterText: String,
-    testTag: String
+    testTag: String,
+    helperText: String? = null,
+    placeholder: String = "Add a bio to your profile...",
+    counterTestTag: String = "bio_char_counter"
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val unfocusedBorder = MaterialTheme.colorScheme.outline
@@ -757,14 +787,29 @@ private fun AppBioCard(
             .padding(horizontal = 14.dp, vertical = 9.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = label,
-                fontFamily = InterFontFamily,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 11.sp,
-                letterSpacing = 0.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = label,
+                    fontFamily = InterFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!helperText.isNullOrBlank()) {
+                    Text(
+                        text = helperText,
+                        fontFamily = InterFontFamily,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(4.dp))
             Box(
                 modifier = Modifier
@@ -773,7 +818,7 @@ private fun AppBioCard(
             ) {
                 if (value.isEmpty()) {
                     Text(
-                        text = "Add a bio to your profile...",
+                        text = placeholder,
                         fontFamily = InterFontFamily,
                         fontWeight = FontWeight.Normal,
                         fontSize = 14.sp,
@@ -817,7 +862,7 @@ private fun AppBioCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .testTag("bio_char_counter")
+                        .testTag(counterTestTag)
                 )
             }
         }

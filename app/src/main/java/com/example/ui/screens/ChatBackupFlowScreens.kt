@@ -976,12 +976,19 @@ fun BackupFoundVaultScreen(
                                 label = { Text("Encrypted backup password") },
                                 singleLine = true,
                                 visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false
+                                ),
                                 trailingIcon = {
-                                    IconButton(onClick = { showPw = !showPw }) {
+                                    IconButton(
+                                        onClick = { showPw = !showPw },
+                                        modifier = Modifier.testTag("backup_found_password_toggle")
+                                    ) {
                                         Icon(
                                             imageVector = if (showPw) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                            contentDescription = "Toggle password"
+                                            contentDescription = if (showPw) "Hide password" else "Show password",
+                                            tint = DeepPurplePrimary
                                         )
                                     }
                                 },

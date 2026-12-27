@@ -599,12 +599,16 @@ fun ChatBackupMainScreen(
                         singleLine = true,
                         label = { Text("Backup password") },
                         visualTransformation = if (showPromptPw) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
                         trailingIcon = {
                             IconButton(onClick = { showPromptPw = !showPromptPw }) {
                                 Icon(
                                     imageVector = if (showPromptPw) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = "Toggle password visibility"
+                                    contentDescription = if (showPromptPw) "Hide password" else "Show password",
+                                    tint = DeepPurplePrimary
                                 )
                             }
                         },
@@ -793,12 +797,16 @@ fun DeleteBackupDialog(
                         singleLine = true,
                         label = { Text("Enter backup password to confirm") },
                         visualTransformation = if (showPw) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            autoCorrectEnabled = false
+                        ),
                         trailingIcon = {
                             IconButton(onClick = { showPw = !showPw }) {
                                 Icon(
                                     imageVector = if (showPw) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = "Toggle password"
+                                    contentDescription = if (showPw) "Hide password" else "Show password",
+                                    tint = DeepPurplePrimary
                                 )
                             }
                         },

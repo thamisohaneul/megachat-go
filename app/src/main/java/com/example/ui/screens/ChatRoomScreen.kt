@@ -26,6 +26,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import com.example.data.StoryEntity
 import com.example.ui.components.MegaJumpHighlightDefaults
 import com.example.ui.components.megaTargetHighlight
 import com.example.ui.components.scrollToItemSmart
@@ -117,8 +118,10 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.EmojiEmotions
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -305,7 +308,8 @@ fun ChatRoomScreen(
     onOpenStoryById: ((String) -> Unit)? = null,
     onOpenBenefits: () -> Unit = {},
     onSendViewOnceMessage: ((String, MessageMediaType, String, String, String) -> Unit)? = null,
-    onScheduleMessage: ((String, MessageMediaType, String, String, String, String) -> Unit)? = null
+    onScheduleMessage: ((String, MessageMediaType, String, String, String, String) -> Unit)? = null,
+    onOpenStreakSettings: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -587,6 +591,16 @@ fun ChatRoomScreen(
     var showMoreSubMenu by remember { mutableStateOf(false) }
     var isInChatSearchOpen by remember { mutableStateOf(false) }
     var inChatSearchQuery by remember { mutableStateOf("") }
+    val inChatSearchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(isInChatSearchOpen) {
+        if (isInChatSearchOpen) {
+            kotlinx.coroutines.delay(120L)
+            runCatching {
+                inChatSearchFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        }
+    }
 
     var localBlocked by remember(chat.id, chat.isBlocked) { mutableStateOf(false) }
     val isBlockedByMe = isBlockable1to1 && (
@@ -639,6 +653,14 @@ fun ChatRoomScreen(
     val mutedChats by (viewModel?.mutedChats?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(emptyList()) })
     var showMuteChatSheetInRoom by remember(chat.id) { mutableStateOf(false) }
+    val chatStreaksByPeer by (viewModel?.chatStreaksByPeer?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptyMap()) })
+    val mutedStreakPeerIds by (viewModel?.mutedStreakPeerIds?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptySet()) })
+    val userBadgesList by (viewModel?.userBadges?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptyList()) })
+    var showHeaderStreakSheet by remember(chat.id) { mutableStateOf(false) }
+    var showHeaderShareStreakSheet by remember(chat.id) { mutableStateOf(false) }
     val chatDisappearingRows by (viewModel?.chatDisappearingRows?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(emptyList()) })
     val defaultDisappearingSeconds by (viewModel?.defaultDisappearingSeconds?.collectAsStateWithLifecycle()
@@ -648,9 +670,41 @@ fun ChatRoomScreen(
     var showDisappearingTimerScreen by remember(chat.id) { mutableStateOf(false) }
     var showDefaultDisappearingScreen by remember(chat.id) { mutableStateOf(false) }
     var showKeptMessagesScreen by remember(chat.id) { mutableStateOf(false) }
+    var showPeerRemindersScreen by remember(chat.id) { mutableStateOf(false) }
+    var reminderSheetTargetMessage by remember(chat.id) { mutableStateOf<ChatMessageEntity?>(null) }
+    var showReminderNotifDeniedDialog by remember(chat.id) { mutableStateOf(false) }
+    val allMessageReminders by (viewModel?.messageReminders?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(emptyList()) })
+    val remindersRefreshing by (viewModel?.remindersRefreshing?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) })
+    val vmPendingJumpMessageId by (viewModel?.pendingJumpToMessageId?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf<String?>(null) })
+    val reminderNotifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            showReminderNotifDeniedDialog = true
+        }
+    }
     val sessionUnlockedPeerIds by (viewModel?.sessionUnlockedPeerIds?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(emptySet()) })
     val currentPeerIdForLock = roomPeerUuid.ifBlank { chat.id.removePrefix("chat_") }
+    val pendingRemindersByMsgId = remember(allMessageReminders) {
+        val now = System.currentTimeMillis()
+        allMessageReminders
+            .filter { it.isPending && !com.example.network.MessageReminderFormatter.isDisappearingExpiredBefore(it, now) }
+            .associateBy { it.messageId }
+    }
+    val peerPendingReminders = remember(allMessageReminders, currentPeerIdForLock, chat.id) {
+        val now = System.currentTimeMillis()
+        allMessageReminders
+            .filter { rem ->
+                rem.isPending &&
+                    (rem.peerId.equals(currentPeerIdForLock, true) || rem.chatId.equals(chat.id, true)) &&
+                    !com.example.network.MessageReminderFormatter.isDisappearingExpiredBefore(rem, now)
+            }
+            .sortedBy { it.remindAtMs }
+    }
     val currentDisappearingDurationSeconds = remember(chatDisappearingRows, currentUserProfile.id, currentPeerIdForLock, chat.isGroup, isSelfChat, chat.isAiBot) {
         if (chat.isGroup || isSelfChat || chat.isAiBot || currentUserProfile.id.isBlank() || currentPeerIdForLock.isBlank()) {
             null
@@ -678,10 +732,11 @@ fun ChatRoomScreen(
     var showBiometricSetupSheet by remember { mutableStateOf(false) }
     var showCreateMasterPinDialog by remember { mutableStateOf(false) }
     var showVerifyUnlockToDisableLock by remember { mutableStateOf(false) }
+    var pendingActionAfterLockVerify by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showCreateSecretCodeScreen by remember { mutableStateOf(false) }
 
-    // Block screenshots/recording only while inside a locked chat
-    androidx.compose.runtime.DisposableEffect(isCurrentChatLocked) {
+    // Block screenshots/recording only while inside a locked chat, and record exit timestamp for timeout
+    androidx.compose.runtime.DisposableEffect(isCurrentChatLocked, currentPeerIdForLock) {
         var act: android.app.Activity? = null
         var ctx = context
         while (ctx is android.content.ContextWrapper) {
@@ -694,6 +749,7 @@ fun ChatRoomScreen(
         onDispose {
             if (isCurrentChatLocked) {
                 act?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                viewModel?.markPeerExited(currentPeerIdForLock)
             }
         }
     }
@@ -1088,6 +1144,13 @@ fun ChatRoomScreen(
 
     var pendingJumpTargetMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
     var isJumpInProgress by remember(chat.id) { mutableStateOf(false) }
+    LaunchedEffect(chat.id, vmPendingJumpMessageId) {
+        val target = vmPendingJumpMessageId
+        if (!target.isNullOrBlank()) {
+            pendingJumpTargetMessageId = target
+            viewModel?.clearPendingJumpToMessage()
+        }
+    }
     var glowTargetMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
     var replyGlowTriggerKey by remember(chat.id) { mutableIntStateOf(0) }
     val replyHighlightAlpha = remember(chat.id) { Animatable(0f) }
@@ -1301,6 +1364,7 @@ fun ChatRoomScreen(
                                 cursorBrush = SolidColor(DeepPurplePrimary),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(inChatSearchFocusRequester)
                                     .testTag("chat_room_search_input")
                             )
                         }
@@ -1408,16 +1472,47 @@ fun ChatRoomScreen(
                                         interactionSource = if (headerHasStoryRing && !isPeerDeleted) avatarInteractionSource else headerInteractionSource,
                                         indication = null,
                                         onClick = {
-                                            if (headerHasStoryRing && !isPeerDeleted) {
-                                                val targetStory = matchingChatStories.firstOrNull { !it.isViewed }
-                                                    ?: matchingChatStories.firstOrNull()
-                                                if (targetStory != null && viewModel != null) {
-                                                    viewModel.openStory(targetStory)
+                                            val runHeaderAvatarAction: () -> Unit = {
+                                                if (headerHasStoryRing && !isPeerDeleted) {
+                                                    val targetStory = matchingChatStories.firstOrNull { !it.isViewed }
+                                                        ?: matchingChatStories.firstOrNull()
+                                                    if (targetStory != null && viewModel != null) {
+                                                        viewModel.openStory(targetStory)
+                                                    } else {
+                                                        onOpenPeepStory()
+                                                    }
                                                 } else {
-                                                    onOpenPeepStory()
+                                                    showPeepProfileScreen = true
                                                 }
+                                            }
+                                            val needsUnlock = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds
+                                            if (!needsUnlock) {
+                                                runHeaderAvatarAction()
                                             } else {
-                                                showPeepProfileScreen = true
+                                                val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                                                    .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                                                    .firstOrNull()
+                                                if (fragAct != null &&
+                                                    com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                                                    com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+                                                ) {
+                                                    com.example.network.BiometricUnlockHelper.showPrompt(
+                                                        activity = fragAct,
+                                                        title = "Unlock chat",
+                                                        subtitle = "Verify to access ${chat.name}",
+                                                        onSuccess = {
+                                                            viewModel?.markPeerUnlockedForSession(currentPeerIdForLock)
+                                                            runHeaderAvatarAction()
+                                                        },
+                                                        onFallbackToPin = {
+                                                            pendingActionAfterLockVerify = runHeaderAvatarAction
+                                                            showVerifyUnlockToDisableLock = true
+                                                        }
+                                                    )
+                                                } else {
+                                                    pendingActionAfterLockVerify = runHeaderAvatarAction
+                                                    showVerifyUnlockToDisableLock = true
+                                                }
                                             }
                                         }
                                     )
@@ -1553,6 +1648,60 @@ fun ChatRoomScreen(
                                                 spacing = 3.dp,
                                                 bounceHeight = 3.dp
                                             )
+                                        }
+                                        val normHeaderPeerKey = roomPeerUuid.trim().lowercase()
+                                        val headerStreakRow = if (!chat.isGroup &&
+                                            !isSelfChat &&
+                                            !isAiBotHeader &&
+                                            !isBlocked &&
+                                            !isPeerDeleted &&
+                                            !isPeerSuspended &&
+                                            activeTypingText == null &&
+                                            currentUserProfile.showStreaks &&
+                                            normHeaderPeerKey.isNotBlank()
+                                        ) {
+                                            chatStreaksByPeer[normHeaderPeerKey]
+                                                ?.takeIf { it.streak_count >= 1 && !it.isExpired() }
+                                        } else null
+                                        if (headerStreakRow != null) {
+                                            val visual = com.example.ui.components.resolveStreakVisualState(
+                                                headerStreakRow,
+                                                currentUserProfile.id
+                                            )
+                                            if (visual != com.example.ui.components.StreakFlameVisualState.ENDED_OR_EMPTY) {
+                                                if (statusText.isNotBlank()) {
+                                                    Text(
+                                                        text = "•",
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        fontSize = 11.5.sp
+                                                    )
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable { showHeaderStreakSheet = true }
+                                                        .padding(horizontal = 2.dp, vertical = 1.dp)
+                                                        .testTag("chat_room_header_streak_chip")
+                                                ) {
+                                                    com.example.ui.components.StreakFlameIcon(
+                                                        state = visual,
+                                                        size = 14.dp,
+                                                        isDarkMode = isDarkMode
+                                                    )
+                                                    Text(
+                                                        text = headerStreakRow.streak_count.toString(),
+                                                        color = if (visual == com.example.ui.components.StreakFlameVisualState.ACTIVE_BOTH_SENT) {
+                                                            Color(0xFFF97316)
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2330,7 +2479,9 @@ fun ChatRoomScreen(
                                         onWaveOpen = onWaveOpen,
                                         isSelfChat = isSelfChat,
                                         isOwnerMessage = isMsgOwner,
-                                        onReplyQuoteClick = onReplyClick
+                                        onReplyQuoteClick = onReplyClick,
+                                        hasReminder = pendingRemindersByMsgId.containsKey(msg.id),
+                                        onReminderIconClick = { reminderSheetTargetMessage = msg }
                                     )
                                 } else if (msg.mediaType == MessageMediaType.VIDEO_NOTE.name && !msg.isDeleted) {
                                     VideoNoteBubbleRow(
@@ -2401,7 +2552,9 @@ fun ChatRoomScreen(
                                             reactionSheetMessage = msg
                                         },
                                         onWaveOpen = onWaveOpen,
-                                        isSelfChat = isSelfChat
+                                        isSelfChat = isSelfChat,
+                                        hasReminder = pendingRemindersByMsgId.containsKey(msg.id),
+                                        onReminderIconClick = { reminderSheetTargetMessage = msg }
                                     )
                                 } else {
                                     Box(
@@ -2487,6 +2640,8 @@ fun ChatRoomScreen(
                                             isSelfChat = isSelfChat,
                                             isOwnerOverride = isMsgOwner,
                                             onReplyQuoteClick = onReplyClick,
+                                            hasReminder = pendingRemindersByMsgId.containsKey(msg.id),
+                                            onReminderIconClick = { reminderSheetTargetMessage = msg },
                                             onViewOnceClick = {
                                                 when {
                                                     msg.isFromMe -> {
@@ -2530,6 +2685,21 @@ fun ChatRoomScreen(
                                                 ?.takeIf { com.example.ui.components.PostShareLinkHelper.isValidElevenCharCode(it) }
                                                 ?: linkRef.codeOrId
                                             chatInternalLinkClick?.invoke("/s/$resolvedCode")
+                                        },
+                                        modifier = Modifier.padding(
+                                            start = if (msg.isFromMe) 48.dp else 8.dp,
+                                            end = if (msg.isFromMe) 8.dp else 48.dp,
+                                            top = 4.dp,
+                                            bottom = 2.dp
+                                        )
+                                    )
+                                    com.example.ui.components.SharedProfileLinkPreviewsColumn(
+                                        text = msg.text,
+                                        isDarkMode = isDarkMode,
+                                        peeps = peeps,
+                                        isOutgoingContext = msg.isFromMe,
+                                        onOpenProfile = { username ->
+                                            chatInternalLinkClick?.invoke("/@$username")
                                         },
                                         modifier = Modifier.padding(
                                             start = if (msg.isFromMe) 48.dp else 8.dp,
@@ -4275,6 +4445,13 @@ fun ChatRoomScreen(
                         actionSheetMessage = null
                     }
                 }
+                val isLockedPreviewOnly = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds
+                if (!isViewOnceMsg && !targetMsg.isDeleted && !isLockedPreviewOnly) {
+                    ActionSheetRow(icon = Icons.Outlined.NotificationsActive, label = "Remind me") {
+                        reminderSheetTargetMessage = targetMsg
+                        actionSheetMessage = null
+                    }
+                }
                 if (!isViewOnceMsg && targetMsg.mediaDrawableName.isNotBlank() && targetMsg.mediaDrawableName != "NONE" && targetMsg.mediaType != MessageMediaType.VOICE_NOTE.name) {
                     ActionSheetRow(icon = Icons.Filled.Download, label = "Save to gallery") {
                         val firstUri = targetMsg.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
@@ -4806,617 +4983,198 @@ fun ChatRoomScreen(
         }
     )
 
-    if (showScheduledMessagesScreen) {
-        val currentOutgoingBubbleId = currentUserProfile.peepChatBubbles[chat.id]?.takeIf { it.isNotBlank() }
-            ?: currentUserProfile.chatBubble.takeIf { it.isNotBlank() }
-            ?: com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID
-        val outgoingFill = if (currentUserProfile.isOwner) Color(0xFF4A0E8A) else Color(0xFF5B21B6)
-        ScheduledMessagesScreen(
-            messages = pendingScheduledMessages,
-            chatBackgroundId = effectiveChatThemeSpec.id,
-            isDarkMode = isDarkMode,
-            outgoingBubbleId = currentOutgoingBubbleId,
-            outgoingBubbleFillColor = outgoingFill,
-            outgoingTextColor = Color.White,
-            onBack = { showScheduledMessagesScreen = false },
-            onDeleteScheduledMessage = { messageId ->
-                viewModel?.deleteScheduledMessage(messageId)
-            }
-        )
-    }
+    ChatRoomMediaAndThemeOverlays(
+        showScheduledMessagesScreen = showScheduledMessagesScreen,
+        onDismissScheduledMessages = { showScheduledMessagesScreen = false },
+        activeViewOnceMessage = activeViewOnceMessage,
+        onClearActiveViewOnce = { activeViewOnceMessage = null },
+        fullScreenPhotoState = fullScreenPhotoState,
+        onClearFullScreenPhoto = { fullScreenPhotoState = null },
+        forwardTargetMessage = forwardTargetMessage,
+        onSetForwardTarget = { forwardTargetMessage = it },
+        showConversationMediaScreen = showConversationMediaScreen,
+        onDismissConversationMedia = { showConversationMediaScreen = false },
+        showNewGroupScreen = showNewGroupScreen,
+        onDismissNewGroup = { showNewGroupScreen = false },
+        showChatThemeScreen = showChatThemeScreen,
+        onDismissChatTheme = { showChatThemeScreen = false },
+        chat = chat,
+        allChats = allChats,
+        messages = messages,
+        pendingScheduledMessages = pendingScheduledMessages,
+        currentUserProfile = currentUserProfile,
+        effectiveChatThemeSpec = effectiveChatThemeSpec,
+        chatBackgroundId = chatBackgroundId,
+        currentDeletedAtMs = currentDeletedAtMs,
+        chatDeletedAccountIds = chatDeletedAccountIds,
+        isDarkMode = isDarkMode,
+        isCurrentUserPremium = isCurrentUserPremium,
+        isSelfChat = isSelfChat,
+        roomPeerUuid = roomPeerUuid,
+        viewModel = viewModel,
+        onDeleteMessage = onDeleteMessage,
+        onForwardMessage = onForwardMessage,
+        onCreateGroupWithPeep = onCreateGroupWithPeep,
+        onSelectPeepChatTheme = onSelectPeepChatTheme,
+        onOpenBenefits = onOpenBenefits
+    )
 
-    activeViewOnceMessage?.let { viewOnceMsg ->
-        val incomingBubbleFill = if (isDarkMode) Color(0xFF262D31) else Color(0xFFE5E5EA)
-        val incomingTextCol = if (isDarkMode) Color.White else Color(0xFF1C1B1F)
-        FullScreenViewOnceViewer(
-            message = viewOnceMsg,
-            isDarkMode = isDarkMode,
-            incomingBubbleColor = incomingBubbleFill,
-            incomingTextColor = incomingTextCol,
-            onCloseForever = {
-                val closingId = viewOnceMsg.id
-                activeViewOnceMessage = null
-                viewModel?.finalizeViewOnceClosed(closingId)
-            }
-        )
-    }
-
-    // Full-Screen Media Viewer
-    fullScreenPhotoState?.let { (photoMsg, initialUri) ->
-        FullScreenChatPhotoViewer(
-            message = photoMsg,
-            initialPhotoUri = initialUri,
-            allChatMessages = messages,
-            onClose = { fullScreenPhotoState = null },
-            onSaveToGallery = {
-                val uri = initialUri ?: photoMsg.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
-                val isVideo = photoMsg.mediaType == MessageMediaType.VIDEO.name ||
-                    photoMsg.mediaType == MessageMediaType.VIDEO_NOTE.name ||
-                    isVideoUrlString(uri) ||
-                    uri.endsWith(".mp4", ignoreCase = true)
-                coroutineScope.launch {
-                    val ok = if (isVideo) {
-                        saveVideoToGallery(context, uri, photoMsg.mediaTitle.ifBlank { "MegaChat_Video" })
-                    } else {
-                        saveDrawableImageToGallery(context, uri, photoMsg.mediaTitle.ifBlank { "MegaChat_Photo" })
-                    }
-                    Toast.makeText(context, if (ok) (if (isVideo) "Video saved to gallery! ✅" else "Saved to Gallery 📸") else "Could not save media", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onSaveActivePhoto = { activeUri ->
-                val isVideo = isVideoUrlString(activeUri) ||
-                    activeUri.endsWith(".mp4", ignoreCase = true) ||
-                    activeUri.contains("megachat_videos", ignoreCase = true) ||
-                    photoMsg.mediaType == MessageMediaType.VIDEO.name ||
-                    photoMsg.mediaType == MessageMediaType.VIDEO_NOTE.name
-                coroutineScope.launch {
-                    val ok = if (isVideo) {
-                        saveVideoToGallery(context, activeUri, photoMsg.mediaTitle.ifBlank { "MegaChat_Video" })
-                    } else {
-                        saveDrawableImageToGallery(context, activeUri, "MegaChat_Photo")
-                    }
-                    Toast.makeText(context, if (ok) (if (isVideo) "Video saved to gallery! ✅" else "Saved to Gallery 📸") else "Could not save media", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onRequestDelete = {
-                onDeleteMessage(photoMsg.id)
-                fullScreenPhotoState = null
-            },
-            onDeleteActiveMessage = { activeMsg, _ ->
-                onDeleteMessage(activeMsg.id)
-                fullScreenPhotoState = null
-            },
-            onRequestForward = {
-                forwardTargetMessage = photoMsg
-                fullScreenPhotoState = null
-            }
-        )
-    }
-
-    // Full-Screen Forward Screen
-    forwardTargetMessage?.let { msgToForward ->
-        FullScreenForwardPhotoScreen(
-            messageToForward = msgToForward,
-            allChats = allChats,
-            isDarkMode = isDarkMode,
-            deletedAccountIds = chatDeletedAccountIds,
-            onClose = { forwardTargetMessage = null },
-            onForwardToChats = { targets ->
-                targets.forEach { target ->
-                    onForwardMessage(msgToForward, target.id)
-                }
-                forwardTargetMessage = null
-            }
-        )
-    }
-
-    // Full-Screen Conversation Media Screen
-    if (showConversationMediaScreen) {
-        FullScreenConversationMediaScreen(
-            chatName = chat.name,
-            messages = messages,
-            isDarkMode = isDarkMode,
-            onClose = { showConversationMediaScreen = false },
-            onOpenPhoto = { msg ->
-                showConversationMediaScreen = false
-                fullScreenPhotoState = msg to null
-            }
-        )
-    }
-
-    // Full-Screen New Group With Peep
-    if (showNewGroupScreen) {
-        FullScreenNewGroupWithPeepScreen(
-            currentChat = chat,
-            allChats = allChats,
-            isDarkMode = isDarkMode,
-            onClose = { showNewGroupScreen = false },
-            onCreateGroup = { groupName, membersHandles ->
-                onCreateGroupWithPeep(groupName, membersHandles)
-                showNewGroupScreen = false
-            }
-        )
-    }
-
-    // Full-Screen Chat Theme Screen
-    if (showChatThemeScreen) {
-        val currentPerChatTheme = currentUserProfile.peepChatThemes[chat.id]?.takeIf { it.isNotBlank() }
-            ?: chatBackgroundId.ifBlank { currentUserProfile.chatTheme }
-        val currentPerChatBubble = currentUserProfile.peepChatBubbles[chat.id]?.takeIf { it.isNotBlank() }
-            ?: currentUserProfile.chatBubble
-        val isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(
-            currentUserProfile.launchGiftClaimedAt
-        )
-        val launchGiftSettingsSnapshot = viewModel?.let { vm ->
-            vm.launchGiftSettings.collectAsStateWithLifecycle().value
-        }
-        val isOfficialAccount = com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(
-            currentUserProfile.handle
-        )
-        FullScreenPeepChatThemeScreen(
-            chatName = chat.name,
-            currentThemeId = currentPerChatTheme,
-            isDarkMode = isDarkMode,
-            onClose = { showChatThemeScreen = false },
-            onSelectTheme = { chosenTheme ->
-                viewModel?.savePerChatTheme(chat.id, chosenTheme)
-                onSelectPeepChatTheme(chosenTheme)
-            },
-            currentChatBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerChatBubbleId(
-                savedBubbleId = currentPerChatBubble,
-                isPremium = isCurrentUserPremium,
-                isOwner = currentUserProfile.isOwner,
-                isLaunchGiftClaimed = isLaunchGiftClaimed
-            ),
-            currentCommentBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerCommentBubbleId(
-                savedBubbleId = currentUserProfile.commentBubble,
-                isPremium = isCurrentUserPremium,
-                isOwner = currentUserProfile.isOwner,
-                isLaunchGiftClaimed = isLaunchGiftClaimed
-            ),
-            isPremium = isCurrentUserPremium,
-            isOwner = currentUserProfile.isOwner,
-            launchGiftClaimed = isLaunchGiftClaimed,
-            launchGiftSettings = launchGiftSettingsSnapshot,
-            isOfficialAccount = isOfficialAccount,
-            onOpenLaunchGift = {
-                showChatThemeScreen = false
-                viewModel?.openLaunchGiftScreen()
-            },
-            onSelectChatBubble = { bubbleId ->
-                viewModel?.savePerChatChatBubble(chat.id, bubbleId)
-            },
-            onSelectCommentBubble = {},
-            onOpenBenefits = {
-                showChatThemeScreen = false
-                onOpenBenefits()
-            },
-            onApplyAll = { chosenTheme, chosenChatBubble, _ ->
-                viewModel?.savePerChatTheme(chat.id, chosenTheme)
-                viewModel?.savePerChatChatBubble(chat.id, chosenChatBubble)
-                onSelectPeepChatTheme(chosenTheme)
-            },
-            canApplySharedTheme = !chat.isGroup && !isSelfChat && !chat.isAiBot && chat.id != "chat_mega_ai" && chat.id != "official" && roomPeerUuid.isNotBlank(),
-            onApplySharedThemeForEveryone = { chosenThemeId, onResult ->
-                val otherId = roomPeerUuid.ifBlank { chat.id.removePrefix("chat_") }
-                val myName = currentUserProfile.fullName.ifBlank { currentUserProfile.handle.ifBlank { "User" } }
-                viewModel?.applySharedChatTheme(
-                    otherUserId = otherId,
-                    themeId = chosenThemeId,
-                    content = "$myName changed the chat theme for everyone.",
-                    chatId = chat.id,
-                    onResult = { success, err ->
-                        if (success) {
-                            onSelectPeepChatTheme(chosenThemeId)
-                        }
-                        onResult(success, err)
-                    }
-                )
-            }
-        )
-    }
-
-    // Full-Screen Peep / Group Detail Screen
-    if (showPeepProfileScreen) {
-        if (isPeerDeleted) {
-            UnavailableAccountProfileScreen(
-                isDarkMode = isDarkMode,
-                onBack = { showPeepProfileScreen = false }
+    ChatRoomPeepAndDisappearingOverlays(
+        showPeepProfileScreen = showPeepProfileScreen,
+        onDismissPeepProfile = { showPeepProfileScreen = false },
+        showDisappearingTimerScreen = showDisappearingTimerScreen,
+        onSetShowDisappearingTimer = { showDisappearingTimerScreen = it },
+        showDefaultDisappearingScreen = showDefaultDisappearingScreen,
+        onSetShowDefaultDisappearing = { showDefaultDisappearingScreen = it },
+        showKeptMessagesScreen = showKeptMessagesScreen,
+        onSetShowKeptMessages = { showKeptMessagesScreen = it },
+        onOpenFullScreenPhoto = { target, url -> fullScreenPhotoState = target to url },
+        onSetForwardTarget = { forwardTargetMessage = it },
+        onOpenReportPeep = { showReportPeepScreen = true },
+        onOpenBlockHalfSheet = { showBlockHalfSheet = true },
+        onOpenUnblockConfirm = { showUnblockConfirmDialog = true },
+        onOpenMuteChatSheet = { showMuteChatSheetInRoom = true },
+        onOpenScheduledMessages = { showScheduledMessagesScreen = true },
+        onOpenPeerReminders = { showPeerRemindersScreen = true },
+        onOpenBiometricSetup = { showBiometricSetupSheet = true },
+        onOpenCreateMasterPin = { showCreateMasterPinDialog = true },
+        onOpenVerifyUnlock = { showVerifyUnlockToDisableLock = true },
+        onOpenCreateSecretCode = { showCreateSecretCodeScreen = true },
+        onSetPendingActionAfterLockVerify = { pendingActionAfterLockVerify = it },
+        onOpenInChatSearch = { isInChatSearchOpen = true },
+        onJumpToMessageId = { pendingJumpTargetMessageId = it },
+        onLaunchVoiceCallPermission = { callVoicePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+        onLaunchVideoCallPermission = {
+            callVideoPermissionLauncher.launch(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
             )
-        } else {
-        FullScreenPeepProfileDetailScreen(
-            chat = chat,
-            isDarkMode = isDarkMode,
-            allChats = allChats,
-            peeps = peeps,
-            chatMessages = messages,
-            userProfile = currentUserProfile,
-            onClose = { showPeepProfileScreen = false },
-            onMessage = { showPeepProfileScreen = false },
-            onReport = {
-                showPeepProfileScreen = false
-                showReportPeepScreen = true
-            },
-            onBlock = {
-                showPeepProfileScreen = false
-                if (isBlockable1to1) {
-                    if (isBlockedByMe) {
-                        showUnblockConfirmDialog = true
-                    } else {
-                        showBlockHalfSheet = true
-                    }
-                }
-            },
-            onRenamePeep = onRenamePeep,
-            onUpdateGroupAbout = onUpdateGroupAbout,
-            onAddMembersToGroup = onAddMembersToGroup,
-            onMuteGroup = onMuteGroup,
-            onUnmuteGroup = onUnmuteGroup,
-            isChatLocked = isCurrentChatLocked,
-            isChatHidden = isCurrentChatHidden,
-            isMediaLocked = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds,
-            isChatMuted = isCurrentChatMuted,
-            muteSubtitle = currentMuteRow?.formatSubtitle() ?: "None",
-            onMuteClick = {
-                if (isCurrentChatMuted) {
-                    viewModel?.unmuteChatPeer(currentPeerIdForLock, chat.name)
-                } else {
-                    showMuteChatSheetInRoom = true
-                }
-            },
-            disappearingDurationSeconds = currentDisappearingDurationSeconds,
-            keptMessagesCount = keptMessagesInChat.size,
-            onDisappearingClick = if (!chat.isGroup && !isSelfChat && !chat.isAiBot) {
-                {
-                    showPeepProfileScreen = false
-                    showDisappearingTimerScreen = true
-                }
-            } else null,
-            onKeptMessagesClick = if (!chat.isGroup && !isSelfChat && !chat.isAiBot) {
-                {
-                    showPeepProfileScreen = false
-                    showKeptMessagesScreen = true
-                }
-            } else null,
-            scheduledMessagesCount = pendingScheduledMessages.size,
-            onScheduledMessagesClick = {
-                showPeepProfileScreen = false
-                showScheduledMessagesScreen = true
-            },
-            onToggleChatLock = { desiredLock ->
-                if (desiredLock) {
-                    if (chatLockSettings?.hasMasterPin == true) {
-                        viewModel?.lockChatPeer(currentPeerIdForLock, isHidden = false)
-                    } else if (com.example.network.BiometricUnlockHelper.isAvailable(context)) {
-                        showBiometricSetupSheet = true
-                    } else {
-                        showCreateMasterPinDialog = true
-                    }
-                } else {
-                    val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
-                        .filterIsInstance<androidx.fragment.app.FragmentActivity>()
-                        .firstOrNull()
-                    if (fragAct != null &&
-                        com.example.network.BiometricUnlockHelper.isAvailable(context) &&
-                        com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
-                    ) {
-                        com.example.network.BiometricUnlockHelper.showPrompt(
-                            activity = fragAct,
-                            title = "Unlock chat",
-                            subtitle = "Verify to turn off Chat Lock for ${chat.name}",
-                            onSuccess = { viewModel?.unlockChatPeer(currentPeerIdForLock) },
-                            onFallbackToPin = { showVerifyUnlockToDisableLock = true }
-                        )
-                    } else {
-                        showVerifyUnlockToDisableLock = true
-                    }
-                }
-            },
-            onToggleHideFromChats = { desiredHide ->
-                if (!isCurrentChatLocked) return@FullScreenPeepProfileDetailScreen
-                if (desiredHide && chatLockSettings?.hasSecretCode != true) {
-                    showCreateSecretCodeScreen = true
-                } else {
-                    viewModel?.setChatPeerHidden(currentPeerIdForLock, desiredHide)
-                }
-            },
-            onOpenPhotoFullScreen = { mediaDrawable ->
-                val cleanTarget = mediaDrawable.removePrefix("drawable://").trim()
-                val realMsg = messages.find { msg ->
-                    !msg.isDeleted && (
-                        msg.mediaType == MessageMediaType.IMAGE.name ||
-                            msg.mediaType == MessageMediaType.CAROUSEL.name ||
-                            msg.mediaType == MessageMediaType.VIDEO.name
-                        ) && (
-                        msg.mediaDrawableName.split(",").map { it.trim() }.any { it == mediaDrawable || it == cleanTarget } ||
-                            msg.getChatMediaUrls().any { it == mediaDrawable || it == cleanTarget }
-                        )
-                }
-                val isVid = realMsg?.mediaType == MessageMediaType.VIDEO.name || isVideoUrlString(mediaDrawable)
-                val targetMsg = realMsg ?: ChatMessageEntity(
-                    id = "media_${System.currentTimeMillis()}",
-                    chatId = chat.id,
-                    senderName = chat.name,
-                    isFromMe = false,
-                    text = "",
-                    mediaType = if (isVid) MessageMediaType.VIDEO.name else MessageMediaType.IMAGE.name,
-                    mediaTitle = if (isVid) "Shared Video" else "Shared Photo",
-                    mediaDrawableName = mediaDrawable,
-                    timestampText = "Now",
-                    createdAt = System.currentTimeMillis()
-                )
-                showPeepProfileScreen = false
-                fullScreenPhotoState = targetMsg to mediaDrawable
-            },
-            onLeaveGroup = {
-                showPeepProfileScreen = false
-                viewModel?.leaveAndDeleteGroup(chat.id)
-                onBack()
+        },
+        chat = chat,
+        allChats = allChats,
+        peeps = peeps,
+        stories = stories,
+        messages = messages,
+        currentUserProfile = currentUserProfile,
+        keptMessagesInChat = keptMessagesInChat,
+        peerPendingReminders = peerPendingReminders,
+        currentDeletedAtMs = currentDeletedAtMs,
+        isPeerDeleted = isPeerDeleted,
+        isDarkMode = isDarkMode,
+        isBlockable1to1 = isBlockable1to1,
+        isBlocked = isBlocked,
+        isBlockedByMe = isBlockedByMe,
+        isCurrentChatLocked = isCurrentChatLocked,
+        isCurrentChatHidden = isCurrentChatHidden,
+        isCurrentChatMuted = isCurrentChatMuted,
+        currentMuteRow = currentMuteRow,
+        currentDisappearingDurationSeconds = currentDisappearingDurationSeconds,
+        lastCustomDisappearingSeconds = lastCustomDisappearingSeconds,
+        defaultDisappearingSeconds = defaultDisappearingSeconds,
+        currentPeerIdForLock = currentPeerIdForLock,
+        sessionUnlockedPeerIds = sessionUnlockedPeerIds,
+        chatLockSettings = chatLockSettings,
+        effectiveChatThemeSpec = effectiveChatThemeSpec,
+        roomPeerUuid = roomPeerUuid,
+        viewModel = viewModel,
+        onBack = onBack,
+        onRenamePeep = onRenamePeep,
+        onUpdateGroupAbout = onUpdateGroupAbout,
+        onAddMembersToGroup = onAddMembersToGroup,
+        onMuteGroup = onMuteGroup,
+        onUnmuteGroup = onUnmuteGroup,
+        onOpenStreakSettings = onOpenStreakSettings,
+        onStartVoiceCall = onStartVoiceCall,
+        onStartVideoCall = onStartVideoCall,
+        onOpenPeepStory = onOpenPeepStory
+    )
+
+    ChatRoomRemindersHost(
+        showPeerRemindersScreen = showPeerRemindersScreen,
+        reminderSheetTargetMessage = reminderSheetTargetMessage,
+        showReminderNotifDeniedDialog = showReminderNotifDeniedDialog,
+        allMessageReminders = allMessageReminders,
+        pendingRemindersByMsgId = pendingRemindersByMsgId,
+        remindersRefreshing = remindersRefreshing,
+        peerId = currentPeerIdForLock,
+        chat = chat,
+        isDarkMode = isDarkMode,
+        isCurrentChatLocked = isCurrentChatLocked,
+        isCurrentChatHidden = isCurrentChatHidden,
+        viewModel = viewModel,
+        onClosePeerRemindersScreen = { showPeerRemindersScreen = false },
+        onJumpToMessage = { targetMsgId ->
+            showPeepProfileScreen = false
+            pendingJumpTargetMessageId = targetMsgId
+        },
+        onDismissSheet = { reminderSheetTargetMessage = null },
+        onDismissNotifDeniedDialog = { showReminderNotifDeniedDialog = false },
+        onEnsureNotificationPermission = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                reminderNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-        )
         }
-    }
+    )
 
-    // Disappearing Messages Timer Screen
-    if (showDisappearingTimerScreen) {
-        com.example.ui.components.DisappearingTimerScreen(
-            peerName = chat.name,
-            currentDurationSeconds = currentDisappearingDurationSeconds,
-            lastCustomSeconds = lastCustomDisappearingSeconds,
-            isDarkMode = isDarkMode,
-            isBlocked = isBlocked,
-            defaultTimerSeconds = defaultDisappearingSeconds,
-            onBack = { showDisappearingTimerScreen = false },
-            onSelectDuration = { chosenSec ->
-                viewModel?.setChatDisappearingDuration(
-                    chatId = chat.id,
-                    peerId = currentPeerIdForLock,
-                    peerName = chat.name,
-                    durationSeconds = chosenSec
-                ) { ok ->
-                    if (ok) showDisappearingTimerScreen = false
-                }
-            },
-            onOpenDefaultTimer = {
-                showDefaultDisappearingScreen = true
-            }
-        )
-    }
+    ChatRoomStreakAndMuteOverlays(
+        showMuteChatSheetInRoom = showMuteChatSheetInRoom,
+        showHeaderStreakSheet = showHeaderStreakSheet,
+        showHeaderShareStreakSheet = showHeaderShareStreakSheet,
+        chat = chat,
+        currentPeerIdForLock = currentPeerIdForLock,
+        roomPeerUuid = roomPeerUuid,
+        roomMatchedPeep = roomMatchedPeep,
+        roomPeerIsOwner = roomPeerIsOwner,
+        currentUserProfile = currentUserProfile,
+        chatStreaksByPeer = chatStreaksByPeer,
+        mutedStreakPeerIds = mutedStreakPeerIds,
+        userBadgesList = userBadgesList,
+        isDarkMode = isDarkMode,
+        viewModel = viewModel,
+        onDismissMuteSheet = { showMuteChatSheetInRoom = false },
+        onDismissHeaderStreakSheet = { showHeaderStreakSheet = false },
+        onOpenShareStreakSheet = {
+            showHeaderStreakSheet = false
+            showHeaderShareStreakSheet = true
+        },
+        onDismissShareStreakSheet = { showHeaderShareStreakSheet = false },
+        onOpenStreakSettings = onOpenStreakSettings
+    )
 
-    // Default Message Timer Screen (from Disappearing screen)
-    if (showDefaultDisappearingScreen) {
-        com.example.ui.components.DefaultDisappearingTimerScreen(
-            currentDefaultSeconds = defaultDisappearingSeconds,
-            lastCustomSeconds = lastCustomDisappearingSeconds,
-            isDarkMode = isDarkMode,
-            onBack = { showDefaultDisappearingScreen = false },
-            onSelectDefaultDuration = { chosenSec ->
-                viewModel?.setDefaultDisappearingDuration(chosenSec) { ok ->
-                    if (ok) showDefaultDisappearingScreen = false
-                }
-            }
-        )
-    }
-
-    // Kept Messages Full Screen
-    if (showKeptMessagesScreen) {
-        com.example.ui.components.KeptMessagesScreen(
-            peerName = chat.name,
-            peerAvatarRes = chat.avatarResName,
-            myAvatarRes = currentUserProfile.avatarResName,
-            keptMessages = keptMessagesInChat,
-            isDarkMode = isDarkMode,
-            onBack = { showKeptMessagesScreen = false },
-            onJumpToMessage = { target ->
-                showKeptMessagesScreen = false
-                showPeepProfileScreen = false
-                pendingJumpTargetMessageId = target.id
-            },
-            onOpenMedia = { target ->
-                val url = target.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
-                if (url.isNotBlank()) {
-                    fullScreenPhotoState = target to url
-                }
-            },
-            onUnkeepMessage = { target ->
-                viewModel?.unkeepMessage(target)
-            },
-            onCopyMessage = { target ->
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Message", target.text))
-                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-            },
-            onForwardMessage = { target ->
-                forwardTargetMessage = target
-            }
-        )
-    }
-
-    if (showMuteChatSheetInRoom) {
-        com.example.ui.components.MuteChatSheet(
-            peerName = chat.name,
-            onDismiss = { showMuteChatSheetInRoom = false },
-            onConfirmMute = { option ->
-                val untilIso = option.computeMutedUntilIso()
-                showMuteChatSheetInRoom = false
-                viewModel?.muteChatPeer(currentPeerIdForLock, chat.name, untilIso)
-            }
-        )
-    }
-
-    // Full-Screen Report Peep Screen
-    if (showReportPeepScreen) {
-        FullScreenReportPeepScreen(
-            chatName = chat.name,
-            lastFiveMessages = messages.takeLast(5),
-            isDarkMode = isDarkMode,
-            onClose = { showReportPeepScreen = false },
-            onSubmitReport = { reason ->
-                onReportUser(reason)
-                showReportPeepScreen = false
-            }
-        )
-    }
-
-    // Block Peep Half-Screen Sheet
-    if (showBlockHalfSheet) {
-        BlockPeepHalfScreenSheet(
-            chatName = chat.name,
-            onDismiss = { showBlockHalfSheet = false },
-            onConfirmBlockWithReason = { _ ->
-                localBlocked = true
-                showBlockHalfSheet = false
-                onBlockUser()
-            }
-        )
-    }
-
-    if (showBiometricSetupSheet) {
-        com.example.ui.components.BiometricSetupSheet(
-            capability = com.example.network.BiometricUnlockHelper.getCapability(context),
-            onUseBiometric = {
-                com.example.network.ChatLockLocalPrefs.setBiometricEnabled(context, true)
-                showBiometricSetupSheet = false
-                showCreateMasterPinDialog = true
-            },
-            onUsePinOnly = {
-                com.example.network.ChatLockLocalPrefs.setBiometricEnabled(context, false)
-                showBiometricSetupSheet = false
-                showCreateMasterPinDialog = true
-            },
-            onDismiss = { showBiometricSetupSheet = false }
-        )
-    }
-
-    if (showCreateMasterPinDialog) {
-        com.example.ui.components.ChatLockPinKeypadDialog(
-            mode = com.example.ui.components.PinKeypadMode.CREATE_MASTER,
-            settings = chatLockSettings,
-            onPinCreated = { newPin ->
-                showCreateMasterPinDialog = false
-                viewModel?.saveMasterChatLockPin(newPin) { ok ->
-                    if (ok) viewModel.lockChatPeer(currentPeerIdForLock, isHidden = false)
-                }
-            },
-            onDismiss = { showCreateMasterPinDialog = false }
-        )
-    }
-
-    if (showVerifyUnlockToDisableLock) {
-        com.example.ui.components.ChatLockPinKeypadDialog(
-            mode = com.example.ui.components.PinKeypadMode.VERIFY_CURRENT,
-            targetPeerName = chat.name,
-            settings = chatLockSettings,
-            showBiometricButton = com.example.network.BiometricUnlockHelper.isAvailable(context) &&
-                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context),
-            onBiometricClick = {
-                val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
-                    .filterIsInstance<androidx.fragment.app.FragmentActivity>()
-                    .firstOrNull()
-                if (fragAct != null) {
-                    com.example.network.BiometricUnlockHelper.showPrompt(
-                        activity = fragAct,
-                        title = "Unlock chat",
-                        subtitle = chat.name,
-                        onSuccess = {
-                            showVerifyUnlockToDisableLock = false
-                            viewModel?.unlockChatPeer(currentPeerIdForLock)
-                        },
-                        onFallbackToPin = {}
-                    )
-                }
-            },
-            onPinVerified = {
-                showVerifyUnlockToDisableLock = false
-                viewModel?.unlockChatPeer(currentPeerIdForLock)
-            },
-            onDismiss = { showVerifyUnlockToDisableLock = false }
-        )
-    }
-
-    if (showCreateSecretCodeScreen) {
-        com.example.ui.components.SecretOrDecoyCodeScreen(
-            isDecoyMode = false,
-            existingSettings = chatLockSettings,
-            onSaveCode = { code ->
-                showCreateSecretCodeScreen = false
-                viewModel?.saveSecretCode(code) { ok ->
-                    if (ok) viewModel.setChatPeerHidden(currentPeerIdForLock, true)
-                }
-            },
-            onBack = { showCreateSecretCodeScreen = false }
-        )
-    }
-
-    val blockTargetHandle = chat.handle.trim().let {
-        if (it.startsWith("@")) it else "@${it.ifBlank { chat.name.lowercase().replace(" ", "_") }}"
-    }
-
-    if (showBlockConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showBlockConfirmDialog = false },
-            title = { Text("Block $blockTargetHandle?") },
-            text = { Text("Block $blockTargetHandle? They won't be able to message or call you.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showBlockConfirmDialog = false
-                        localBlocked = true
-                        if (viewModel != null && normRoomPeerUuid.isNotBlank()) {
-                            viewModel.blockUserById(normRoomPeerUuid, displayName = blockTargetHandle, chatId = chat.id) { ok ->
-                                if (!ok) localBlocked = false
-                            }
-                        } else {
-                            onBlockUser()
-                        }
-                    },
-                    modifier = Modifier.testTag("confirm_block_user_button")
-                ) {
-                    Text("Block", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showBlockConfirmDialog = false },
-                    modifier = Modifier.testTag("cancel_block_user_button")
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    if (showUnblockConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showUnblockConfirmDialog = false },
-            title = { Text("Unblock $blockTargetHandle?") },
-            text = { Text("Unblock $blockTargetHandle? They will be able to message and call you again.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showUnblockConfirmDialog = false
-                        localBlocked = false
-                        if (viewModel != null && normRoomPeerUuid.isNotBlank()) {
-                            viewModel.unblockUserById(normRoomPeerUuid, displayName = blockTargetHandle, chatId = chat.id)
-                        } else {
-                            onUnblockUser()
-                        }
-                    },
-                    modifier = Modifier.testTag("confirm_unblock_user_button")
-                ) {
-                    Text("Unblock", color = DeepPurplePrimary, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showUnblockConfirmDialog = false },
-                    modifier = Modifier.testTag("cancel_unblock_user_button")
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
+    ChatRoomModerationAndLockOverlays(
+        showReportPeepScreen = showReportPeepScreen,
+        onDismissReportPeep = { showReportPeepScreen = false },
+        showBlockHalfSheet = showBlockHalfSheet,
+        onDismissBlockHalfSheet = { showBlockHalfSheet = false },
+        showBiometricSetupSheet = showBiometricSetupSheet,
+        onDismissBiometricSetup = { showBiometricSetupSheet = false },
+        showCreateMasterPinDialog = showCreateMasterPinDialog,
+        onSetShowCreateMasterPin = { showCreateMasterPinDialog = it },
+        showVerifyUnlockToDisableLock = showVerifyUnlockToDisableLock,
+        pendingActionAfterLockVerify = pendingActionAfterLockVerify,
+        onClearVerifyUnlock = {
+            pendingActionAfterLockVerify = null
+            showVerifyUnlockToDisableLock = false
+        },
+        showCreateSecretCodeScreen = showCreateSecretCodeScreen,
+        onDismissCreateSecretCode = { showCreateSecretCodeScreen = false },
+        showBlockConfirmDialog = showBlockConfirmDialog,
+        onDismissBlockConfirm = { showBlockConfirmDialog = false },
+        showUnblockConfirmDialog = showUnblockConfirmDialog,
+        onDismissUnblockConfirm = { showUnblockConfirmDialog = false },
+        onSetLocalBlocked = { localBlocked = it },
+        chat = chat,
+        messages = messages,
+        isDarkMode = isDarkMode,
+        chatLockSettings = chatLockSettings,
+        currentPeerIdForLock = currentPeerIdForLock,
+        normRoomPeerUuid = normRoomPeerUuid,
+        viewModel = viewModel,
+        onReportUser = onReportUser,
+        onBlockUser = onBlockUser,
+        onUnblockUser = onUnblockUser
+    )
 }
 
 @Composable
@@ -5578,7 +5336,9 @@ internal fun VoiceNoteBubbleRow(
     onWaveOpen: (String) -> Unit = {},
     isSelfChat: Boolean = false,
     isOwnerMessage: Boolean = false,
-    onReplyQuoteClick: ((String) -> Unit)? = null
+    onReplyQuoteClick: ((String) -> Unit)? = null,
+    hasReminder: Boolean = false,
+    onReminderIconClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isVoiceOpenedAndClosed = message.isViewOnce && message.isViewOnceOpened && !isActiveViewOnceSession
@@ -5958,7 +5718,9 @@ internal fun VoiceNoteBubbleRow(
                                             Spacer(modifier = Modifier.width(4.dp))
                                         }
                                         Text(
-                                            text = replyPreviewDisplay,
+                                            text = remember(replyPreviewDisplay) {
+                                                com.example.ui.components.formatMegaRichText(replyPreviewDisplay)
+                                            },
                                             fontSize = 11.5.sp,
                                             color = voiceReplyBodyColor,
                                             maxLines = 1,
@@ -6215,6 +5977,18 @@ internal fun VoiceNoteBubbleRow(
                                             )
                                             Spacer(modifier = Modifier.width(3.dp))
                                         }
+                                        if (hasReminder && !message.isViewOnce && !message.isDeleted) {
+                                            Icon(
+                                                imageVector = Icons.Filled.NotificationsActive,
+                                                contentDescription = "Reminder set",
+                                                tint = if (isMine) Color.White.copy(alpha = 0.92f) else DeepPurplePrimary,
+                                                modifier = Modifier
+                                                    .size(11.dp)
+                                                    .clickable(enabled = onReminderIconClick != null) { onReminderIconClick?.invoke() }
+                                                    .testTag("chat_reminder_bell_${message.id}")
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
                                         Text(
                                             text = formatBubbleTimeOnly(message.timestampText, message.createdAt),
                                             color = if (isGiftVoiceApplied) Color(0xFFFFE082).copy(alpha = 0.92f) else fgColor.copy(alpha = 0.78f),
@@ -6372,3 +6146,947 @@ private fun triggerVibrate(context: Context) {
         }
     }
 }
+
+@Composable
+private fun ChatRoomStreakAndMuteOverlays(
+    showMuteChatSheetInRoom: Boolean,
+    showHeaderStreakSheet: Boolean,
+    showHeaderShareStreakSheet: Boolean,
+    chat: ChatThreadEntity,
+    currentPeerIdForLock: String,
+    roomPeerUuid: String,
+    roomMatchedPeep: PeepEntity?,
+    roomPeerIsOwner: Boolean,
+    currentUserProfile: UserProfileState,
+    chatStreaksByPeer: Map<String, com.example.network.ChatStreakRow>,
+    mutedStreakPeerIds: Set<String>,
+    userBadgesList: List<com.example.network.UserBadgeRow>,
+    isDarkMode: Boolean,
+    viewModel: MegaViewModel?,
+    onDismissMuteSheet: () -> Unit,
+    onDismissHeaderStreakSheet: () -> Unit,
+    onOpenShareStreakSheet: () -> Unit,
+    onDismissShareStreakSheet: () -> Unit,
+    onOpenStreakSettings: (() -> Unit)?
+) {
+    val context = LocalContext.current
+    if (showMuteChatSheetInRoom) {
+        com.example.ui.components.MuteChatSheet(
+            peerName = chat.name,
+            onDismiss = onDismissMuteSheet,
+            onConfirmMute = { option ->
+                val untilIso = option.computeMutedUntilIso()
+                onDismissMuteSheet()
+                viewModel?.muteChatPeer(currentPeerIdForLock, chat.name, untilIso)
+            }
+        )
+    }
+
+    if (showHeaderStreakSheet) {
+        val normPeer = roomPeerUuid.trim().lowercase()
+        val liveStreak = if (normPeer.isNotBlank()) chatStreaksByPeer[normPeer] else null
+        val isStreakMuted = normPeer in mutedStreakPeerIds
+        val bestDays = maxOf(liveStreak?.best_streak ?: 0, liveStreak?.streak_count ?: 0)
+        val claimableBadge = remember(userBadgesList, bestDays) {
+            if (bestDays > 0) {
+                com.example.network.BadgesApi.resolveBadgeStates(userBadgesList, bestDays)
+                    .firstOrNull { it.status == com.example.network.BadgeStatus.CLAIMABLE }
+                    ?.item
+            } else null
+        }
+        com.example.ui.components.StreakDetailsModalSheet(
+            streak = liveStreak,
+            currentUserId = currentUserProfile.id,
+            myName = currentUserProfile.name,
+            myAvatar = currentUserProfile.avatarResName,
+            peerName = chat.name,
+            peerAvatar = chat.avatarResName,
+            peerUserId = roomPeerUuid,
+            peerIsVerified = chat.isVerified || roomMatchedPeep?.isVerified == true,
+            peerIsOwner = roomPeerIsOwner,
+            isDarkMode = isDarkMode,
+            isStreakMuted = isStreakMuted,
+            claimableBadge = claimableBadge,
+            onSendMessage = onDismissHeaderStreakSheet,
+            onClaimBadge = if (viewModel != null) {
+                { badge ->
+                    viewModel.claimUserBadge(badge) { ok ->
+                        Toast.makeText(
+                            context,
+                            if (ok) "${badge.title} badge claimed!" else "Could not claim badge",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            } else null,
+            onShareStreak = {
+                if (liveStreak != null) {
+                    onOpenShareStreakSheet()
+                }
+            },
+            onToggleMuteStreak = {
+                viewModel?.toggleMuteStreak(roomPeerUuid, chat.name, !isStreakMuted)
+            },
+            onOpenStreakSettings = {
+                onDismissHeaderStreakSheet()
+                onOpenStreakSettings?.invoke()
+            },
+            onDismiss = onDismissHeaderStreakSheet
+        )
+    }
+
+    if (showHeaderShareStreakSheet) {
+        val normPeer = roomPeerUuid.trim().lowercase()
+        val liveStreak = if (normPeer.isNotBlank()) chatStreaksByPeer[normPeer] else null
+        if (liveStreak != null) {
+            com.example.ui.components.ShareStreakOrBadgeModalSheet(
+                title = "${liveStreak.streak_count} day streak with ${chat.name}",
+                subtitle = "Keep the flame alive on MegaChat Go",
+                shareText = "${liveStreak.streak_count} day streak with ${chat.name} on MegaChat Go",
+                isDarkMode = isDarkMode,
+                myAvatar = currentUserProfile.avatarResName,
+                myName = currentUserProfile.name,
+                peerAvatar = chat.avatarResName,
+                peerName = chat.name,
+                streakCount = liveStreak.streak_count,
+                onDismiss = onDismissShareStreakSheet
+            )
+        } else {
+            onDismissShareStreakSheet()
+        }
+    }
+}
+
+@Composable
+private fun ChatRoomMediaAndThemeOverlays(
+    showScheduledMessagesScreen: Boolean,
+    onDismissScheduledMessages: () -> Unit,
+    activeViewOnceMessage: ChatMessageEntity?,
+    onClearActiveViewOnce: () -> Unit,
+    fullScreenPhotoState: Pair<ChatMessageEntity, String?>?,
+    onClearFullScreenPhoto: () -> Unit,
+    forwardTargetMessage: ChatMessageEntity?,
+    onSetForwardTarget: (ChatMessageEntity?) -> Unit,
+    showConversationMediaScreen: Boolean,
+    onDismissConversationMedia: () -> Unit,
+    showNewGroupScreen: Boolean,
+    onDismissNewGroup: () -> Unit,
+    showChatThemeScreen: Boolean,
+    onDismissChatTheme: () -> Unit,
+    chat: ChatThreadEntity,
+    allChats: List<ChatThreadEntity>,
+    messages: List<ChatMessageEntity>,
+    pendingScheduledMessages: List<ChatMessageEntity>,
+    currentUserProfile: UserProfileState,
+    effectiveChatThemeSpec: com.example.ui.theme.MegaChatThemeSpec,
+    chatBackgroundId: String,
+    currentDeletedAtMs: Long?,
+    chatDeletedAccountIds: Set<String>,
+    isDarkMode: Boolean,
+    isCurrentUserPremium: Boolean,
+    isSelfChat: Boolean,
+    roomPeerUuid: String,
+    viewModel: MegaViewModel?,
+    onDeleteMessage: (String) -> Unit,
+    onForwardMessage: (ChatMessageEntity, String) -> Unit,
+    onCreateGroupWithPeep: (String, String) -> Unit,
+    onSelectPeepChatTheme: (String) -> Unit,
+    onOpenBenefits: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    if (showScheduledMessagesScreen) {
+        val currentOutgoingBubbleId = currentUserProfile.peepChatBubbles[chat.id]?.takeIf { it.isNotBlank() }
+            ?: currentUserProfile.chatBubble.takeIf { it.isNotBlank() }
+            ?: com.example.ui.theme.MegaAppearanceCatalog.DEFAULT_CHAT_BUBBLE_ID
+        val outgoingFill = if (currentUserProfile.isOwner) Color(0xFF4A0E8A) else Color(0xFF5B21B6)
+        ScheduledMessagesScreen(
+            messages = pendingScheduledMessages,
+            chatBackgroundId = effectiveChatThemeSpec.id,
+            isDarkMode = isDarkMode,
+            outgoingBubbleId = currentOutgoingBubbleId,
+            outgoingBubbleFillColor = outgoingFill,
+            outgoingTextColor = Color.White,
+            onBack = onDismissScheduledMessages,
+            onDeleteScheduledMessage = { messageId ->
+                viewModel?.deleteScheduledMessage(messageId)
+            }
+        )
+    }
+
+    activeViewOnceMessage?.let { viewOnceMsg ->
+        val incomingBubbleFill = if (isDarkMode) Color(0xFF262D31) else Color(0xFFE5E5EA)
+        val incomingTextCol = if (isDarkMode) Color.White else Color(0xFF1C1B1F)
+        FullScreenViewOnceViewer(
+            message = viewOnceMsg,
+            isDarkMode = isDarkMode,
+            incomingBubbleColor = incomingBubbleFill,
+            incomingTextColor = incomingTextCol,
+            onCloseForever = {
+                val closingId = viewOnceMsg.id
+                onClearActiveViewOnce()
+                viewModel?.finalizeViewOnceClosed(closingId)
+            }
+        )
+    }
+
+    fullScreenPhotoState?.let { (photoMsg, initialUri) ->
+        FullScreenChatPhotoViewer(
+            message = photoMsg,
+            initialPhotoUri = initialUri,
+            allChatMessages = messages,
+            onClose = onClearFullScreenPhoto,
+            onSaveToGallery = {
+                val uri = initialUri ?: photoMsg.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
+                val isVideo = photoMsg.mediaType == MessageMediaType.VIDEO.name ||
+                    photoMsg.mediaType == MessageMediaType.VIDEO_NOTE.name ||
+                    isVideoUrlString(uri) ||
+                    uri.endsWith(".mp4", ignoreCase = true)
+                coroutineScope.launch {
+                    val ok = if (isVideo) {
+                        saveVideoToGallery(context, uri, photoMsg.mediaTitle.ifBlank { "MegaChat_Video" })
+                    } else {
+                        saveDrawableImageToGallery(context, uri, photoMsg.mediaTitle.ifBlank { "MegaChat_Photo" })
+                    }
+                    Toast.makeText(context, if (ok) (if (isVideo) "Video saved to gallery! ✅" else "Saved to Gallery 📸") else "Could not save media", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onSaveActivePhoto = { activeUri ->
+                val isVideo = isVideoUrlString(activeUri) ||
+                    activeUri.endsWith(".mp4", ignoreCase = true) ||
+                    activeUri.contains("megachat_videos", ignoreCase = true) ||
+                    photoMsg.mediaType == MessageMediaType.VIDEO.name ||
+                    photoMsg.mediaType == MessageMediaType.VIDEO_NOTE.name
+                coroutineScope.launch {
+                    val ok = if (isVideo) {
+                        saveVideoToGallery(context, activeUri, photoMsg.mediaTitle.ifBlank { "MegaChat_Video" })
+                    } else {
+                        saveDrawableImageToGallery(context, activeUri, "MegaChat_Photo")
+                    }
+                    Toast.makeText(context, if (ok) (if (isVideo) "Video saved to gallery! ✅" else "Saved to Gallery 📸") else "Could not save media", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRequestDelete = {
+                onDeleteMessage(photoMsg.id)
+                onClearFullScreenPhoto()
+            },
+            onDeleteActiveMessage = { activeMsg, _ ->
+                onDeleteMessage(activeMsg.id)
+                onClearFullScreenPhoto()
+            },
+            onRequestForward = {
+                onSetForwardTarget(photoMsg)
+                onClearFullScreenPhoto()
+            }
+        )
+    }
+
+    forwardTargetMessage?.let { msgToForward ->
+        FullScreenForwardPhotoScreen(
+            messageToForward = msgToForward,
+            allChats = allChats,
+            isDarkMode = isDarkMode,
+            deletedAccountIds = chatDeletedAccountIds,
+            onClose = { onSetForwardTarget(null) },
+            onForwardToChats = { targets ->
+                targets.forEach { target ->
+                    onForwardMessage(msgToForward, target.id)
+                }
+                onSetForwardTarget(null)
+            }
+        )
+    }
+
+    if (showConversationMediaScreen) {
+        ChatAllMediaScreen(
+            chatId = chat.id,
+            chatName = chat.name,
+            messages = messages,
+            deletedAtMs = currentDeletedAtMs ?: 0L,
+            isDarkMode = isDarkMode,
+            onClose = onDismissConversationMedia
+        )
+    }
+
+    if (showNewGroupScreen) {
+        FullScreenNewGroupWithPeepScreen(
+            currentChat = chat,
+            allChats = allChats,
+            isDarkMode = isDarkMode,
+            onClose = onDismissNewGroup,
+            onCreateGroup = { groupName, membersHandles ->
+                onCreateGroupWithPeep(groupName, membersHandles)
+                onDismissNewGroup()
+            }
+        )
+    }
+
+    if (showChatThemeScreen) {
+        val currentPerChatTheme = currentUserProfile.peepChatThemes[chat.id]?.takeIf { it.isNotBlank() }
+            ?: chatBackgroundId.ifBlank { currentUserProfile.chatTheme }
+        val currentPerChatBubble = currentUserProfile.peepChatBubbles[chat.id]?.takeIf { it.isNotBlank() }
+            ?: currentUserProfile.chatBubble
+        val isLaunchGiftClaimed = com.example.ui.theme.MegaAppearanceCatalog.isLaunchGiftClaimed(
+            currentUserProfile.launchGiftClaimedAt
+        )
+        val launchGiftSettingsSnapshot = viewModel?.let { vm ->
+            vm.launchGiftSettings.collectAsStateWithLifecycle().value
+        }
+        val isOfficialAccount = com.example.network.LaunchGiftApi.isOfficialMegaChatAccount(
+            currentUserProfile.handle
+        )
+        FullScreenPeepChatThemeScreen(
+            chatName = chat.name,
+            currentThemeId = currentPerChatTheme,
+            isDarkMode = isDarkMode,
+            onClose = onDismissChatTheme,
+            onSelectTheme = { chosenTheme ->
+                viewModel?.savePerChatTheme(chat.id, chosenTheme)
+                onSelectPeepChatTheme(chosenTheme)
+            },
+            currentChatBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerChatBubbleId(
+                savedBubbleId = currentPerChatBubble,
+                isPremium = isCurrentUserPremium,
+                isOwner = currentUserProfile.isOwner,
+                isLaunchGiftClaimed = isLaunchGiftClaimed
+            ),
+            currentCommentBubbleId = com.example.ui.theme.MegaAppearanceCatalog.resolveEffectivePickerCommentBubbleId(
+                savedBubbleId = currentUserProfile.commentBubble,
+                isPremium = isCurrentUserPremium,
+                isOwner = currentUserProfile.isOwner,
+                isLaunchGiftClaimed = isLaunchGiftClaimed
+            ),
+            isPremium = isCurrentUserPremium,
+            isOwner = currentUserProfile.isOwner,
+            launchGiftClaimed = isLaunchGiftClaimed,
+            launchGiftSettings = launchGiftSettingsSnapshot,
+            isOfficialAccount = isOfficialAccount,
+            onOpenLaunchGift = {
+                onDismissChatTheme()
+                viewModel?.openLaunchGiftScreen()
+            },
+            onSelectChatBubble = { bubbleId ->
+                viewModel?.savePerChatChatBubble(chat.id, bubbleId)
+            },
+            onSelectCommentBubble = {},
+            onOpenBenefits = {
+                onDismissChatTheme()
+                onOpenBenefits()
+            },
+            onApplyAll = { chosenTheme, chosenChatBubble, _ ->
+                viewModel?.savePerChatTheme(chat.id, chosenTheme)
+                viewModel?.savePerChatChatBubble(chat.id, chosenChatBubble)
+                onSelectPeepChatTheme(chosenTheme)
+            },
+            canApplySharedTheme = !chat.isGroup && !isSelfChat && !chat.isAiBot && chat.id != "chat_mega_ai" && chat.id != "official" && roomPeerUuid.isNotBlank(),
+            onApplySharedThemeForEveryone = { chosenThemeId, onResult ->
+                val otherId = roomPeerUuid.ifBlank { chat.id.removePrefix("chat_") }
+                val myName = currentUserProfile.fullName.ifBlank { currentUserProfile.handle.ifBlank { "User" } }
+                viewModel?.applySharedChatTheme(
+                    otherUserId = otherId,
+                    themeId = chosenThemeId,
+                    content = "$myName changed the chat theme for everyone.",
+                    chatId = chat.id,
+                    onResult = { success, err ->
+                        if (success) {
+                            onSelectPeepChatTheme(chosenThemeId)
+                        }
+                        onResult(success, err)
+                    }
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChatRoomPeepAndDisappearingOverlays(
+    showPeepProfileScreen: Boolean,
+    onDismissPeepProfile: () -> Unit,
+    showDisappearingTimerScreen: Boolean,
+    onSetShowDisappearingTimer: (Boolean) -> Unit,
+    showDefaultDisappearingScreen: Boolean,
+    onSetShowDefaultDisappearing: (Boolean) -> Unit,
+    showKeptMessagesScreen: Boolean,
+    onSetShowKeptMessages: (Boolean) -> Unit,
+    onOpenFullScreenPhoto: (ChatMessageEntity, String?) -> Unit,
+    onSetForwardTarget: (ChatMessageEntity?) -> Unit,
+    onOpenReportPeep: () -> Unit,
+    onOpenBlockHalfSheet: () -> Unit,
+    onOpenUnblockConfirm: () -> Unit,
+    onOpenMuteChatSheet: () -> Unit,
+    onOpenScheduledMessages: () -> Unit,
+    onOpenPeerReminders: () -> Unit,
+    onOpenBiometricSetup: () -> Unit,
+    onOpenCreateMasterPin: () -> Unit,
+    onOpenVerifyUnlock: () -> Unit,
+    onOpenCreateSecretCode: () -> Unit,
+    onSetPendingActionAfterLockVerify: ((() -> Unit)?) -> Unit,
+    onOpenInChatSearch: () -> Unit,
+    onJumpToMessageId: (String) -> Unit,
+    onLaunchVoiceCallPermission: () -> Unit,
+    onLaunchVideoCallPermission: () -> Unit,
+    chat: ChatThreadEntity,
+    allChats: List<ChatThreadEntity>,
+    peeps: List<PeepEntity>,
+    stories: List<com.example.data.StoryEntity>,
+    messages: List<ChatMessageEntity>,
+    currentUserProfile: UserProfileState,
+    keptMessagesInChat: List<ChatMessageEntity>,
+    peerPendingReminders: List<com.example.network.LocalMessageReminder>,
+    currentDeletedAtMs: Long?,
+    isPeerDeleted: Boolean,
+    isDarkMode: Boolean,
+    isBlockable1to1: Boolean,
+    isBlocked: Boolean,
+    isBlockedByMe: Boolean,
+    isCurrentChatLocked: Boolean,
+    isCurrentChatHidden: Boolean,
+    isCurrentChatMuted: Boolean,
+    currentMuteRow: com.example.network.MutedChatRow?,
+    currentDisappearingDurationSeconds: Int?,
+    lastCustomDisappearingSeconds: Int?,
+    defaultDisappearingSeconds: Int?,
+    currentPeerIdForLock: String,
+    sessionUnlockedPeerIds: Set<String>,
+    chatLockSettings: com.example.network.ChatLockSettingsRow?,
+    effectiveChatThemeSpec: com.example.ui.theme.MegaChatThemeSpec,
+    roomPeerUuid: String,
+    viewModel: MegaViewModel?,
+    onBack: () -> Unit,
+    onRenamePeep: (String) -> Unit,
+    onUpdateGroupAbout: (String) -> Unit,
+    onAddMembersToGroup: (String) -> Unit,
+    onMuteGroup: (String) -> Unit,
+    onUnmuteGroup: () -> Unit,
+    onOpenStreakSettings: (() -> Unit)?,
+    onStartVoiceCall: () -> Unit,
+    onStartVideoCall: () -> Unit,
+    onOpenPeepStory: () -> Unit
+) {
+    val context = LocalContext.current
+    val pendingScheduledCount = remember(messages) {
+        messages.count { it.isScheduled && !it.isDeleted }
+    }
+    val myNormId = remember(currentUserProfile.id) { currentUserProfile.id.trim() }
+    val myNormHandle = remember(currentUserProfile.handle) { currentUserProfile.handle.removePrefix("@").trim().lowercase() }
+    val chatHandleNorm = remember(chat.handle) { chat.handle.removePrefix("@").trim().lowercase() }
+    val isSelfChat = chat.id == "chat_self" ||
+        chat.id == "chat_saved_messages" ||
+        (myNormId.isNotBlank() && chat.id == "chat_${myNormId}_${myNormId}") ||
+        (myNormHandle.isNotBlank() && chatHandleNorm == myNormHandle)
+
+    if (showPeepProfileScreen) {
+        if (isPeerDeleted) {
+            UnavailableAccountProfileScreen(
+                isDarkMode = isDarkMode,
+                onBack = onDismissPeepProfile
+            )
+        } else {
+            FullScreenPeepProfileDetailScreen(
+                chat = chat,
+                isDarkMode = isDarkMode,
+                allChats = allChats,
+                peeps = peeps,
+                chatMessages = messages,
+                userProfile = currentUserProfile,
+                deletedAtMs = currentDeletedAtMs ?: 0L,
+                onClose = onDismissPeepProfile,
+                onMessage = onDismissPeepProfile,
+                onReport = {
+                    onDismissPeepProfile()
+                    onOpenReportPeep()
+                },
+                onBlock = {
+                    onDismissPeepProfile()
+                    if (isBlockable1to1) {
+                        if (isBlockedByMe) onOpenUnblockConfirm() else onOpenBlockHalfSheet()
+                    }
+                },
+                onRenamePeep = onRenamePeep,
+                onUpdateGroupAbout = onUpdateGroupAbout,
+                onAddMembersToGroup = onAddMembersToGroup,
+                onMuteGroup = onMuteGroup,
+                onUnmuteGroup = onUnmuteGroup,
+                isChatLocked = isCurrentChatLocked,
+                isChatHidden = isCurrentChatHidden,
+                isMediaLocked = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds,
+                isChatMuted = isCurrentChatMuted,
+                muteSubtitle = currentMuteRow?.formatSubtitle() ?: "None",
+                onMuteClick = {
+                    if (isCurrentChatMuted) {
+                        viewModel?.unmuteChatPeer(currentPeerIdForLock, chat.name)
+                    } else {
+                        onOpenMuteChatSheet()
+                    }
+                },
+                disappearingDurationSeconds = currentDisappearingDurationSeconds,
+                keptMessagesCount = keptMessagesInChat.size,
+                onDisappearingClick = if (!chat.isGroup && !isSelfChat && !chat.isAiBot) {
+                    {
+                        onDismissPeepProfile()
+                        onSetShowDisappearingTimer(true)
+                    }
+                } else null,
+                onKeptMessagesClick = if (!chat.isGroup && !isSelfChat && !chat.isAiBot) {
+                    {
+                        onDismissPeepProfile()
+                        onSetShowKeptMessages(true)
+                    }
+                } else null,
+                scheduledMessagesCount = pendingScheduledCount,
+                onScheduledMessagesClick = {
+                    onDismissPeepProfile()
+                    onOpenScheduledMessages()
+                },
+                remindersCount = peerPendingReminders.size,
+                nextReminderLabel = peerPendingReminders.firstOrNull()?.let {
+                    com.example.network.MessageReminderFormatter.formatShort(it.remindAtMs)
+                },
+                onRemindersClick = {
+                    onDismissPeepProfile()
+                    onOpenPeerReminders()
+                },
+                onToggleChatLock = { desiredLock ->
+                    if (desiredLock) {
+                        if (chatLockSettings?.hasMasterPin == true) {
+                            viewModel?.lockChatPeer(currentPeerIdForLock, isHidden = false)
+                        } else if (com.example.network.BiometricUnlockHelper.isAvailable(context)) {
+                            onOpenBiometricSetup()
+                        } else {
+                            onOpenCreateMasterPin()
+                        }
+                    } else {
+                        val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                            .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                            .firstOrNull()
+                        if (fragAct != null &&
+                            com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                            com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+                        ) {
+                            com.example.network.BiometricUnlockHelper.showPrompt(
+                                activity = fragAct,
+                                title = "Unlock chat",
+                                subtitle = "Verify to turn off Chat Lock for ${chat.name}",
+                                onSuccess = { viewModel?.unlockChatPeer(currentPeerIdForLock) },
+                                onFallbackToPin = onOpenVerifyUnlock
+                            )
+                        } else {
+                            onOpenVerifyUnlock()
+                        }
+                    }
+                },
+                onToggleHideFromChats = { desiredHide ->
+                    if (!isCurrentChatLocked) return@FullScreenPeepProfileDetailScreen
+                    if (desiredHide && chatLockSettings?.hasSecretCode != true) {
+                        onOpenCreateSecretCode()
+                    } else {
+                        viewModel?.setChatPeerHidden(currentPeerIdForLock, desiredHide)
+                    }
+                },
+                onOpenPhotoFullScreen = { mediaDrawable ->
+                    val cleanTarget = mediaDrawable.removePrefix("drawable://").trim()
+                    val realMsg = messages.find { msg ->
+                        !msg.isDeleted && (
+                            msg.mediaType == MessageMediaType.IMAGE.name ||
+                                msg.mediaType == MessageMediaType.CAROUSEL.name ||
+                                msg.mediaType == MessageMediaType.VIDEO.name
+                            ) && (
+                            msg.mediaDrawableName.split(",").map { it.trim() }.any { it == mediaDrawable || it == cleanTarget } ||
+                                msg.getChatMediaUrls().any { it == mediaDrawable || it == cleanTarget }
+                            )
+                    }
+                    val isVid = realMsg?.mediaType == MessageMediaType.VIDEO.name || isVideoUrlString(mediaDrawable)
+                    val targetMsg = realMsg ?: ChatMessageEntity(
+                        id = "media_${System.currentTimeMillis()}",
+                        chatId = chat.id,
+                        senderName = chat.name,
+                        isFromMe = false,
+                        text = "",
+                        mediaType = if (isVid) MessageMediaType.VIDEO.name else MessageMediaType.IMAGE.name,
+                        mediaTitle = if (isVid) "Shared Video" else "Shared Photo",
+                        mediaDrawableName = mediaDrawable,
+                        timestampText = "Now",
+                        createdAt = System.currentTimeMillis()
+                    )
+                    onDismissPeepProfile()
+                    onOpenFullScreenPhoto(targetMsg, mediaDrawable)
+                },
+                onLeaveGroup = {
+                    onDismissPeepProfile()
+                    viewModel?.leaveAndDeleteGroup(chat.id)
+                    onBack()
+                },
+                themeSpec = effectiveChatThemeSpec,
+                peerUserId = roomPeerUuid,
+                activeStories = stories,
+                isBlocked = isBlocked,
+                isBlockedByMe = isBlockedByMe,
+                onOpenStreakSettings = onOpenStreakSettings,
+                onSearchInChat = {
+                    onDismissPeepProfile()
+                    onOpenInChatSearch()
+                },
+                onStartVoiceCall = {
+                    val micOk = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (micOk) {
+                        onDismissPeepProfile()
+                        onStartVoiceCall()
+                    } else {
+                        onLaunchVoiceCallPermission()
+                    }
+                },
+                onStartVideoCall = {
+                    val micOk = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val camOk = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (micOk && camOk) {
+                        onDismissPeepProfile()
+                        onStartVideoCall()
+                    } else {
+                        onLaunchVideoCallPermission()
+                    }
+                },
+                onViewStory = { targetStory ->
+                    onDismissPeepProfile()
+                    if (viewModel != null) {
+                        viewModel.openStory(targetStory)
+                    } else {
+                        onOpenPeepStory()
+                    }
+                },
+                onRequireUnlockBeforeAction = { action ->
+                    val needsUnlock = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds
+                    if (!needsUnlock) {
+                        action()
+                    } else {
+                        val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                            .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                            .firstOrNull()
+                        if (fragAct != null &&
+                            com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                            com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+                        ) {
+                            com.example.network.BiometricUnlockHelper.showPrompt(
+                                activity = fragAct,
+                                title = "Unlock chat",
+                                subtitle = "Verify to access ${chat.name}",
+                                onSuccess = {
+                                    viewModel?.markPeerUnlockedForSession(currentPeerIdForLock)
+                                    action()
+                                },
+                                onFallbackToPin = {
+                                    onSetPendingActionAfterLockVerify(action)
+                                    onOpenVerifyUnlock()
+                                }
+                            )
+                        } else {
+                            onSetPendingActionAfterLockVerify(action)
+                            onOpenVerifyUnlock()
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    if (showDisappearingTimerScreen) {
+        com.example.ui.components.DisappearingTimerScreen(
+            peerName = chat.name,
+            currentDurationSeconds = currentDisappearingDurationSeconds,
+            lastCustomSeconds = lastCustomDisappearingSeconds,
+            isDarkMode = isDarkMode,
+            isBlocked = isBlocked,
+            defaultTimerSeconds = defaultDisappearingSeconds,
+            onBack = { onSetShowDisappearingTimer(false) },
+            onSelectDuration = { chosenSec ->
+                viewModel?.setChatDisappearingDuration(
+                    chatId = chat.id,
+                    peerId = currentPeerIdForLock,
+                    peerName = chat.name,
+                    durationSeconds = chosenSec
+                ) { ok ->
+                    if (ok) onSetShowDisappearingTimer(false)
+                }
+            },
+            onOpenDefaultTimer = {
+                onSetShowDefaultDisappearing(true)
+            }
+        )
+    }
+
+    if (showDefaultDisappearingScreen) {
+        com.example.ui.components.DefaultDisappearingTimerScreen(
+            currentDefaultSeconds = defaultDisappearingSeconds,
+            lastCustomSeconds = lastCustomDisappearingSeconds,
+            isDarkMode = isDarkMode,
+            onBack = { onSetShowDefaultDisappearing(false) },
+            onSelectDefaultDuration = { chosenSec ->
+                viewModel?.setDefaultDisappearingDuration(chosenSec) { ok ->
+                    if (ok) onSetShowDefaultDisappearing(false)
+                }
+            }
+        )
+    }
+
+    if (showKeptMessagesScreen) {
+        com.example.ui.components.KeptMessagesScreen(
+            peerName = chat.name,
+            peerAvatarRes = chat.avatarResName,
+            myAvatarRes = currentUserProfile.avatarResName,
+            keptMessages = keptMessagesInChat,
+            isDarkMode = isDarkMode,
+            onBack = { onSetShowKeptMessages(false) },
+            onJumpToMessage = { target ->
+                onSetShowKeptMessages(false)
+                onDismissPeepProfile()
+                onJumpToMessageId(target.id)
+            },
+            onOpenMedia = { target ->
+                val url = target.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
+                if (url.isNotBlank()) {
+                    onOpenFullScreenPhoto(target, url)
+                }
+            },
+            onUnkeepMessage = { target ->
+                viewModel?.unkeepMessage(target)
+            },
+            onCopyMessage = { target ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Message", target.text))
+                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+            },
+            onForwardMessage = { target ->
+                onSetForwardTarget(target)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChatRoomModerationAndLockOverlays(
+    showReportPeepScreen: Boolean,
+    onDismissReportPeep: () -> Unit,
+    showBlockHalfSheet: Boolean,
+    onDismissBlockHalfSheet: () -> Unit,
+    showBiometricSetupSheet: Boolean,
+    onDismissBiometricSetup: () -> Unit,
+    showCreateMasterPinDialog: Boolean,
+    onSetShowCreateMasterPin: (Boolean) -> Unit,
+    showVerifyUnlockToDisableLock: Boolean,
+    pendingActionAfterLockVerify: (() -> Unit)?,
+    onClearVerifyUnlock: () -> Unit,
+    showCreateSecretCodeScreen: Boolean,
+    onDismissCreateSecretCode: () -> Unit,
+    showBlockConfirmDialog: Boolean,
+    onDismissBlockConfirm: () -> Unit,
+    showUnblockConfirmDialog: Boolean,
+    onDismissUnblockConfirm: () -> Unit,
+    onSetLocalBlocked: (Boolean) -> Unit,
+    chat: ChatThreadEntity,
+    messages: List<ChatMessageEntity>,
+    isDarkMode: Boolean,
+    chatLockSettings: com.example.network.ChatLockSettingsRow?,
+    currentPeerIdForLock: String,
+    normRoomPeerUuid: String,
+    viewModel: MegaViewModel?,
+    onReportUser: (String) -> Unit,
+    onBlockUser: () -> Unit,
+    onUnblockUser: () -> Unit
+) {
+    val context = LocalContext.current
+
+    if (showReportPeepScreen) {
+        FullScreenReportPeepScreen(
+            chatName = chat.name,
+            lastFiveMessages = messages.takeLast(5),
+            isDarkMode = isDarkMode,
+            onClose = onDismissReportPeep,
+            onSubmitReport = { reason ->
+                onReportUser(reason)
+                onDismissReportPeep()
+            }
+        )
+    }
+
+    if (showBlockHalfSheet) {
+        BlockPeepHalfScreenSheet(
+            chatName = chat.name,
+            onDismiss = onDismissBlockHalfSheet,
+            onConfirmBlockWithReason = { _ ->
+                onSetLocalBlocked(true)
+                onDismissBlockHalfSheet()
+                onBlockUser()
+            }
+        )
+    }
+
+    if (showBiometricSetupSheet) {
+        com.example.ui.components.BiometricSetupSheet(
+            capability = com.example.network.BiometricUnlockHelper.getCapability(context),
+            onUseBiometric = {
+                com.example.network.ChatLockLocalPrefs.setBiometricEnabled(context, true)
+                onDismissBiometricSetup()
+                onSetShowCreateMasterPin(true)
+            },
+            onUsePinOnly = {
+                com.example.network.ChatLockLocalPrefs.setBiometricEnabled(context, false)
+                onDismissBiometricSetup()
+                onSetShowCreateMasterPin(true)
+            },
+            onDismiss = onDismissBiometricSetup
+        )
+    }
+
+    if (showCreateMasterPinDialog) {
+        com.example.ui.components.ChatLockPinKeypadDialog(
+            mode = com.example.ui.components.PinKeypadMode.CREATE_MASTER,
+            settings = chatLockSettings,
+            onPinCreated = { newPin ->
+                onSetShowCreateMasterPin(false)
+                viewModel?.saveMasterChatLockPin(newPin) { ok ->
+                    if (ok) viewModel.lockChatPeer(currentPeerIdForLock, isHidden = false)
+                }
+            },
+            onDismiss = { onSetShowCreateMasterPin(false) }
+        )
+    }
+
+    if (showVerifyUnlockToDisableLock) {
+        com.example.ui.components.ChatLockPinKeypadDialog(
+            mode = com.example.ui.components.PinKeypadMode.VERIFY_CURRENT,
+            targetPeerName = chat.name,
+            settings = chatLockSettings,
+            showBiometricButton = com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context),
+            onBiometricClick = {
+                val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                    .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                    .firstOrNull()
+                if (fragAct != null) {
+                    com.example.network.BiometricUnlockHelper.showPrompt(
+                        activity = fragAct,
+                        title = "Unlock chat",
+                        subtitle = chat.name,
+                        onSuccess = {
+                            val pending = pendingActionAfterLockVerify
+                            onClearVerifyUnlock()
+                            if (pending != null) {
+                                viewModel?.markPeerUnlockedForSession(currentPeerIdForLock)
+                                pending()
+                            } else {
+                                viewModel?.unlockChatPeer(currentPeerIdForLock)
+                            }
+                        },
+                        onFallbackToPin = {}
+                    )
+                }
+            },
+            onPinVerified = {
+                val pending = pendingActionAfterLockVerify
+                onClearVerifyUnlock()
+                if (pending != null) {
+                    viewModel?.markPeerUnlockedForSession(currentPeerIdForLock)
+                    pending()
+                } else {
+                    viewModel?.unlockChatPeer(currentPeerIdForLock)
+                }
+            },
+            onDismiss = onClearVerifyUnlock
+        )
+    }
+
+    if (showCreateSecretCodeScreen) {
+        com.example.ui.components.SecretOrDecoyCodeScreen(
+            isDecoyMode = false,
+            existingSettings = chatLockSettings,
+            onSaveCode = { code ->
+                onDismissCreateSecretCode()
+                viewModel?.saveSecretCode(code) { ok ->
+                    if (ok) viewModel.setChatPeerHidden(currentPeerIdForLock, true)
+                }
+            },
+            onBack = onDismissCreateSecretCode
+        )
+    }
+
+    val blockTargetHandle = chat.handle.trim().let {
+        if (it.startsWith("@")) it else "@${it.ifBlank { chat.name.lowercase().replace(" ", "_") }}"
+    }
+
+    if (showBlockConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissBlockConfirm,
+            title = { Text("Block $blockTargetHandle?") },
+            text = { Text("Block $blockTargetHandle? They won't be able to message or call you.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismissBlockConfirm()
+                        onSetLocalBlocked(true)
+                        if (viewModel != null && normRoomPeerUuid.isNotBlank()) {
+                            viewModel.blockUserById(normRoomPeerUuid, displayName = blockTargetHandle, chatId = chat.id) { ok ->
+                                if (!ok) onSetLocalBlocked(false)
+                            }
+                        } else {
+                            onBlockUser()
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_block_user_button")
+                ) {
+                    Text("Block", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissBlockConfirm,
+                    modifier = Modifier.testTag("cancel_block_user_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showUnblockConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissUnblockConfirm,
+            title = { Text("Unblock $blockTargetHandle?") },
+            text = { Text("Unblock $blockTargetHandle? They will be able to message and call you again.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismissUnblockConfirm()
+                        onSetLocalBlocked(false)
+                        if (viewModel != null && normRoomPeerUuid.isNotBlank()) {
+                            viewModel.unblockUserById(normRoomPeerUuid, displayName = blockTargetHandle, chatId = chat.id)
+                        } else {
+                            onUnblockUser()
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_unblock_user_button")
+                ) {
+                    Text("Unblock", color = DeepPurplePrimary, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissUnblockConfirm,
+                    modifier = Modifier.testTag("cancel_unblock_user_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+

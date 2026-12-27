@@ -1678,7 +1678,7 @@ private fun KeptMessageRowCard(
                             if (msg.text.isNotBlank() && !msg.text.startsWith("Video note (", ignoreCase = true)) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = msg.text,
+                                    text = remember(msg.text) { formatMegaRichText(msg.text) },
                                     color = bubbleTextColor,
                                     fontSize = 14.sp,
                                     maxLines = 4,
@@ -1707,8 +1707,9 @@ private fun KeptMessageRowCard(
                             }
                         }
                         else -> {
+                            val keptBody = msg.text.ifBlank { msg.mediaTitle }
                             Text(
-                                text = msg.text.ifBlank { msg.mediaTitle },
+                                text = remember(keptBody) { formatMegaRichText(keptBody) },
                                 color = bubbleTextColor,
                                 fontSize = 14.sp,
                                 lineHeight = 19.sp

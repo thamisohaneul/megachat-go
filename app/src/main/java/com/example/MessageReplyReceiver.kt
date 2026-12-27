@@ -38,8 +38,13 @@ class MessageReplyReceiver : BroadcastReceiver() {
         var receiverId = intent.getStringExtra("receiver_id").orEmpty()
         var senderId = intent.getStringExtra("sender_id").orEmpty()
         val replyToMessageId = intent.getStringExtra("message_id").orEmpty()
-        val senderName = intent.getStringExtra("sender_name").orEmpty().ifBlank { "MegaChat Go" }
+        val senderName = intent.getStringExtra("sender_name").orEmpty()
+        val notificationTitleExtra = intent.getStringExtra("notification_title").orEmpty().ifBlank { "MegaChat Go" }
         val senderAvatar = intent.getStringExtra("sender_avatar").orEmpty()
+        val rightImageExtra = intent.getStringExtra("right_image").orEmpty()
+        val bigImageExtra = intent.getStringExtra("big_image").orEmpty()
+        val useBigPictureExtra = intent.getBooleanExtra("use_big_picture", false)
+        val notificationTagExtra = intent.getStringExtra("notification_tag").orEmpty()
         val notificationId = intent.getIntExtra("notification_id", -1)
         val fromFcm = intent.getBooleanExtra("from_fcm", false) || intent.action == ACTION_MEGACHAT_REPLY
         val isGroup = intent.getBooleanExtra("is_group", false)
@@ -189,13 +194,18 @@ class MessageReplyReceiver : BroadcastReceiver() {
                                 action3 = action3Extra.ifBlank { null },
                                 mediaUrl = mediaUrlExtra.ifBlank { null },
                                 isGroup = isGroup,
-                                chatThumbnail = chatThumbnailExtra.ifBlank { null }
+                                chatThumbnail = chatThumbnailExtra.ifBlank { null },
+                                notificationTag = notificationTagExtra.ifBlank { null },
+                                notificationTitle = notificationTitleExtra,
+                                rightImageUrl = rightImageExtra.ifBlank { null },
+                                bigImageUrl = bigImageExtra.ifBlank { null },
+                                useBigPicture = useBigPictureExtra
                             )
                         } else {
                             MegaNotificationHelper.appendSelfReplyAndNotify(
                                 context = context,
                                 notificationId = notificationId,
-                                senderName = senderName,
+                                senderName = senderName.ifBlank { "MegaChat Go" },
                                 replyText = replyText,
                                 chatId = resolvedChatId.ifBlank { null },
                                 senderAvatar = senderAvatar,

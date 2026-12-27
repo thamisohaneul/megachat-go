@@ -2,10 +2,13 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -18,6 +21,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -43,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -61,6 +66,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,10 +87,13 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,6 +102,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Size
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.graphics.asImageBitmap
@@ -117,6 +127,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private data class LocalVideoPreviewData(
     val bitmap: Bitmap?,
@@ -308,6 +319,7 @@ fun VideoPlayer(
     controlsBottomPadding: Dp = 0.dp,
     onTap: (() -> Unit)? = null,
     onDoubleTap: (() -> Unit)? = null,
+    onDoubleTapPosition: ((Offset) -> Unit)? = null,
     onVideoEnded: (() -> Unit)? = null,
     onAspectRatioMeasured: ((Float) -> Unit)? = null,
     externalPaused: Boolean = false,
@@ -686,11 +698,11 @@ fun VideoPlayer(
         }
 
         // Dedicated tap interceptor above PlayerView so tapping screen always toggles controls
-        if (allowControls || onTap != null || onDoubleTap != null) {
+        if (allowControls || onTap != null || onDoubleTap != null || onDoubleTapPosition != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .pointerInput(onTap, onDoubleTap, allowControls) {
+                    .pointerInput(onTap, onDoubleTap, onDoubleTapPosition, allowControls) {
                         detectTapGestures(
                             onTap = {
                                 if (allowControls) {
@@ -701,8 +713,12 @@ fun VideoPlayer(
                                 }
                                 onTap?.invoke()
                             },
-                            onDoubleTap = {
-                                onDoubleTap?.invoke()
+                            onDoubleTap = { tapOffset ->
+                                if (onDoubleTapPosition != null) {
+                                    onDoubleTapPosition(tapOffset)
+                                } else {
+                                    onDoubleTap?.invoke()
+                                }
                             }
                         )
                     }
@@ -1023,6 +1039,7 @@ fun FeedPostPhotoItem(
     wrapHeight: Boolean = false,
     onAspectRatioMeasured: ((Float) -> Unit)? = null,
     onLoadReadyChanged: ((Boolean) -> Unit)? = null,
+    onDoubleTap: ((Offset) -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1098,7 +1115,22 @@ fun FeedPostPhotoItem(
             .background(boxBg)
             .clip(shape)
             .then(
-                if (loadState == 2) Modifier.clickable(onClick = onClick) else Modifier
+                if (loadState == 2) {
+                    if (onDoubleTap != null) {
+                        Modifier.pointerInput(onClick, onDoubleTap) {
+                            detectTapGestures(
+                                onTap = { onClick() },
+                                onDoubleTap = { tapOffset -> onDoubleTap(tapOffset) }
+                            )
+                        }
+                    } else {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onClick
+                        )
+                    }
+                } else Modifier
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -1270,6 +1302,7 @@ fun PostMedia(
     onMediaClick: ((Int) -> Unit)? = null,
     onPhotoClick: ((Int) -> Unit)? = null,
     onVideoClick: (() -> Unit)? = null,
+    onDoubleTapLike: (() -> Unit)? = null,
     onPageChanged: ((Int) -> Unit)? = null,
     showDotsInternal: Boolean = true
 ) {
@@ -1281,6 +1314,7 @@ fun PostMedia(
         onMediaClick = onMediaClick,
         onPhotoClick = onPhotoClick,
         onVideoClick = onVideoClick,
+        onDoubleTapLike = onDoubleTapLike,
         onPageChanged = onPageChanged,
         showDotsInternal = showDotsInternal
     )
@@ -1294,6 +1328,7 @@ fun PostMedia(
     onMediaClick: ((Int) -> Unit)? = null,
     onPhotoClick: ((Int) -> Unit)? = null,
     onVideoClick: (() -> Unit)? = null,
+    onDoubleTapLike: (() -> Unit)? = null,
     onPageChanged: ((Int) -> Unit)? = null,
     showDotsInternal: Boolean = true,
     isUpdatesFeed: Boolean = false,
@@ -1307,11 +1342,107 @@ fun PostMedia(
         onMediaClick = onMediaClick,
         onPhotoClick = onPhotoClick,
         onVideoClick = onVideoClick,
+        onDoubleTapLike = onDoubleTapLike,
         onPageChanged = onPageChanged,
         showDotsInternal = showDotsInternal,
         isUpdatesFeed = isUpdatesFeed,
         isAutoplay = isAutoplay
     )
+}
+
+private data class DoubleTapHeartBurst(
+    val id: Long,
+    val offset: Offset,
+    val rotationDeg: Float
+)
+
+@Composable
+private fun DoubleTapHeartPop(
+    offset: Offset,
+    rotationDeg: Float,
+    onFinished: () -> Unit
+) {
+    val density = LocalDensity.current
+    val boxSizeDp = 112.dp
+    val halfBoxPx = with(density) { (boxSizeDp / 2f).toPx() }
+    val scale = remember { Animatable(0.22f) }
+    val alpha = remember { Animatable(0f) }
+    val floatY = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        launch {
+            alpha.animateTo(1f, animationSpec = tween(durationMillis = 85))
+        }
+        launch {
+            floatY.animateTo(-14f, animationSpec = tween(durationMillis = 260))
+        }
+        scale.animateTo(
+            targetValue = 1.18f,
+            animationSpec = spring(dampingRatio = 0.42f, stiffness = 560f)
+        )
+        scale.animateTo(
+            targetValue = 1.0f,
+            animationSpec = tween(durationMillis = 90)
+        )
+        delay(170L)
+        launch {
+            scale.animateTo(0.72f, animationSpec = tween(durationMillis = 210, easing = FastOutLinearInEasing))
+        }
+        launch {
+            floatY.animateTo(-36f, animationSpec = tween(durationMillis = 210, easing = FastOutLinearInEasing))
+        }
+        alpha.animateTo(0f, animationSpec = tween(durationMillis = 210, easing = FastOutLinearInEasing))
+        onFinished()
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .offset {
+                IntOffset(
+                    x = (offset.x - halfBoxPx).roundToInt(),
+                    y = (offset.y - halfBoxPx).roundToInt()
+                )
+            }
+            .size(boxSizeDp)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+                rotationZ = rotationDeg
+                translationY = floatY.value
+                this.alpha = alpha.value
+            }
+            .testTag("post_media_double_tap_heart_animation")
+    ) {
+        Box(
+            modifier = Modifier
+                .size(92.dp)
+                .background(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFEF4444).copy(alpha = 0.34f),
+                            Color(0xFFEC4899).copy(alpha = 0.14f),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = CircleShape
+                )
+        )
+        Icon(
+            imageVector = Icons.Filled.Favorite,
+            contentDescription = null,
+            tint = Color.Black.copy(alpha = 0.24f),
+            modifier = Modifier
+                .size(86.dp)
+                .offset(y = 3.dp)
+        )
+        Icon(
+            imageVector = Icons.Filled.Favorite,
+            contentDescription = "Liked",
+            tint = Color(0xFFFF2D55),
+            modifier = Modifier.size(82.dp)
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1322,6 +1453,7 @@ fun PostMediaCarousel(
     onMediaClick: ((Int) -> Unit)? = null,
     onPhotoClick: ((Int) -> Unit)? = null,
     onVideoClick: (() -> Unit)? = null,
+    onDoubleTapLike: (() -> Unit)? = null,
     onPageChanged: ((Int) -> Unit)? = null,
     showDotsInternal: Boolean = true,
     isUpdatesFeed: Boolean = false,
@@ -1338,6 +1470,21 @@ fun PostMediaCarousel(
     val videoRatios = remember(mediaItems) { mutableStateMapOf<Int, Float>() }
     val photoReadyStates = remember(mediaItems) { mutableStateMapOf<Int, Boolean>() }
     val isDarkTheme = com.example.ui.theme.LocalIsDarkTheme.current
+    val view = LocalView.current
+    val activeHeartBursts = remember { mutableStateListOf<DoubleTapHeartBurst>() }
+    val currentOnDoubleTapLike by rememberUpdatedState(onDoubleTapLike)
+    val triggerDoubleTapHeartAt: (Offset) -> Unit = { tapOffset ->
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val tilt = listOf(-14f, -8f, 0f, 8f, 14f).random()
+        activeHeartBursts.add(
+            DoubleTapHeartBurst(
+                id = System.nanoTime(),
+                offset = tapOffset,
+                rotationDeg = tilt
+            )
+        )
+        currentOnDoubleTapLike?.invoke()
+    }
 
     LaunchedEffect(pagerState.currentPage) {
         currentPage = pagerState.currentPage
@@ -1391,6 +1538,7 @@ fun PostMediaCarousel(
                                 onVideoClick?.invoke() ?: onMediaClick?.invoke(0)
                             }
                         },
+                        onDoubleTapPosition = if (onDoubleTapLike != null) triggerDoubleTapHeartAt else null,
                         onAspectRatioMeasured = { ratio ->
                             if (ratio > 0f && ratio.isFinite()) {
                                 videoRatios[0] = ratio
@@ -1412,6 +1560,7 @@ fun PostMediaCarousel(
                         onLoadReadyChanged = { ready ->
                             photoReadyStates[0] = ready
                         },
+                        onDoubleTap = if (onDoubleTapLike != null) triggerDoubleTapHeartAt else null,
                         onClick = { onPhotoClick?.invoke(0) ?: onMediaClick?.invoke(0) }
                     )
                 }
@@ -1457,6 +1606,7 @@ fun PostMediaCarousel(
                                         onVideoClick?.invoke() ?: onMediaClick?.invoke(page)
                                     }
                                 },
+                                onDoubleTapPosition = if (onDoubleTapLike != null) triggerDoubleTapHeartAt else null,
                                 onVideoEnded = {
                                     if (page < mediaItems.size - 1) {
                                         coroutineScope.launch {
@@ -1480,6 +1630,7 @@ fun PostMediaCarousel(
                                 onLoadReadyChanged = { ready ->
                                     photoReadyStates[page] = ready
                                 },
+                                onDoubleTap = if (onDoubleTapLike != null) triggerDoubleTapHeartAt else null,
                                 onClick = { onPhotoClick?.invoke(page) ?: onMediaClick?.invoke(page) }
                             )
                         }
@@ -1503,6 +1654,25 @@ fun PostMediaCarousel(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+            }
+
+            if (activeHeartBursts.isNotEmpty()) {
+                Box(
+                    modifier = Modifier.matchParentSize(),
+                    contentAlignment = Alignment.TopStart
+                ) {
+                    activeHeartBursts.forEach { burst ->
+                        key(burst.id) {
+                            DoubleTapHeartPop(
+                                offset = burst.offset,
+                                rotationDeg = burst.rotationDeg,
+                                onFinished = {
+                                    activeHeartBursts.removeAll { it.id == burst.id }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

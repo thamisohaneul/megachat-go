@@ -138,37 +138,14 @@ fun LinkifiedAnnouncementText(
 ) {
     val context = LocalContext.current
     val annotated = remember(text, textColor, linkColor) {
-        buildAnnotatedString {
-            var cursor = 0
-            for (match in ANNOUNCEMENT_URL_REGEX.findAll(text)) {
-                val start = match.range.first
-                val raw = match.value.trimEnd('.', ',', '!', '?', ';', ':')
-                if (start > cursor) {
-                    append(text.substring(cursor, start))
-                }
-                val normalizedUrl = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
-                    raw
-                } else {
-                    "https://$raw"
-                }
-                val endIdx = length + raw.length
-                pushStringAnnotation(tag = "URL", annotation = normalizedUrl)
-                pushStyle(
-                    SpanStyle(
-                        color = linkColor,
-                        textDecoration = TextDecoration.Underline,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                )
-                append(raw)
-                pop()
-                pop()
-                cursor = start + raw.length
-            }
-            if (cursor < text.length) {
-                append(text.substring(cursor))
-            }
-        }
+        buildMegaRichAnnotatedText(
+            text = text,
+            baseColor = textColor,
+            linkColor = linkColor,
+            mentionColor = linkColor,
+            hashtagColor = linkColor,
+            useLinkAnnotations = false
+        )
     }
 
     ClickableText(

@@ -12,10 +12,19 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,10 +77,14 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -358,6 +371,7 @@ fun FullScreenMediaViewerModal(
         pageCount = { mediaList.size }
     )
     val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     val currentItem = mediaList.getOrElse(pagerState.currentPage) { item }
     val currentLiked = isItemLiked(currentItem)
@@ -370,6 +384,18 @@ fun FullScreenMediaViewerModal(
     var statusBanner by remember(currentItem.id) { mutableStateOf<String?>(null) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var pendingAction by remember { mutableStateOf<String?>(null) }
+    var showHeartBurst by remember(currentItem.id) { mutableStateOf(false) }
+    val likeButtonScale by animateFloatAsState(
+        targetValue = if (currentLiked) 1.0f else 0.98f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "viewerLikeScale"
+    )
+    LaunchedEffect(showHeartBurst) {
+        if (showHeartBurst) {
+            kotlinx.coroutines.delay(700L)
+            showHeartBurst = false
+        }
+    }
 
     BackHandler {
         onDismiss()
@@ -646,6 +672,19 @@ fun FullScreenMediaViewerModal(
                                             shape = CircleShape
                                         )
                                         .background(Color(0xFF1B1035))
+                                        .pointerInput(pageItem.id, isOwnProfilePicture, canShowProfilePicLikes, currentLiked) {
+                                            if (!isOwnProfilePicture && canShowProfilePicLikes) {
+                                                detectTapGestures(
+                                                    onDoubleTap = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        showHeartBurst = true
+                                                        if (!isItemLiked(pageItem)) {
+                                                            onToggleItemLike(pageItem)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
                                         .then(
                                             if (page == pagerState.currentPage) {
                                                 Modifier.testTag("viewer_media_image")
@@ -680,6 +719,24 @@ fun FullScreenMediaViewerModal(
                                                 isOnline = false
                                             )
                                         }
+                                    }
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = showHeartBurst && page == pagerState.currentPage,
+                                        enter = scaleIn(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            ),
+                                            initialScale = 0.4f
+                                        ) + fadeIn(),
+                                        exit = scaleOut(targetScale = 1.25f) + fadeOut()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Favorite,
+                                            contentDescription = null,
+                                            tint = Color(0xFFEC4899).copy(alpha = 0.92f),
+                                            modifier = Modifier.size(96.dp)
+                                        )
                                     }
                                 }
                             } else {
@@ -918,7 +975,15 @@ fun FullScreenMediaViewerModal(
                             }
                         } else {
                             Button(
-                                onClick = { onToggleItemLike(currentItem) },
+                                onClick = {
+                                    if (!currentLiked) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showHeartBurst = true
+                                    } else {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    onToggleItemLike(currentItem)
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (currentLiked) Color(0xFFEC4899) else Color.White.copy(alpha = 0.14f),
                                     contentColor = Color.White
@@ -928,6 +993,7 @@ fun FullScreenMediaViewerModal(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
+                                    .scale(likeButtonScale)
                                     .testTag("viewer_like_button")
                             ) {
                                 Icon(

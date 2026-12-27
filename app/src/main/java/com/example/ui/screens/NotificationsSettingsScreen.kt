@@ -21,6 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,6 +96,10 @@ fun NotificationsSettingsScreen(
     onUpdateGroupsNotifications: (NotificationCategoryPrefs) -> Unit = {},
     onUpdateStoryNotifications: (NotificationCategoryPrefs) -> Unit = {},
     onResetNotificationSettings: () -> Unit = {},
+    mutedStreaksCount: Int = 0,
+    onToggleStreakReminders: ((Boolean) -> Unit)? = null,
+    onToggleBadgeNotifications: ((Boolean) -> Unit)? = null,
+    onOpenMutedStreaks: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -120,6 +128,12 @@ fun NotificationsSettingsScreen(
     }
     var notifReposts by remember {
         mutableStateOf(asyncPrefs.getBoolean("notif_reposts", profile.notifReposts))
+    }
+    var streakReminders by remember(profile.streakReminders) {
+        mutableStateOf(profile.streakReminders)
+    }
+    var badgeNotifications by remember(profile.badgeNotifications) {
+        mutableStateOf(profile.badgeNotifications)
     }
 
     BackHandler {
@@ -397,6 +411,92 @@ fun NotificationsSettingsScreen(
                 secondaryTextColor = secondaryTextColor
             )
             HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+            // 8. Streaks & Badges section
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Streaks & Badges",
+                fontFamily = InterFontFamily,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = DeepPurplePrimary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            NotificationToggleItem(
+                title = "Streak reminders",
+                subtitle = if (streakReminders) "Remind before streak ends" else "Streak pushes turned off",
+                checked = streakReminders,
+                onCheckedChange = { next ->
+                    streakReminders = next
+                    if (onToggleStreakReminders != null) {
+                        onToggleStreakReminders(next)
+                    }
+                },
+                testTag = "notif_toggle_streak_reminders",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+            NotificationToggleItem(
+                title = "Badge notifications",
+                subtitle = if (badgeNotifications) "Notify when new badges unlock" else "Badge pushes turned off",
+                checked = badgeNotifications,
+                onCheckedChange = { next ->
+                    badgeNotifications = next
+                    if (onToggleBadgeNotifications != null) {
+                        onToggleBadgeNotifications(next)
+                    }
+                },
+                testTag = "notif_toggle_badge_notifications",
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor
+            )
+            HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+            if (onOpenMutedStreaks != null) {
+                Surface(
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenMutedStreaks() }
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("notif_muted_streaks_row")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsOff,
+                            contentDescription = "Muted streaks",
+                            tint = DeepPurplePrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Muted streaks",
+                                fontFamily = InterFontFamily,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryTextColor
+                            )
+                            Text(
+                                text = if (mutedStreaksCount == 0) "None muted"
+                                else "$mutedStreaksCount muted",
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                color = secondaryTextColor
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open muted streaks",
+                            tint = secondaryTextColor
+                        )
+                    }
+                }
+                HorizontalDivider(color = dividerColor, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
         }

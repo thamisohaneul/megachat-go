@@ -97,6 +97,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_USER_CITY = "user_city"
         const val KEY_USER_COUNTRY = "user_country"
         const val KEY_USER_BIO = "user_bio"
+        const val KEY_USER_MEGA_VIBE = "user_mega_vibe"
+        const val KEY_USER_SHOW_STREAKS = "user_show_streaks"
+        const val KEY_USER_STREAK_REMINDERS = "user_streak_reminders"
+        const val KEY_USER_BADGE_NOTIFICATIONS = "user_badge_notifications"
+        const val KEY_USER_MAIN_BADGE_ID = "user_main_badge_id"
         const val KEY_USER_PHONE = "user_phone"
         const val KEY_USER_AVATAR = "user_avatar"
         const val KEY_USER_CUSTOM_AVATAR_URI = "user_custom_avatar_uri"
@@ -1231,6 +1236,37 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private val _mutedChats = MutableStateFlow<List<com.example.network.MutedChatRow>>(emptyList())
     val mutedChats: StateFlow<List<com.example.network.MutedChatRow>> = _mutedChats.asStateFlow()
 
+    // ==================== Message Reminders (Local Alarm + Supabase Backup/Sync) ====================
+    private var messageRemindersRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private val _messageReminders = MutableStateFlow<List<com.example.network.LocalMessageReminder>>(emptyList())
+    val messageReminders: StateFlow<List<com.example.network.LocalMessageReminder>> = _messageReminders.asStateFlow()
+    private val _remindersRefreshing = MutableStateFlow(false)
+    val remindersRefreshing: StateFlow<Boolean> = _remindersRefreshing.asStateFlow()
+    private val _pendingJumpToMessageId = MutableStateFlow<String?>(null)
+    val pendingJumpToMessageId: StateFlow<String?> = _pendingJumpToMessageId.asStateFlow()
+    data class PendingReminderOpenTarget(
+        val userId: String,
+        val peerId: String,
+        val chatId: String,
+        val messageId: String,
+        val isLocked: Boolean
+    )
+    private val _pendingReminderOpen = MutableStateFlow<PendingReminderOpenTarget?>(null)
+    val pendingReminderOpen: StateFlow<PendingReminderOpenTarget?> = _pendingReminderOpen.asStateFlow()
+
+    // ==================== Streaks, Muted Streaks & Badges (Supabase-backed) ====================
+    private var chatStreaksRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var mutedStreaksRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private var userBadgesRealtimeChannel: SupabaseClient.SupabaseChannel? = null
+    private val _chatStreaksByPeer = MutableStateFlow<Map<String, com.example.network.ChatStreakRow>>(emptyMap())
+    val chatStreaksByPeer: StateFlow<Map<String, com.example.network.ChatStreakRow>> = _chatStreaksByPeer.asStateFlow()
+
+    private val _mutedStreakPeerIds = MutableStateFlow<Set<String>>(emptySet())
+    val mutedStreakPeerIds: StateFlow<Set<String>> = _mutedStreakPeerIds.asStateFlow()
+
+    private val _userBadges = MutableStateFlow<List<com.example.network.UserBadgeRow>>(emptyList())
+    val userBadges: StateFlow<List<com.example.network.UserBadgeRow>> = _userBadges.asStateFlow()
+
     // ==================== Disappearing Messages (Supabase-backed) ====================
     private var chatDisappearingRealtimeChannel: SupabaseClient.SupabaseChannel? = null
     private val _chatDisappearingRows = MutableStateFlow<List<com.example.network.ChatDisappearingRow>>(emptyList())
@@ -2214,6 +2250,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             loadPendingP39VerificationState()
             _navigationRoute.value = com.example.MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT
             return true
+        }
+        if (notifAction.equals("view_chat", ignoreCase = true) || notifAction.equals("view_badge", ignoreCase = true)) {
+            val notifId = intent.getIntExtra("notification_id", -1)
+            val notifTag = intent.getStringExtra("notification_tag").orEmpty().trim()
+            if (notifId != -1) {
+                val mgr = androidx.core.app.NotificationManagerCompat.from(getApplication())
+                runCatching { mgr.cancel(notifId) }
+                if (notifTag.isNotBlank()) {
+                    runCatching { mgr.cancel(notifTag, notifId) }
+                }
+            }
+            return false
         }
         return false
     }
@@ -4661,6 +4709,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             selectedCountry = prefs.getString(KEY_SELECTED_COUNTRY, defaults.selectedCountry) ?: defaults.selectedCountry,
             selectedCountryIso = prefs.getString(KEY_SELECTED_COUNTRY_ISO, defaults.selectedCountryIso) ?: defaults.selectedCountryIso,
             bio = savedBio.ifBlank { defaults.bio },
+            megaVibe = prefs.getString(KEY_USER_MEGA_VIBE, defaults.megaVibe) ?: defaults.megaVibe,
+            showStreaks = prefs.getBoolean(KEY_USER_SHOW_STREAKS, defaults.showStreaks),
+            streakReminders = prefs.getBoolean(KEY_USER_STREAK_REMINDERS, defaults.streakReminders),
+            badgeNotifications = prefs.getBoolean(KEY_USER_BADGE_NOTIFICATIONS, defaults.badgeNotifications),
+            mainBadgeId = prefs.getString(KEY_USER_MAIN_BADGE_ID, defaults.mainBadgeId)?.takeIf { it.isNotBlank() },
             phone = prefs.getString(KEY_USER_PHONE, defaults.phone) ?: defaults.phone,
             avatarResName = savedAvatar.ifBlank { defaults.avatarResName },
             customAvatarUri = prefs.getString(KEY_USER_CUSTOM_AVATAR_URI, defaults.customAvatarUri) ?: defaults.customAvatarUri,
@@ -4791,6 +4844,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             .putString(KEY_SELECTED_COUNTRY, state.selectedCountry)
             .putString(KEY_SELECTED_COUNTRY_ISO, state.selectedCountryIso)
             .putString(KEY_USER_BIO, state.bio)
+            .putString(KEY_USER_MEGA_VIBE, state.megaVibe)
+            .putBoolean(KEY_USER_SHOW_STREAKS, state.showStreaks)
+            .putBoolean(KEY_USER_STREAK_REMINDERS, state.streakReminders)
+            .putBoolean(KEY_USER_BADGE_NOTIFICATIONS, state.badgeNotifications)
+            .putString(KEY_USER_MAIN_BADGE_ID, state.mainBadgeId.orEmpty())
             .putString(KEY_USER_PHONE, state.phone)
             .putString(KEY_USER_AVATAR, state.avatarResName)
             .putString(KEY_USER_CUSTOM_AVATAR_URI, state.customAvatarUri)
@@ -6062,6 +6120,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             fullName = profile.full_name ?: current.fullName,
                             handle = if (profile.username?.isNotBlank() == true) effectiveHandle else current.handle,
                             bio = profile.bio ?: current.bio,
+                            megaVibe = profile.mega_vibe?.trim() ?: current.megaVibe,
+                            showStreaks = profile.show_streaks ?: current.showStreaks,
+                            streakReminders = profile.streak_reminders ?: current.streakReminders,
+                            badgeNotifications = profile.badge_notifications ?: current.badgeNotifications,
+                            mainBadgeId = profile.main_badge_id ?: current.mainBadgeId,
                             city = profile.country ?: current.city,
                             avatarResName = profile.avatar_url ?: current.avatarResName,
                             coverUrl = if (allowCoverSync && profile.cover_url != null) profile.cover_url else current.coverUrl,
@@ -10791,6 +10854,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { mutedChatsRealtimeChannel?.unsubscribe(); mutedChatsRealtimeChannel = null }
         runCatching { mutedChatsEventBusJob?.cancel(); mutedChatsEventBusJob = null }
         runCatching { chatDisappearingRealtimeChannel?.unsubscribe(); chatDisappearingRealtimeChannel = null }
+        runCatching { chatStreaksRealtimeChannel?.unsubscribe(); chatStreaksRealtimeChannel = null }
+        runCatching { mutedStreaksRealtimeChannel?.unsubscribe(); mutedStreaksRealtimeChannel = null }
+        runCatching { userBadgesRealtimeChannel?.unsubscribe(); userBadgesRealtimeChannel = null }
+        runCatching { messageRemindersRealtimeChannel?.unsubscribe(); messageRemindersRealtimeChannel = null }
     }
 
     private suspend fun clearAccountCachesAndMemoryBlocking(context: Context) {
@@ -10910,6 +10977,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _chatBackupRow.value = null
         _showBackupFoundVaultPrompt.value = false
         sessionE2eBackupPassword = null
+
+        // Cancel local reminder notifications/alarms for the outgoing account so nothing leaks
+        if (activeUidSnapshot.isNotBlank()) {
+            runCatching { com.example.receiver.MessageReminderScheduler.cancelAllForUser(appCtx, activeUidSnapshot) }
+        }
+        runCatching { com.example.network.MessageReminderStore.setActiveUserId(appCtx, "") }
+        _messageReminders.value = emptyList()
+        _pendingJumpToMessageId.value = null
 
         cancelAllAccountJobs()
         unsubscribeAllRealtimeChannels()
@@ -11336,6 +11411,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         city = remoteCountry,
                         country = remoteProfile.country?.takeIf { it.isNotBlank() } ?: _userProfile.value.country,
                         bio = remoteProfile.bio ?: _userProfile.value.bio,
+                        megaVibe = remoteProfile.mega_vibe?.trim() ?: "",
+                        showStreaks = remoteProfile.show_streaks ?: true,
+                        streakReminders = remoteProfile.streak_reminders ?: true,
+                        badgeNotifications = remoteProfile.badge_notifications ?: true,
+                        mainBadgeId = remoteProfile.main_badge_id,
                         avatarResName = if (remoteAvatar.isNotBlank()) remoteAvatar else _userProfile.value.avatarResName,
                         customAvatarUri = remoteAvatar.ifBlank { _userProfile.value.customAvatarUri },
                         coverUrl = remoteCover.ifBlank { _userProfile.value.coverUrl },
@@ -12851,6 +12931,28 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Profile saved successfully! 💜")
     }
 
+    /**
+     * Updates ONLY `profiles.mega_vibe` (completely separate from `profiles.bio`).
+     * Max 100 graphemes (emoji-safe), max 3 line breaks, blank saved as SQL NULL.
+     */
+    fun updateMegaVibe(rawMegaVibe: String) {
+        val sanitized = com.example.network.sanitizeMegaVibe(rawMegaVibe, maxGraphemes = 100, maxNewlines = 3).trim()
+        _userProfile.update { current ->
+            val updated = current.copy(megaVibe = sanitized)
+            persistUserProfile(updated)
+            updated
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val userId = ensureAndGetUserId()
+            if (userId.isNotBlank()) {
+                val ok = com.example.network.ChatStreaksApi.updateOwnMegaVibe(userId, sanitized)
+                if (!ok) {
+                    Log.w("MEGA_PROFILE", "Could not persist mega_vibe remotely (column may be missing or offline)")
+                }
+            }
+        }
+    }
+
     fun toggleDarkMode() {
         setDarkMode(!_userProfile.value.isDarkMode)
     }
@@ -14137,46 +14239,26 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDataSaverEnabled(enabled: Boolean) {
-        val prev = _userProfile.value.isDataSaverEnabled
         val uid = _userProfile.value.id
-        val needsRemote = uid.isNotBlank() && SupabaseClient.isValidUuid(uid)
-        if (needsRemote && !hasActiveInternetConnection()) {
-            showToast(SupabaseClient.NO_INTERNET_MESSAGE)
-            return
-        }
         _userProfile.update {
             val updated = it.copy(isDataSaverEnabled = enabled)
             persistUserProfile(updated)
             updated
         }
+        showToast(
+            if (enabled) "Data Saver ON • Compresses photos & videos to save data"
+            else "Data Saver OFF • Standard media quality enabled"
+        )
+        val needsRemote = uid.isNotBlank() && SupabaseClient.isValidUuid(uid)
         if (needsRemote) {
             viewModelScope.launch(Dispatchers.IO) {
-                val res = runCatching {
+                val ok = runCatching {
                     SupabaseClient.update("profiles", uid, mapOf("data_saver" to enabled))
-                }
-                if (res.getOrDefault(false)) {
-                    withContext(Dispatchers.Main) {
-                        showToast(
-                            if (enabled) "Data Saver ON • Compresses photos to save data"
-                            else "Data Saver OFF • Quality photos enabled"
-                        )
-                    }
-                } else {
-                    _userProfile.update {
-                        val reverted = it.copy(isDataSaverEnabled = prev)
-                        persistUserProfile(reverted)
-                        reverted
-                    }
-                    withContext(Dispatchers.Main) {
-                        showToast(SupabaseClient.sanitizeAuthErrorForUi(res.exceptionOrNull(), SupabaseClient.NO_INTERNET_MESSAGE))
-                    }
+                }.getOrDefault(false)
+                if (!ok) {
+                    android.util.Log.w("MegaViewModel", "Data Saver saved locally; remote profiles.data_saver sync skipped/failed")
                 }
             }
-        } else {
-            showToast(
-                if (enabled) "Data Saver ON • Compresses photos to save data"
-                else "Data Saver OFF • Quality photos enabled"
-            )
         }
     }
 
@@ -14285,16 +14367,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleDataSaver() {
-        _userProfile.update {
-            val next = !it.isDataSaverEnabled
-            showToast(
-                if (next) "Data Saver ON • Compressing media up to 78% 🇧🇼"
-                else "Data Saver OFF • Full original resolution"
-            )
-            val updated = it.copy(isDataSaverEnabled = next)
-            persistUserProfile(updated)
-            updated
-        }
+        setDataSaverEnabled(!_userProfile.value.isDataSaverEnabled)
     }
 
     fun toggleHighThinking() {
@@ -15429,6 +15502,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     onSendResult?.invoke(true, null)
+                    if (!isScheduled && !isSelf && !receiverId.isNullOrBlank()) {
+                        refreshPeerStreak(receiverId)
+                    }
                 }
             }
 
@@ -16431,6 +16507,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (activePeer.isNotBlank() && activePeer == cleanTarget) {
                     finishAndClearCall(updateDb = false, overrideOutcome = "ended")
                 }
+                cancelRemindersForPeer(cleanTarget, chatId)
                 val label = displayName?.takeIf { it.isNotBlank() } ?: "user"
                 showToast("Blocked $label")
                 onResult?.invoke(true)
@@ -28559,8 +28636,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
         // Subscribe to Chat Lock & Chat Deletions realtime tables
         subscribeChatLockRealtime(userId)
+        subscribeRemindersRealtime(userId)
         viewModelScope.launch(Dispatchers.IO) {
             refreshChatLockAndDeletionStateInternal(userId)
+            loadAndSyncRemindersInternal(userId)
         }
     }
 
@@ -28634,11 +28713,58 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }.connect()
         chatDisappearingRealtimeChannel = disappCh
 
+        // Subscribe to chat_streaks realtime (single channel, no per-row subscription)
+        runCatching { chatStreaksRealtimeChannel?.unsubscribe() }
+        val streaksCh = SupabaseClient.channel("chat-streaks-$userId")
+        streaksCh.addPostgresChange(
+            schema = "public",
+            table = "chat_streaks",
+            filter = ""
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshStreaksAndBadgesInternal(userId)
+            }
+        }.connect()
+        chatStreaksRealtimeChannel = streaksCh
+
+        // Subscribe to muted_streaks realtime (single channel for current user)
+        runCatching { mutedStreaksRealtimeChannel?.unsubscribe() }
+        val mutedStreaksCh = SupabaseClient.channel("muted-streaks-$userId")
+        mutedStreaksCh.addPostgresChange(
+            schema = "public",
+            table = "muted_streaks",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshMutedStreaksOnlyInternal(userId)
+            }
+        }.connect()
+        mutedStreaksRealtimeChannel = mutedStreaksCh
+
+        // Subscribe to user_badges realtime
+        runCatching { userBadgesRealtimeChannel?.unsubscribe() }
+        val badgesCh = SupabaseClient.channel("user-badges-$userId")
+        badgesCh.addPostgresChange(
+            schema = "public",
+            table = "user_badges",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                refreshBadgesOnlyInternal(userId)
+            }
+        }.connect()
+        userBadgesRealtimeChannel = badgesCh
+
         mutedChatsEventBusJob?.cancel()
         mutedChatsEventBusJob = viewModelScope.launch(Dispatchers.IO) {
             launch {
                 com.example.receiver.MutedChatsActionEventBus.events.collect {
                     refreshMutedChatsInternal(userId)
+                }
+            }
+            launch {
+                com.example.network.MutedStreaksEventBus.events.collect {
+                    refreshMutedStreaksOnlyInternal(userId)
                 }
             }
             launch {
@@ -28680,6 +28806,168 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val rows = com.example.network.MutedChatsApi.fetchMutedChats(userId)
         _mutedChats.value = rows
         com.example.network.MutedChatsCache.saveRows(getApplication(), userId, rows)
+    }
+
+    // ==================== Streaks, Muted Streaks & Badges Actions ====================
+
+    fun refreshStreaksAndBadges(userIdOverride: String? = null) {
+        val uid = userIdOverride?.takeIf { it.isNotBlank() } ?: _userProfile.value.id
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshStreaksAndBadgesInternal(uid)
+        }
+    }
+
+    private suspend fun refreshStreaksAndBadgesInternal(userId: String) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) return
+        // Seed muted cache for fast UI before remote returns
+        val cachedMuted = com.example.network.MutedStreaksCache.loadPeerIds(getApplication(), userId)
+        if (_mutedStreakPeerIds.value.isEmpty() && cachedMuted.isNotEmpty()) {
+            _mutedStreakPeerIds.value = cachedMuted
+        }
+        val streaks = com.example.network.ChatStreaksApi.fetchAllStreaksForUser(userId)
+        val byPeer = LinkedHashMap<String, com.example.network.ChatStreakRow>()
+        streaks.forEach { row ->
+            val peer = row.peerIdFor(userId).trim().lowercase()
+            if (peer.isNotBlank()) byPeer[peer] = row
+        }
+        _chatStreaksByPeer.value = byPeer
+        refreshMutedStreaksOnlyInternal(userId)
+        refreshBadgesOnlyInternal(userId)
+        val remoteFlags = com.example.network.BadgesApi.fetchStreakBadgeSettings(userId)
+        if (remoteFlags != null) {
+            _userProfile.update { current ->
+                current.copy(
+                    showStreaks = remoteFlags.show_streaks ?: current.showStreaks,
+                    streakReminders = remoteFlags.streak_reminders ?: current.streakReminders,
+                    badgeNotifications = remoteFlags.badge_notifications ?: current.badgeNotifications,
+                    mainBadgeId = remoteFlags.main_badge_id
+                )
+            }
+            persistUserProfile(_userProfile.value)
+        }
+    }
+
+    private suspend fun refreshMutedStreaksOnlyInternal(userId: String) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) return
+        val mutedSet = com.example.network.ChatStreaksApi.fetchMutedStreakPeerIds(userId)
+        _mutedStreakPeerIds.value = mutedSet
+        com.example.network.MutedStreaksCache.savePeerIds(getApplication(), userId, mutedSet)
+    }
+
+    private suspend fun refreshBadgesOnlyInternal(userId: String) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) return
+        val badges = com.example.network.BadgesApi.fetchUserBadges(userId)
+        _userBadges.value = badges
+    }
+
+    fun refreshPeerStreak(peerId: String) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val cleanPeer = peerId.trim().removePrefix("peep_")
+        if (!SupabaseClient.isValidUuid(uid) || !SupabaseClient.isValidUuid(cleanPeer)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val fresh = com.example.network.ChatStreaksApi.fetchChatStreak(uid, cleanPeer)
+            val key = cleanPeer.lowercase()
+            _chatStreaksByPeer.update { current ->
+                val mutable = LinkedHashMap(current)
+                if (fresh != null) mutable[key] = fresh else mutable.remove(key)
+                mutable
+            }
+        }
+    }
+
+    fun toggleMuteStreak(
+        peerId: String,
+        peerName: String,
+        mute: Boolean,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val cleanPeer = peerId.trim().removePrefix("peep_")
+        if (uid.isBlank() || cleanPeer.isBlank()) {
+            onDone(false)
+            return
+        }
+        val key = cleanPeer.lowercase()
+        val prev = _mutedStreakPeerIds.value
+        val optimistic = if (mute) prev + key else prev - key
+        _mutedStreakPeerIds.value = optimistic
+        com.example.network.MutedStreaksCache.savePeerIds(getApplication(), uid, optimistic)
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.ChatStreaksApi.setStreakMuted(uid, cleanPeer, mute)
+            if (!ok) {
+                _mutedStreakPeerIds.value = prev
+                com.example.network.MutedStreaksCache.savePeerIds(getApplication(), uid, prev)
+            }
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    showToast(
+                        if (mute) "Streak reminders muted for $peerName"
+                        else "Streak reminders unmuted for $peerName"
+                    )
+                } else {
+                    showToast("Could not update streak reminders")
+                }
+                onDone(ok)
+            }
+        }
+    }
+
+    fun claimUserBadge(badge: com.example.network.BadgeCatalogItem, onDone: (Boolean) -> Unit = {}) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        if (!SupabaseClient.isValidUuid(uid)) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.BadgesApi.claimBadge(uid, badge.id)
+            if (ok) {
+                refreshBadgesOnlyInternal(uid)
+            }
+            withContext(Dispatchers.Main) { onDone(ok) }
+        }
+    }
+
+    fun setMainBadge(badgeId: String?) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val prev = _userProfile.value.mainBadgeId
+        _userProfile.update { it.copy(mainBadgeId = badgeId) }
+        persistUserProfile(_userProfile.value)
+        if (!SupabaseClient.isValidUuid(uid)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.BadgesApi.setMainBadge(uid, badgeId)
+            if (!ok) {
+                _userProfile.update { it.copy(mainBadgeId = prev) }
+                persistUserProfile(_userProfile.value)
+                withContext(Dispatchers.Main) { showToast("Could not update main badge") }
+            }
+        }
+    }
+
+    fun updateStreakBadgeProfileFlag(column: String, enabled: Boolean, onDone: (Boolean) -> Unit = {}) {
+        val uid = _userProfile.value.id.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+        val prevState = _userProfile.value
+        val nextState = when (column) {
+            "show_streaks" -> prevState.copy(showStreaks = enabled)
+            "streak_reminders" -> prevState.copy(streakReminders = enabled)
+            "badge_notifications" -> prevState.copy(badgeNotifications = enabled)
+            else -> return
+        }
+        _userProfile.value = nextState
+        persistUserProfile(nextState)
+        if (!SupabaseClient.isValidUuid(uid)) {
+            onDone(true)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.BadgesApi.updateProfileStreakBadgeFlag(uid, column, enabled)
+            if (!ok) {
+                _userProfile.value = prevState
+                persistUserProfile(prevState)
+                withContext(Dispatchers.Main) { showToast("Could not save setting") }
+            }
+            withContext(Dispatchers.Main) { onDone(ok) }
+        }
     }
 
     fun isPeerMutedRemote(peerId: String): Boolean {
@@ -28806,6 +29094,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         _chatDeletions.value = deletions
         refreshMutedChatsInternal(userId)
         refreshDisappearingStateInternal(userId)
+        refreshStreaksAndBadgesInternal(userId)
     }
 
     // ==================== Disappearing Messages Helpers & Actions ====================
@@ -29130,7 +29419,38 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markPeerUnlockedForSession(peerId: String) {
         if (peerId.isBlank()) return
+        com.example.network.ChatLockLocalPrefs.setLastUnlockedAt(getApplication(), peerId, System.currentTimeMillis())
         _sessionUnlockedPeerIds.update { it + peerId }
+    }
+
+    fun markPeerExited(peerId: String) {
+        if (peerId.isBlank()) return
+        val app = getApplication<android.app.Application>()
+        val now = System.currentTimeMillis()
+        com.example.network.ChatLockLocalPrefs.setLastExitedAt(app, peerId, now)
+        val timeoutSec = _chatLockSettings.value?.lock_timeout_seconds ?: 0
+        if (timeoutSec <= 0) {
+            _sessionUnlockedPeerIds.update { it - peerId }
+            com.example.network.ChatLockLocalPrefs.clearPeerLockTimestamps(app, peerId)
+        }
+    }
+
+    fun pruneExpiredUnlockedPeers(timeoutSecondsOverride: Int? = null) {
+        val app = getApplication<android.app.Application>()
+        val timeoutSec = timeoutSecondsOverride ?: (_chatLockSettings.value?.lock_timeout_seconds ?: 0)
+        val now = System.currentTimeMillis()
+        val currentUnlocked = _sessionUnlockedPeerIds.value
+        if (currentUnlocked.isEmpty()) return
+        val stillValid = currentUnlocked.filterNot { peerId ->
+            val expired = com.example.network.ChatLockLocalPrefs.isPeerExitedTimeoutExpired(app, peerId, timeoutSec, now)
+            if (expired) {
+                com.example.network.ChatLockLocalPrefs.clearPeerLockTimestamps(app, peerId)
+            }
+            expired
+        }.toSet()
+        if (stillValid.size != currentUnlocked.size) {
+            _sessionUnlockedPeerIds.value = stillValid
+        }
     }
 
     fun revealHiddenChats() {
@@ -29149,6 +29469,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun panicLockAllNow() {
+        val app = getApplication<android.app.Application>()
+        _sessionUnlockedPeerIds.value.forEach { peerId ->
+            com.example.network.ChatLockLocalPrefs.clearPeerLockTimestamps(app, peerId)
+        }
         _sessionUnlockedPeerIds.value = emptySet()
         _isHiddenChatsRevealed.value = false
         _isDecoyChatsRevealed.value = false
@@ -29218,6 +29542,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             val next = current.copy(user_id = uid, lock_timeout_seconds = seconds)
             if (com.example.network.ChatLockApi.upsertChatLockSettings(next)) {
                 _chatLockSettings.value = next
+                withContext(Dispatchers.Main) {
+                    pruneExpiredUnlockedPeers(seconds)
+                }
             }
         }
     }
@@ -29281,14 +29608,418 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             current.filterNot { it.peer_id == peerId } + com.example.network.ChatDeletionRow(uid, peerId, nowIso)
         }
         viewModelScope.launch(Dispatchers.IO) {
+            if (chatId.isNotBlank()) {
+                runCatching { MegaDatabase.getInstance(getApplication()).megaDao().clearMessagesForChat(chatId) }
+            }
             com.example.network.ChatLockApi.upsertChatDeletion(uid, peerId, nowIso)
             // Cancel my unsent scheduled messages to this peer (never delete normal messages rows!)
             com.example.network.ChatLockApi.cancelScheduledMessagesForPeer(uid, peerId)
+            cancelRemindersForPeerInternal(uid, peerId, chatId)
             withContext(Dispatchers.Main) {
                 showToast("Chat deleted")
             }
         }
     }
+
+    // ==================== Message Reminders Actions ====================
+
+    fun setPendingJumpToMessage(messageId: String?) {
+        _pendingJumpToMessageId.value = messageId?.takeIf { it.isNotBlank() }
+    }
+
+    fun clearPendingJumpToMessage() {
+        _pendingJumpToMessageId.value = null
+    }
+
+    fun handleReminderNotificationIntent(intent: android.content.Intent?): Boolean {
+        if (intent?.getBooleanExtra(com.example.receiver.MessageReminderScheduler.EXTRA_OPEN_FROM_REMINDER, false) != true) {
+            return false
+        }
+        val uid = intent.getStringExtra(com.example.receiver.MessageReminderScheduler.EXTRA_USER_ID).orEmpty()
+        val peerId = intent.getStringExtra(com.example.receiver.MessageReminderScheduler.EXTRA_PEER_ID).orEmpty()
+        val chatId = intent.getStringExtra(com.example.receiver.MessageReminderScheduler.EXTRA_CHAT_ID).orEmpty()
+        val msgId = intent.getStringExtra(com.example.receiver.MessageReminderScheduler.EXTRA_MESSAGE_ID).orEmpty()
+        val isLocked = intent.getBooleanExtra(com.example.receiver.MessageReminderScheduler.EXTRA_IS_LOCKED, false)
+        val currentUid = _userProfile.value.id.ifBlank { EncryptedPrefs(getApplication()).get("current_uid").orEmpty() }
+        if (currentUid.isNotBlank() && uid.isNotBlank() && !uid.equals(currentUid, ignoreCase = true)) {
+            com.example.receiver.MessageReminderScheduler.cancel(getApplication(), uid, msgId)
+            return true
+        }
+        _pendingReminderOpen.value = PendingReminderOpenTarget(
+            userId = uid,
+            peerId = peerId,
+            chatId = chatId,
+            messageId = msgId,
+            isLocked = isLocked
+        )
+        return true
+    }
+
+    fun consumePendingReminderOpen() {
+        _pendingReminderOpen.value = null
+    }
+
+    fun loadAndSyncReminders(userIdOverride: String? = null) {
+        val uid = userIdOverride?.takeIf { it.isNotBlank() }
+            ?: _userProfile.value.id.takeIf { it.isNotBlank() }
+            ?: EncryptedPrefs(getApplication()).get("current_uid").orEmpty()
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            loadAndSyncRemindersInternal(uid)
+        }
+    }
+
+    private fun subscribeRemindersRealtime(userId: String) {
+        if (userId.isBlank()) return
+        runCatching { messageRemindersRealtimeChannel?.unsubscribe() }
+        val ch = SupabaseClient.channel("message-reminders-$userId")
+        ch.addPostgresChange(
+            schema = "public",
+            table = "message_reminders",
+            filter = "user_id=eq.$userId"
+        ).onPostgresChanges {
+            viewModelScope.launch(Dispatchers.IO) {
+                loadAndSyncRemindersInternal(userId)
+            }
+        }.connect()
+        messageRemindersRealtimeChannel = ch
+    }
+
+    private suspend fun loadAndSyncRemindersInternal(userId: String) {
+        val appCtx = getApplication<Application>()
+        _remindersRefreshing.value = true
+        try {
+            com.example.network.MessageReminderStore.setActiveUserId(appCtx, userId)
+            val localList = com.example.network.MessageReminderStore.loadAll(appCtx, userId).toMutableList()
+            if (_messageReminders.value.isEmpty() && localList.isNotEmpty()) {
+                _messageReminders.value = localList.sortedBy { it.remindAtMs }
+            }
+
+            // Push any pending offline edits before pulling remote truth
+            for (i in localList.indices) {
+                val item = localList[i]
+                if (item.needsSync) {
+                    val synced = com.example.network.MessageRemindersApi.upsertReminder(
+                        userId = userId,
+                        peerId = item.peerId,
+                        messageId = item.messageId,
+                        remindAtIso = item.remindAtIso.ifBlank { com.example.network.MessageReminderFormatter.msToIso(item.remindAtMs) },
+                        status = item.status
+                    )
+                    if (synced != null) {
+                        localList[i] = item.copy(id = synced.id.ifBlank { item.id }, needsSync = false)
+                    }
+                }
+            }
+
+            val remoteRows = com.example.network.MessageRemindersApi.fetchReminders(userId)
+            if (remoteRows != null) {
+                val dao = MegaDatabase.getInstance(appCtx).megaDao()
+                val byMsgId = localList.associateBy { it.messageId }.toMutableMap()
+                remoteRows.forEach { row ->
+                    val existing = byMsgId[row.message_id]
+                    val remoteUpdatedMs = com.example.network.MessageReminderFormatter.parseIsoToMs(row.updated_at)
+                    val remoteRemindMs = com.example.network.MessageReminderFormatter.parseIsoToMs(row.remind_at)
+                    val takeRemote = existing == null || (!existing.needsSync && remoteUpdatedMs >= existing.updatedAtMs)
+                    if (takeRemote) {
+                        var previewText = existing?.previewText.orEmpty()
+                        var mediaLabel = existing?.mediaLabel.orEmpty()
+                        var mediaThumbUrl = existing?.mediaThumbUrl.orEmpty()
+                        var chatId = existing?.chatId.orEmpty()
+                        var peerName = existing?.peerName.orEmpty()
+                        var peerAvatar = existing?.peerAvatarResName.orEmpty()
+                        var expiresAtIso = existing?.expiresAtIso
+                        var isKept = existing?.isKept ?: false
+                        if (existing == null || previewText.isBlank() || peerName.isBlank()) {
+                            runCatching {
+                                val msg = dao.getMessageById(row.message_id)
+                                if (msg != null) {
+                                    chatId = msg.chatId
+                                    val pair = com.example.ui.screens.reminderMediaSummary(msg)
+                                    mediaLabel = pair.first
+                                    previewText = pair.second
+                                    mediaThumbUrl = msg.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
+                                        .takeIf { it.startsWith("http", true) }.orEmpty()
+                                    expiresAtIso = msg.expiresAt
+                                    isKept = msg.isKept
+                                    val chat = dao.getChatById(msg.chatId)
+                                    if (chat != null) {
+                                        peerName = chat.name
+                                        peerAvatar = chat.avatarResName
+                                    }
+                                }
+                            }
+                        }
+                        if (peerName.isBlank() && row.peer_id.isNotBlank()) {
+                            val matchChat = (mainChats.value + messageRequests.value).firstOrNull {
+                                val p = com.example.network.resolveChatLockPeerId(it.id, userId)
+                                p.equals(row.peer_id, true) || it.id.equals(row.peer_id, true)
+                            }
+                            if (matchChat != null) {
+                                if (chatId.isBlank()) chatId = matchChat.id
+                                peerName = matchChat.name
+                                if (peerAvatar.isBlank()) peerAvatar = matchChat.avatarResName
+                            }
+                        }
+                        val lockRow = _chatLockRows.value.firstOrNull {
+                            it.peer_id.equals(row.peer_id, true)
+                        }
+                        byMsgId[row.message_id] = com.example.network.LocalMessageReminder(
+                            id = row.id.ifBlank { existing?.id.orEmpty() },
+                            userId = userId,
+                            peerId = row.peer_id,
+                            chatId = chatId,
+                            peerName = peerName,
+                            peerAvatarResName = peerAvatar,
+                            messageId = row.message_id,
+                            previewText = previewText,
+                            mediaLabel = mediaLabel,
+                            mediaThumbUrl = mediaThumbUrl,
+                            remindAtMs = remoteRemindMs,
+                            remindAtIso = row.remind_at,
+                            status = row.status,
+                            isLockedChat = lockRow != null || (existing?.isLockedChat == true),
+                            isHiddenChat = lockRow?.is_hidden == true || (existing?.isHiddenChat == true),
+                            expiresAtIso = expiresAtIso,
+                            isKept = isKept,
+                            needsSync = false,
+                            createdAtMs = com.example.network.MessageReminderFormatter.parseIsoToMs(row.created_at)
+                                .takeIf { it > 0L } ?: (existing?.createdAtMs ?: System.currentTimeMillis()),
+                            updatedAtMs = remoteUpdatedMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                            missedNotified = existing?.missedNotified ?: false
+                        )
+                    }
+                }
+                localList.clear()
+                localList.addAll(byMsgId.values)
+            }
+
+            // Refresh lock/hidden flags and auto-cancel disappearing expired reminders
+            val nowMs = System.currentTimeMillis()
+            val cleaned = localList.map { rem ->
+                val lockRow = _chatLockRows.value.firstOrNull { it.peer_id.equals(rem.peerId, true) }
+                val updatedLock = rem.copy(
+                    isLockedChat = lockRow != null || rem.isLockedChat,
+                    isHiddenChat = lockRow?.is_hidden == true || rem.isHiddenChat
+                )
+                if (updatedLock.isPending && com.example.network.MessageReminderFormatter.isDisappearingExpiredBefore(updatedLock, nowMs)) {
+                    com.example.receiver.MessageReminderScheduler.cancel(appCtx, userId, updatedLock.messageId)
+                    runCatching { com.example.network.MessageRemindersApi.updateReminderStatus(userId, updatedLock.messageId, "cancelled") }
+                    updatedLock.copy(status = "cancelled", needsSync = false, updatedAtMs = nowMs)
+                } else {
+                    updatedLock
+                }
+            }.sortedBy { it.remindAtMs }
+
+            com.example.network.MessageReminderStore.saveAll(appCtx, userId, cleaned)
+            _messageReminders.value = cleaned
+            com.example.receiver.MessageReminderScheduler.rescheduleAllPending(appCtx, userId)
+            com.example.receiver.MessageReminderScheduler.checkMissedDueReminders(appCtx, userId)
+        } finally {
+            _remindersRefreshing.value = false
+        }
+    }
+
+    fun setMessageReminder(
+        msg: ChatMessageEntity,
+        chat: ChatThreadEntity,
+        remindAtMs: Long,
+        isLocked: Boolean,
+        isHidden: Boolean,
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        val appCtx = getApplication<Application>()
+        val uid = _userProfile.value.id.ifBlank { EncryptedPrefs(appCtx).get("current_uid").orEmpty() }
+        if (uid.isBlank()) {
+            showToast("Please sign in to set reminders")
+            onDone?.invoke(false)
+            return
+        }
+        if (remindAtMs <= System.currentTimeMillis()) {
+            showToast("Pick a future time")
+            onDone?.invoke(false)
+            return
+        }
+        val peerId = com.example.network.resolveChatLockPeerId(chat.id, uid).ifBlank { chat.id }
+        val (mediaLabel, previewText) = com.example.ui.screens.reminderMediaSummary(msg)
+        val thumb = msg.mediaDrawableName.split(",").firstOrNull()?.trim().orEmpty()
+            .takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()
+        val nowMs = System.currentTimeMillis()
+        val remindIso = com.example.network.MessageReminderFormatter.msToIso(remindAtMs)
+        val existing = _messageReminders.value.firstOrNull { it.messageId == msg.id }
+        val item = com.example.network.LocalMessageReminder(
+            id = existing?.id ?: java.util.UUID.randomUUID().toString(),
+            userId = uid,
+            peerId = peerId,
+            chatId = chat.id,
+            peerName = chat.name,
+            peerAvatarResName = chat.avatarResName,
+            messageId = msg.id,
+            previewText = previewText,
+            mediaLabel = mediaLabel,
+            mediaThumbUrl = thumb,
+            remindAtMs = remindAtMs,
+            remindAtIso = remindIso,
+            status = "pending",
+            isLockedChat = isLocked,
+            isHiddenChat = isHidden,
+            expiresAtIso = msg.expiresAt,
+            isKept = msg.isKept,
+            needsSync = true,
+            createdAtMs = existing?.createdAtMs ?: nowMs,
+            updatedAtMs = nowMs,
+            missedNotified = false
+        )
+
+        // Save locally and schedule alarm immediately (works offline!)
+        com.example.network.MessageReminderStore.setActiveUserId(appCtx, uid)
+        val updatedList = com.example.network.MessageReminderStore.upsertLocal(appCtx, item)
+        _messageReminders.value = updatedList
+        com.example.receiver.MessageReminderScheduler.schedule(appCtx, item)
+        showToast("Reminder set for ${com.example.network.MessageReminderFormatter.formatShort(remindAtMs)}")
+        onDone?.invoke(true)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val synced = com.example.network.MessageRemindersApi.upsertReminder(
+                userId = uid,
+                peerId = peerId,
+                messageId = msg.id,
+                remindAtIso = remindIso,
+                status = "pending"
+            )
+            if (synced != null) {
+                val clean = item.copy(id = synced.id.ifBlank { item.id }, needsSync = false)
+                val syncedList = com.example.network.MessageReminderStore.upsertLocal(appCtx, clean)
+                _messageReminders.value = syncedList
+            }
+        }
+    }
+
+    fun updateMessageReminderTime(item: com.example.network.LocalMessageReminder, remindAtMs: Long) {
+        if (remindAtMs <= System.currentTimeMillis()) {
+            showToast("Pick a future time")
+            return
+        }
+        val appCtx = getApplication<Application>()
+        val remindIso = com.example.network.MessageReminderFormatter.msToIso(remindAtMs)
+        val updated = item.copy(
+            remindAtMs = remindAtMs,
+            remindAtIso = remindIso,
+            status = "pending",
+            needsSync = true,
+            missedNotified = false,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, updated)
+        com.example.receiver.MessageReminderScheduler.cancel(appCtx, updated.userId, updated.messageId)
+        com.example.receiver.MessageReminderScheduler.schedule(appCtx, updated)
+        showToast("Reminder updated for ${com.example.network.MessageReminderFormatter.formatShort(remindAtMs)}")
+        viewModelScope.launch(Dispatchers.IO) {
+            val synced = com.example.network.MessageRemindersApi.upsertReminder(
+                userId = updated.userId,
+                peerId = updated.peerId,
+                messageId = updated.messageId,
+                remindAtIso = remindIso,
+                status = "pending"
+            )
+            if (synced != null) {
+                _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, updated.copy(needsSync = false))
+            }
+        }
+    }
+
+    fun removeMessageReminder(item: com.example.network.LocalMessageReminder, showToastMsg: Boolean = false) {
+        val appCtx = getApplication<Application>()
+        val cancelled = item.copy(
+            status = "cancelled",
+            needsSync = true,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, cancelled)
+        com.example.receiver.MessageReminderScheduler.cancel(appCtx, cancelled.userId, cancelled.messageId)
+        if (showToastMsg) showToast("Reminder removed")
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.MessageRemindersApi.updateReminderStatus(cancelled.userId, cancelled.messageId, "cancelled")
+            if (ok) {
+                _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, cancelled.copy(needsSync = false))
+            }
+        }
+    }
+
+    fun restoreMessageReminder(item: com.example.network.LocalMessageReminder) {
+        val appCtx = getApplication<Application>()
+        val restored = item.copy(
+            status = "pending",
+            needsSync = true,
+            updatedAtMs = System.currentTimeMillis(),
+            missedNotified = item.remindAtMs <= System.currentTimeMillis()
+        )
+        _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, restored)
+        if (restored.remindAtMs > System.currentTimeMillis()) {
+            com.example.receiver.MessageReminderScheduler.schedule(appCtx, restored)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val synced = com.example.network.MessageRemindersApi.upsertReminder(
+                userId = restored.userId,
+                peerId = restored.peerId,
+                messageId = restored.messageId,
+                remindAtIso = restored.remindAtIso.ifBlank { com.example.network.MessageReminderFormatter.msToIso(restored.remindAtMs) },
+                status = "pending"
+            )
+            if (synced != null) {
+                _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, restored.copy(needsSync = false))
+            }
+        }
+    }
+
+    fun markReminderDone(item: com.example.network.LocalMessageReminder) {
+        val appCtx = getApplication<Application>()
+        val done = item.copy(
+            status = "done",
+            needsSync = true,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, done)
+        com.example.receiver.MessageReminderScheduler.cancel(appCtx, done.userId, done.messageId)
+        showToast("Reminder done")
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = com.example.network.MessageRemindersApi.updateReminderStatus(done.userId, done.messageId, "done")
+            if (ok) {
+                _messageReminders.value = com.example.network.MessageReminderStore.upsertLocal(appCtx, done.copy(needsSync = false))
+            }
+        }
+    }
+
+    fun cancelRemindersForPeer(peerId: String, chatId: String? = null) {
+        val uid = _userProfile.value.id.ifBlank { EncryptedPrefs(getApplication()).get("current_uid").orEmpty() }
+        if (uid.isBlank() || (peerId.isBlank() && chatId.isNullOrBlank())) return
+        viewModelScope.launch(Dispatchers.IO) {
+            cancelRemindersForPeerInternal(uid, peerId, chatId)
+        }
+    }
+
+    private suspend fun cancelRemindersForPeerInternal(userId: String, peerId: String, chatId: String? = null) {
+        val appCtx = getApplication<Application>()
+        val all = com.example.network.MessageReminderStore.loadAll(appCtx, userId)
+        val targets = all.filter { rem ->
+            rem.isPending && (
+                (peerId.isNotBlank() && rem.peerId.equals(peerId, ignoreCase = true)) ||
+                    (!chatId.isNullOrBlank() && rem.chatId.equals(chatId, ignoreCase = true))
+                )
+        }
+        if (targets.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val updated = all.map { rem ->
+            if (targets.any { it.messageId == rem.messageId }) {
+                com.example.receiver.MessageReminderScheduler.cancel(appCtx, userId, rem.messageId)
+                runCatching { com.example.network.MessageRemindersApi.updateReminderStatus(userId, rem.messageId, "cancelled") }
+                rem.copy(status = "cancelled", needsSync = false, updatedAtMs = nowMs)
+            } else rem
+        }
+        com.example.network.MessageReminderStore.saveAll(appCtx, userId, updated)
+        _messageReminders.value = updated
+    }
+
 
     private fun handleForcedRemoteLogout() {
         viewModelScope.launch(Dispatchers.Main) {
@@ -29840,6 +30571,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { refreshChatLockAndDeletionStateInternal(uid) }
             runCatching { refreshMutedChatsInternal(uid) }
             runCatching { refreshDisappearingStateInternal(uid) }
+            runCatching { refreshStreaksAndBadgesInternal(uid) }
             runCatching { refreshMyBlockedUsers() }
             runCatching { triggerTabRefresh(MegaBottomTab.CHATS) }
         }

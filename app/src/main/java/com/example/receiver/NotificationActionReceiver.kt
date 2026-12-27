@@ -30,8 +30,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val notificationId = intent.getIntExtra("notification_id", -1)
         val chatId = intent.getStringExtra("chat_id").orEmpty()
         val messageId = intent.getStringExtra("message_id").orEmpty()
-        val senderName = intent.getStringExtra("sender_name").orEmpty().ifBlank { "MegaChat Go" }
+        val senderName = intent.getStringExtra("sender_name").orEmpty()
+        val notificationTitleExtra = intent.getStringExtra("notification_title").orEmpty().ifBlank { "MegaChat Go" }
         val senderAvatar = intent.getStringExtra("sender_avatar").orEmpty()
+        val rightImageExtra = intent.getStringExtra("right_image").orEmpty()
+        val bigImageExtra = intent.getStringExtra("big_image").orEmpty()
+        val useBigPictureExtra = intent.getBooleanExtra("use_big_picture", false)
+        val isViewOnceExtra = intent.getBooleanExtra("is_view_once", false)
+        val isLockedChatExtra = intent.getBooleanExtra("is_locked_chat", false)
         val messageText = intent.getStringExtra("message_text").orEmpty()
         val peerUserId = intent.getStringExtra("peer_user_id").orEmpty()
         val myUserIdExtra = intent.getStringExtra("my_user_id").orEmpty()
@@ -175,6 +181,56 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                     } catch (e: Exception) {
                         Log.e("NotificationAction", "Failed mute chat: ${e.message}", e)
+                    } finally {
+                        runCatching { pendingResult.finish() }
+                    }
+                }
+            }
+
+            ACTION_MUTE_STREAK -> {
+                val resolvedUid = myUserIdExtra.ifBlank {
+                    EncryptedPrefs(context.applicationContext).get("current_uid").orEmpty()
+                }.ifBlank {
+                    SupabaseClient.currentAuthUserId().orEmpty()
+                }
+                val resolvedPeerId = peerUserId.trim().ifBlank {
+                    com.example.network.resolveChatLockPeerId(chatId, resolvedUid)
+                }
+                val mgr = NotificationManagerCompat.from(context.applicationContext)
+                if (notificationId != -1) {
+                    runCatching { mgr.cancel(notificationId) }
+                    if (notificationTagExtra.isNotBlank()) {
+                        runCatching { mgr.cancel(notificationTagExtra, notificationId) }
+                    }
+                }
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        SupabaseClient.initSessionContext(context.applicationContext)
+                        runCatching { SupabaseClient.ensureValidAccessToken(forceRefresh = false) }
+                        val uidForMute = resolvedUid.ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+                        val ok = if (uidForMute.isNotBlank() && resolvedPeerId.isNotBlank()) {
+                            com.example.network.ChatStreaksApi.setStreakMuted(uidForMute, resolvedPeerId, muted = true)
+                        } else false
+                        if (ok) {
+                            val cached = com.example.network.MutedStreaksCache.loadPeerIds(context.applicationContext, uidForMute)
+                            com.example.network.MutedStreaksCache.savePeerIds(
+                                context.applicationContext,
+                                uidForMute,
+                                cached + resolvedPeerId.lowercase()
+                            )
+                            com.example.network.MutedStreaksEventBus.emit(resolvedPeerId)
+                        }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context.applicationContext,
+                                if (ok) "Streak reminders muted for ${senderName.ifBlank { "this peep" }}"
+                                else "Could not mute streak reminders",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    } catch (e: Exception) {
+                        Log.e("NotificationAction", "Failed mute streak: ${e.message}", e)
                     } finally {
                         runCatching { pendingResult.finish() }
                     }
@@ -333,7 +389,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
             ACTION_CLEAR_NOTIFICATION -> {
                 if (notificationId != -1) {
                     MegaNotificationHelper.clearConversationHistory(notificationId)
-                    runCatching { NotificationManagerCompat.from(context).cancel(notificationId) }
+                    val mgr = NotificationManagerCompat.from(context)
+                    runCatching { mgr.cancel(notificationId) }
+                    if (notificationTagExtra.isNotBlank()) {
+                        runCatching { mgr.cancel(notificationTagExtra, notificationId) }
+                    }
                 }
                 MegaNotificationHelper.dismissHeadsUpBanner()
             }
@@ -343,7 +403,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     MegaNotificationHelper.repostMessageNotification(
                         context = context,
                         notificationId = notificationId,
-                        senderName = senderName,
+                        senderName = senderName.ifBlank { "MegaChat Go" },
                         messageText = messageText,
                         chatId = chatId.ifBlank { null },
                         messageId = messageId,
@@ -414,7 +474,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                     onlyAlertOnce = true,
                                     isLiked = true,
                                     isReposted = wasReposted,
-                                    chatThumbnail = chatThumbnailExtra.ifBlank { null }
+                                    chatThumbnail = chatThumbnailExtra.ifBlank { null },
+                                    notificationTag = notificationTagExtra.ifBlank { null },
+                                    notificationTitle = notificationTitleExtra,
+                                    rightImageUrl = rightImageExtra.ifBlank { null },
+                                    bigImageUrl = bigImageExtra.ifBlank { null },
+                                    useBigPicture = useBigPictureExtra,
+                                    isViewOnce = isViewOnceExtra,
+                                    isLockedChat = isLockedChatExtra
                                 )
                             }
                             Toast.makeText(context, "Liked 💜", Toast.LENGTH_SHORT).show()
@@ -486,7 +553,14 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                     onlyAlertOnce = true,
                                     isLiked = wasLiked,
                                     isReposted = true,
-                                    chatThumbnail = chatThumbnailExtra.ifBlank { null }
+                                    chatThumbnail = chatThumbnailExtra.ifBlank { null },
+                                    notificationTag = notificationTagExtra.ifBlank { null },
+                                    notificationTitle = notificationTitleExtra,
+                                    rightImageUrl = rightImageExtra.ifBlank { null },
+                                    bigImageUrl = bigImageExtra.ifBlank { null },
+                                    useBigPicture = useBigPictureExtra,
+                                    isViewOnce = isViewOnceExtra,
+                                    isLockedChat = isLockedChatExtra
                                 )
                             }
                             Toast.makeText(context, "Reposted 💜", Toast.LENGTH_SHORT).show()
@@ -576,13 +650,20 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                         onlyAlertOnce = true,
                                         isLiked = true,
                                         isReposted = wasReposted,
-                                        chatThumbnail = chatThumbnailExtra.ifBlank { null }
+                                        chatThumbnail = chatThumbnailExtra.ifBlank { null },
+                                        notificationTag = notificationTagExtra.ifBlank { null },
+                                        notificationTitle = notificationTitleExtra,
+                                        rightImageUrl = rightImageExtra.ifBlank { null },
+                                        bigImageUrl = bigImageExtra.ifBlank { null },
+                                        useBigPicture = useBigPictureExtra,
+                                        isViewOnce = isViewOnceExtra,
+                                        isLockedChat = isLockedChatExtra
                                     )
                                 } else {
                                     MegaNotificationHelper.repostMessageNotification(
                                         context = context,
                                         notificationId = notificationId,
-                                        senderName = senderName,
+                                        senderName = senderName.ifBlank { "MegaChat Go" },
                                         messageText = messageText,
                                         chatId = chatId.ifBlank { null },
                                         messageId = targetMsgId,
@@ -789,6 +870,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val ACTION_LIKE_MESSAGE = "com.example.ACTION_LIKE_MESSAGE"
         const val ACTION_MARK_CHAT_READ = "com.example.ACTION_MARK_CHAT_READ"
         const val ACTION_MUTE_CHAT = "com.example.ACTION_MUTE_CHAT"
+        const val ACTION_MUTE_STREAK = "com.example.ACTION_MUTE_STREAK"
         const val ACTION_EXPAND_NOTIFICATION = "com.example.ACTION_EXPAND_NOTIFICATION"
         const val ACTION_CLEAR_NOTIFICATION = "com.example.ACTION_CLEAR_NOTIFICATION"
         const val ACTION_DECLINE_CALL = "com.example.ACTION_DECLINE_CALL"

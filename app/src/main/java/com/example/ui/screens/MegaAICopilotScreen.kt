@@ -27,7 +27,9 @@ fun MegaAICopilotScreen(viewModel: MegaAICopilotViewModel = viewModel()) {
             Text("Send")
         }
         Text(
-            text = response,
+            text = remember(response) {
+                com.example.ui.components.formatMegaRichText(response)
+            },
             modifier = Modifier.padding(top = 16.dp)
         )
     }

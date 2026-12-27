@@ -29,6 +29,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -121,7 +122,9 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -180,16 +183,22 @@ import androidx.compose.material.pullrefresh.rememberPullRefreshState
 import androidx.compose.material.pullrefresh.PullRefreshIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
@@ -884,7 +893,13 @@ fun ProfileScreen(
     showSettingsRedDot: Boolean = false,
     activelyBannedUserIds: Set<String> = emptySet(),
     bannedUntilByUserId: Map<String, String?> = emptyMap(),
-    deletedAccountIds: Set<String> = emptySet()
+    deletedAccountIds: Set<String> = emptySet(),
+    activeStreaksCount: Int = 0,
+    longestCurrentStreak: Int = 0,
+    bestStreakDays: Int = 0,
+    claimableBadgesCount: Int = 0,
+    onOpenMyStreaks: (() -> Unit)? = null,
+    onOpenBadges: (() -> Unit)? = null
 ) {
     var internalSelectedPeep by remember(viewedPeep?.id) { mutableStateOf<PeepEntity?>(null) }
     val rawActivePeep = internalSelectedPeep ?: viewedPeep
@@ -3010,6 +3025,7 @@ fun ProfileScreen(
                                                 isOwnProfileMedia = isOwnProfile
                                             )
                                         }
+                                        val profileCoverFadeBg = MaterialTheme.colorScheme.background
                                         AsyncImage(
                                             model = coverImageModel,
                                             contentDescription = "Profile cover photo",
@@ -3017,6 +3033,76 @@ fun ProfileScreen(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .testTag("profile_cover_image")
+                                        )
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            val profileVibrantBlurFilter = remember {
+                                                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.34f) })
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer {
+                                                        compositingStrategy = CompositingStrategy.Offscreen
+                                                    }
+                                                    .drawWithContent {
+                                                        drawContent()
+                                                        drawRect(
+                                                            brush = Brush.verticalGradient(
+                                                                0.0f to Color.Transparent,
+                                                                0.44f to Color.Transparent,
+                                                                0.64f to Color.Black.copy(alpha = 0.60f),
+                                                                0.84f to Color.Black.copy(alpha = 0.94f),
+                                                                1.0f to Color.Black
+                                                            ),
+                                                            blendMode = BlendMode.DstIn
+                                                        )
+                                                    }
+                                                    .blur(radius = 14.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                                            ) {
+                                                AsyncImage(
+                                                    model = coverImageModel,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    colorFilter = profileVibrantBlurFilter,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            0.0f to Color.Transparent,
+                                                            0.50f to Color.Transparent,
+                                                            0.78f to Color.White.copy(alpha = 0.09f),
+                                                            1.0f to Color.Transparent
+                                                        )
+                                                    )
+                                            )
+                                        }
+                                        com.example.ui.components.LiquidCoverDropletsOverlay(
+                                            accentColor = DeepPurplePrimary,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .height((coverHeight * 0.22f).coerceAtLeast(34.dp))
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        0.0f to Color.Transparent,
+                                                        0.45f to profileCoverFadeBg.copy(alpha = 0.08f),
+                                                        0.76f to profileCoverFadeBg.copy(alpha = 0.44f),
+                                                        0.92f to profileCoverFadeBg.copy(alpha = 0.82f),
+                                                        1.0f to profileCoverFadeBg
+                                                    )
+                                                )
+                                        )
+                                    } else {
+                                        com.example.ui.components.LiquidCoverDropletsOverlay(
+                                            accentColor = DeepPurplePrimary,
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                     }
                                 }
@@ -3457,6 +3543,152 @@ fun ProfileScreen(
                                     Icon(Icons.Filled.Share, contentDescription = null, tint = DeepPurplePrimary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(ownProfileStrings.shareLabel, color = DeepPurplePrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                            if (onOpenMyStreaks != null || onOpenBadges != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                val summaryDark = com.example.ui.theme.LocalIsDarkTheme.current
+                                val summaryBg = if (summaryDark) Color(0xFF1F1435) else Color(0xFFF6F2FD)
+                                val summaryBorder = if (summaryDark) Color(0xFF3A265E) else Color(0xFFE4DAFA)
+                                val summaryTitle = if (summaryDark) Color.White else Color(0xFF16103C)
+                                val summarySub = if (summaryDark) Color(0xFFC4B5DF) else Color(0xFF6B5B87)
+                                val summaryAccent = if (summaryDark) Color(0xFFC084FC) else DeepPurplePrimary
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (onOpenMyStreaks != null) {
+                                        Surface(
+                                            onClick = onOpenMyStreaks,
+                                            color = summaryBg,
+                                            shape = RoundedCornerShape(16.dp),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, summaryBorder),
+                                            modifier = Modifier
+                                                .weight(1.3f)
+                                                .testTag("profile_streaks_summary_card")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(summaryAccent.copy(alpha = 0.16f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = androidx.compose.material.icons.Icons.Filled.LocalFireDepartment,
+                                                        contentDescription = "Streaks",
+                                                        tint = if (activeStreaksCount > 0) Color(0xFFF97316) else summaryAccent,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Streaks",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = summaryTitle,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = if (activeStreaksCount > 0) {
+                                                            "$activeStreaksCount active • Best $bestStreakDays"
+                                                        } else if (bestStreakDays > 0) {
+                                                            "Best $bestStreakDays days"
+                                                        } else {
+                                                            "No active streaks"
+                                                        },
+                                                        fontSize = 11.sp,
+                                                        color = summarySub,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (longestCurrentStreak > 0) {
+                                                    Text(
+                                                        text = longestCurrentStreak.toString(),
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFFF97316)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (onOpenBadges != null) {
+                                        Surface(
+                                            onClick = onOpenBadges,
+                                            color = summaryBg,
+                                            shape = RoundedCornerShape(16.dp),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, summaryBorder),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("profile_badges_row_card")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Box {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(summaryAccent.copy(alpha = 0.16f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = androidx.compose.material.icons.Icons.Filled.EmojiEvents,
+                                                            contentDescription = "Badges",
+                                                            tint = summaryAccent,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    if (claimableBadgesCount > 0) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(10.dp)
+                                                                .clip(CircleShape)
+                                                                .background(DeepPurplePrimary)
+                                                                .border(1.5.dp, summaryBg, CircleShape)
+                                                                .align(Alignment.TopEnd)
+                                                                .testTag("profile_badges_claimable_dot")
+                                                        )
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Badges",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = summaryTitle,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        text = if (claimableBadgesCount > 0) {
+                                                            "$claimableBadgesCount to claim"
+                                                        } else {
+                                                            "View showcase"
+                                                        },
+                                                        fontSize = 11.sp,
+                                                        color = if (claimableBadgesCount > 0) summaryAccent else summarySub,
+                                                        fontWeight = if (claimableBadgesCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

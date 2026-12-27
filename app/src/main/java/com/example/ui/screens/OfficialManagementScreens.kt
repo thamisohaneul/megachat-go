@@ -627,7 +627,9 @@ fun OfficialPublicProfileScreen(
                 if (officialProfile.bio.isNotBlank()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = officialProfile.bio,
+                        text = remember(officialProfile.bio) {
+                            com.example.ui.components.formatMegaRichText(officialProfile.bio)
+                        },
                         fontSize = 14.sp,
                         color = textColor,
                         lineHeight = 20.sp

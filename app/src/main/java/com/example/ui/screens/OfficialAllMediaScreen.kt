@@ -45,10 +45,13 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +59,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.example.ui.components.saveMediaToGallery
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,7 +114,7 @@ fun OfficialAllMediaScreen(
 
     var viewerPhotoList by remember { mutableStateOf<List<OfficialAnnouncement>?>(null) }
     var viewerPhotoIndex by remember { mutableStateOf(0) }
-    var activeVideoUrl by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // url to isCircularVideoNote
+    var activeVideoItem by remember { mutableStateOf<OfficialAnnouncement?>(null) }
 
     var playingAudioId by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
@@ -394,7 +398,7 @@ fun OfficialAllMediaScreen(
                                                         else Modifier
                                                     )
                                                     .clickable {
-                                                        activeVideoUrl = vid.mediaUrl to isCircular
+                                                        activeVideoItem = vid
                                                     }
                                             ) {
                                                 AsyncImage(
@@ -615,6 +619,8 @@ fun OfficialAllMediaScreen(
             initialPage = viewerPhotoIndex.coerceIn(0, photoViewerItems.lastIndex),
             pageCount = { photoViewerItems.size }
         )
+        var showPhotoMoreMenu by remember { mutableStateOf(false) }
+        val currentPhoto = photoViewerItems[pagerState.currentPage]
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -631,20 +637,80 @@ fun OfficialAllMediaScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            IconButton(
-                onClick = { viewerPhotoList = null },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp)
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close", tint = Color.White)
+                IconButton(
+                    onClick = { viewerPhotoList = null },
+                    modifier = Modifier.testTag("official_all_media_photo_back")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close", tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "MegaChat Go",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (photoViewerItems.size > 1) {
+                        Text(
+                            text = "${pagerState.currentPage + 1} / ${photoViewerItems.size}",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { showPhotoMoreMenu = true },
+                        modifier = Modifier.testTag("official_all_media_photo_more")
+                    ) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Photo options", tint = Color.White)
+                    }
+                    DropdownMenu(
+                        expanded = showPhotoMoreMenu,
+                        onDismissRequest = { showPhotoMoreMenu = false },
+                        modifier = Modifier.testTag("official_all_media_photo_menu")
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Save") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Download, contentDescription = null, tint = DeepPurplePrimary)
+                            },
+                            onClick = {
+                                showPhotoMoreMenu = false
+                                val target = currentPhoto
+                                scope.launch {
+                                    val ok = saveMediaToGallery(
+                                        context = context,
+                                        title = "MegaChatGo_Announcement",
+                                        imageUri = target.mediaUrl
+                                    )
+                                    if (ok) onRecordSaveAction(target.id)
+                                }
+                            },
+                            modifier = Modifier.testTag("official_all_media_photo_save")
+                        )
+                    }
+                }
             }
         }
     }
 
     // Video / Circular Video Note Player overlay
-    activeVideoUrl?.let { (url, isCircular) ->
-        BackHandler { activeVideoUrl = null }
+    activeVideoItem?.let { videoItem ->
+        val url = videoItem.mediaUrl
+        val isCircular = videoItem.isVideoNote
+        var showVideoMoreMenu by remember { mutableStateOf(false) }
+        BackHandler { activeVideoItem = null }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -661,13 +727,67 @@ fun OfficialAllMediaScreen(
             } else {
                 OfficialFullVideoPlayer(videoUrl = url, modifier = Modifier.fillMaxSize())
             }
-            IconButton(
-                onClick = { activeVideoUrl = null },
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(12.dp)
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close video", tint = Color.White)
+                IconButton(
+                    onClick = { activeVideoItem = null },
+                    modifier = Modifier.testTag("official_all_media_video_back")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close video", tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "MegaChat Go",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isCircular) "Video note" else "Video",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { showVideoMoreMenu = true },
+                        modifier = Modifier.testTag("official_all_media_video_more")
+                    ) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Video options", tint = Color.White)
+                    }
+                    DropdownMenu(
+                        expanded = showVideoMoreMenu,
+                        onDismissRequest = { showVideoMoreMenu = false },
+                        modifier = Modifier.testTag("official_all_media_video_menu")
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Save") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Download, contentDescription = null, tint = DeepPurplePrimary)
+                            },
+                            onClick = {
+                                showVideoMoreMenu = false
+                                scope.launch {
+                                    val ok = saveMediaToGallery(
+                                        context = context,
+                                        title = "MegaChatGo_Announcement",
+                                        imageUri = url
+                                    )
+                                    if (ok) onRecordSaveAction(videoItem.id)
+                                }
+                            },
+                            modifier = Modifier.testTag("official_all_media_video_save")
+                        )
+                    }
+                }
             }
         }
     }

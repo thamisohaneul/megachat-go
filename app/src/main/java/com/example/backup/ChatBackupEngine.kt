@@ -117,6 +117,21 @@ data class BackupMediaManifestEntry(
 )
 
 @Serializable
+data class BackupReminderRecord(
+    val id: String = "",
+    val peerId: String = "",
+    val chatId: String = "",
+    val peerName: String = "",
+    val peerAvatarResName: String = "",
+    val messageId: String = "",
+    val previewText: String = "",
+    val mediaLabel: String = "",
+    val mediaThumbUrl: String = "",
+    val remindAtIso: String = "",
+    val status: String = "pending"
+)
+
+@Serializable
 data class ChatBackupSnapshot(
     val schemaVersion: Int = 1,
     val userId: String,
@@ -133,7 +148,8 @@ data class ChatBackupSnapshot(
     val globalChatTheme: String = "classic_clean",
     val globalChatBubble: String = "default",
     val globalCommentBubble: String = "default",
-    val peepChatThemes: Map<String, String> = emptyMap()
+    val peepChatThemes: Map<String, String> = emptyMap(),
+    val reminders: List<BackupReminderRecord> = emptyList()
 )
 
 data class BuiltBackupArtifact(
@@ -415,6 +431,24 @@ object ChatBackupEngine {
             nowMs = nowMs
         )
 
+        val backupReminders = com.example.network.MessageReminderStore.loadAll(context, userId)
+            .filter { rem -> rem.isPending && rem.remindAtMs > nowMs && !com.example.network.MessageReminderFormatter.isDisappearingExpiredBefore(rem, nowMs) }
+            .map { rem ->
+                BackupReminderRecord(
+                    id = rem.id,
+                    peerId = rem.peerId,
+                    chatId = rem.chatId,
+                    peerName = rem.peerName,
+                    peerAvatarResName = rem.peerAvatarResName,
+                    messageId = rem.messageId,
+                    previewText = rem.previewText,
+                    mediaLabel = rem.mediaLabel,
+                    mediaThumbUrl = rem.mediaThumbUrl,
+                    remindAtIso = rem.remindAtIso.ifBlank { com.example.network.MessageReminderFormatter.msToIso(rem.remindAtMs) },
+                    status = rem.status
+                )
+            }
+
         val snapshot = ChatBackupSnapshot(
             userId = userId,
             username = profile.handle,
@@ -430,7 +464,8 @@ object ChatBackupEngine {
             globalChatTheme = profile.chatTheme,
             globalChatBubble = profile.chatBubble,
             globalCommentBubble = profile.commentBubble,
-            peepChatThemes = profile.peepChatThemes
+            peepChatThemes = profile.peepChatThemes,
+            reminders = backupReminders
         )
 
         val jsonBytes = json.encodeToString(snapshot).toByteArray(Charsets.UTF_8)
@@ -633,6 +668,52 @@ object ChatBackupEngine {
         snapshot.blockedPeerIds.forEach { blockedId ->
             if (SupabaseClient.isValidUuid(blockedId)) {
                 runCatching { BlockedUsersApi.blockUser(userId, blockedId) }
+            }
+        }
+        // Restore pending message reminders locally + Supabase + reschedule future alarms
+        if (snapshot.reminders.isNotEmpty()) {
+            com.example.network.MessageReminderStore.setActiveUserId(context, userId)
+            val nowRestoreMs = System.currentTimeMillis()
+            snapshot.reminders.forEach { rem ->
+                if (!rem.status.equals("pending", ignoreCase = true) || rem.messageId.isBlank()) return@forEach
+                val remindMs = com.example.network.MessageReminderFormatter.parseIsoToMs(rem.remindAtIso)
+                if (remindMs <= 0L) return@forEach
+                val localRem = com.example.network.LocalMessageReminder(
+                    id = rem.id.ifBlank { java.util.UUID.randomUUID().toString() },
+                    userId = userId,
+                    peerId = rem.peerId,
+                    chatId = rem.chatId,
+                    peerName = rem.peerName,
+                    peerAvatarResName = rem.peerAvatarResName,
+                    messageId = rem.messageId,
+                    previewText = rem.previewText,
+                    mediaLabel = rem.mediaLabel,
+                    mediaThumbUrl = rem.mediaThumbUrl,
+                    remindAtMs = remindMs,
+                    remindAtIso = rem.remindAtIso,
+                    status = "pending",
+                    needsSync = true,
+                    updatedAtMs = nowRestoreMs
+                )
+                com.example.network.MessageReminderStore.upsertLocal(context, localRem)
+                val synced = runCatching {
+                    com.example.network.MessageRemindersApi.upsertReminder(
+                        userId = userId,
+                        peerId = rem.peerId,
+                        messageId = rem.messageId,
+                        remindAtIso = rem.remindAtIso,
+                        status = "pending"
+                    )
+                }.getOrNull()
+                if (synced != null) {
+                    com.example.network.MessageReminderStore.upsertLocal(
+                        context,
+                        localRem.copy(id = synced.id.ifBlank { localRem.id }, needsSync = false)
+                    )
+                }
+                if (remindMs > nowRestoreMs) {
+                    com.example.receiver.MessageReminderScheduler.schedule(context, localRem)
+                }
             }
         }
 

@@ -261,6 +261,11 @@ object MegaNavRoutes {
     const val ROUTE_ENCRYPTED_BACKUP = "encrypted_backup"
     const val ROUTE_BACKUP_PROGRESS = "backup_progress"
     const val ROUTE_BACKUP_FOUND = "backup_found"
+    const val ROUTE_MY_STREAKS = "my_streaks"
+    const val ROUTE_MUTED_STREAKS = "muted_streaks"
+    const val ROUTE_BADGES = "badges"
+    const val ROUTE_BADGES_CLAIMABLE = "badges_claimable"
+    const val ROUTE_REMINDERS = "reminders"
 
     fun chatRoomRoute(chatId: String): String = "chat/$chatId"
     fun peepProfileRoute(peepId: String): String = "peep_profile/$peepId"
@@ -389,6 +394,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             }
         }
         megaViewModel.refreshModerationState()
+        megaViewModel.refreshSecurityAlertsAndSessions()
+        megaViewModel.refreshStreaksAndBadges()
+        megaViewModel.loadAndSyncReminders()
         com.example.seasonal.SeasonalLiveFrameManager.recomputeStates()
         com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(applicationContext)
         com.example.network.SupabaseClient.registerPushTokenOnAppResumeIfSessionExists(applicationContext)
@@ -553,6 +561,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         megaViewModel.handleIncomingCallIntent(intent)
         megaViewModel.handleIncomingLiveIntent(intent)
         megaViewModel.handleNotificationActionIntent(intent)
+        megaViewModel.handleReminderNotificationIntent(intent)
 
         setContent {
             MegaChatGoApp(megaViewModel = megaViewModel, initialDeepLink = initialDeepLink ?: "")
@@ -630,10 +639,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (notifAction.equals("view_profile", ignoreCase = true)) {
             return "self_profile"
         }
+        if (notifAction.equals("view_badge", ignoreCase = true)) {
+            return "badges_claimable"
+        }
         if (notifAction.equals("renew", ignoreCase = true) || notifAction.equals("renew_premium", ignoreCase = true)) {
             return "renew_premium"
         }
         return when {
+            path == "/badges_claimable" || path == "badges_claimable" -> "badges_claimable"
+            path == "/badges" || path == "badges" -> "badges"
+            path == "/my_streaks" || path == "my_streaks" -> "my_streaks"
             path == "/backup_progress" || path == "backup_progress" -> "backup_progress"
             path == "/notifications_settings" || path == "notifications_settings" -> "notifications_settings"
             path == "/verification_insight" || path == "verification_insight" -> "verification_insight"
@@ -798,7 +813,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         }
         if (megaViewModel.handleIncomingCallIntent(intent) ||
             megaViewModel.handleIncomingLiveIntent(intent) ||
-            megaViewModel.handleNotificationActionIntent(intent)
+            megaViewModel.handleNotificationActionIntent(intent) ||
+            megaViewModel.handleReminderNotificationIntent(intent)
         ) {
             return
         }
@@ -1003,6 +1019,7 @@ fun MegaChatGoApp(
     val chatBackupRow by megaViewModel.chatBackupRow.collectAsStateWithLifecycle()
     val showBackupFoundVaultPrompt by megaViewModel.showBackupFoundVaultPrompt.collectAsStateWithLifecycle()
     val backupServiceUiState by ChatBackupForegroundService.uiState.collectAsStateWithLifecycle()
+    val pendingReminderOpen by megaViewModel.pendingReminderOpen.collectAsStateWithLifecycle()
 
     var isAuthorizingDrive by remember { mutableStateOf(false) }
 
@@ -1421,9 +1438,30 @@ fun MegaChatGoApp(
     val bannedUntilByUserId by megaViewModel.bannedUntilByUserId.collectAsStateWithLifecycle()
     val savedAccountBanStates by megaViewModel.savedAccountBanStates.collectAsStateWithLifecycle()
     val unseenImpersonationReportsCount by megaViewModel.unseenImpersonationReportsCount.collectAsStateWithLifecycle()
+    val chatStreaksByPeer by megaViewModel.chatStreaksByPeer.collectAsStateWithLifecycle()
+    val mutedStreakPeerIds by megaViewModel.mutedStreakPeerIds.collectAsStateWithLifecycle()
+    val userBadgesList by megaViewModel.userBadges.collectAsStateWithLifecycle()
+    val activeStreakRows = remember(chatStreaksByPeer) {
+        val now = System.currentTimeMillis()
+        chatStreaksByPeer.values.filter { it.streak_count >= 1 && !it.isExpired(now) }
+    }
+    val activeStreaksCount = activeStreakRows.size
+    val longestCurrentStreak = remember(activeStreakRows) {
+        activeStreakRows.maxOfOrNull { it.streak_count } ?: 0
+    }
+    val bestStreakDays = remember(chatStreaksByPeer) {
+        chatStreaksByPeer.values.maxOfOrNull { maxOf(it.best_streak, it.streak_count) } ?: 0
+    }
+    val resolvedBadgeStates = remember(userBadgesList, bestStreakDays) {
+        com.example.network.BadgesApi.resolveBadgeStates(userBadgesList, bestStreakDays)
+    }
+    val claimableBadgesCount = remember(resolvedBadgeStates) {
+        resolvedBadgeStates.count { it.status == com.example.network.BadgeStatus.CLAIMABLE }
+    }
     LaunchedEffect(userProfile.id, userProfile.isAuthenticated) {
         if (userProfile.isAuthenticated) {
             megaViewModel.refreshMyBlockedUsers()
+            megaViewModel.refreshStreaksAndBadges(userProfile.id)
         }
     }
     var isReplyingToHeadsUp by remember { mutableStateOf(false) }
@@ -1710,6 +1748,11 @@ fun MegaChatGoApp(
         currentRoute == MegaNavRoutes.ROUTE_ENCRYPTED_BACKUP ||
         currentRoute == MegaNavRoutes.ROUTE_BACKUP_PROGRESS ||
         currentRoute == MegaNavRoutes.ROUTE_BACKUP_FOUND ||
+        currentRoute == MegaNavRoutes.ROUTE_MY_STREAKS ||
+        currentRoute == MegaNavRoutes.ROUTE_MUTED_STREAKS ||
+        currentRoute == MegaNavRoutes.ROUTE_BADGES ||
+        currentRoute == MegaNavRoutes.ROUTE_BADGES_CLAIMABLE ||
+        currentRoute == MegaNavRoutes.ROUTE_REMINDERS ||
         currentRoute?.startsWith("live_spectrum_story") == true
 
     LaunchedEffect(showBackupFoundVaultPrompt, userProfile.isAuthenticated) {
@@ -1788,6 +1831,24 @@ fun MegaChatGoApp(
                             launchSingleTop = true
                         }
                     }
+                    initialDeepLink == "badges_claimable" || initialDeepLink == "/badges_claimable" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_BADGES_CLAIMABLE) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "badges" || initialDeepLink == "/badges" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_BADGES) {
+                            launchSingleTop = true
+                        }
+                    }
+                    initialDeepLink == "my_streaks" || initialDeepLink == "/my_streaks" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_MY_STREAKS) {
+                            launchSingleTop = true
+                        }
+                    }
                 }
             } else {
                 megaViewModel.setPendingDeepLink(initialDeepLink)
@@ -1855,6 +1916,24 @@ fun MegaChatGoApp(
                             launchSingleTop = true
                         }
                     }
+                    pending == "badges_claimable" || pending == "/badges_claimable" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_BADGES_CLAIMABLE) {
+                            launchSingleTop = true
+                        }
+                    }
+                    pending == "badges" || pending == "/badges" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_BADGES) {
+                            launchSingleTop = true
+                        }
+                    }
+                    pending == "my_streaks" || pending == "/my_streaks" -> {
+                        showSplashScreen = false
+                        navController.navigate(MegaNavRoutes.ROUTE_MY_STREAKS) {
+                            launchSingleTop = true
+                        }
+                    }
                 }
             }
         }
@@ -1912,7 +1991,11 @@ fun MegaChatGoApp(
 
     if (forcedLogoutDialogVisible) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { megaViewModel.dismissForcedLogoutDialog() },
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            ),
             title = {
                 androidx.compose.material3.Text(
                     text = "Logged out",
@@ -1920,7 +2003,7 @@ fun MegaChatGoApp(
                 )
             },
             text = {
-                androidx.compose.material3.Text("You were logged out from another device")
+                androidx.compose.material3.Text("You have been logged out from another device")
             },
             confirmButton = {
                 androidx.compose.material3.Button(
@@ -1935,9 +2018,10 @@ fun MegaChatGoApp(
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = com.example.ui.theme.DeepPurplePrimary,
                         contentColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.testTag("forced_logout_go_to_login_button")
                 ) {
-                    androidx.compose.material3.Text("OK")
+                    androidx.compose.material3.Text("Go to login")
                 }
             }
         )
@@ -2076,6 +2160,80 @@ fun MegaChatGoApp(
                     launchSingleTop = true
                 }
             }
+        }
+    }
+
+    data class LockedReminderNavigationRequest(
+        val peerId: String,
+        val chatId: String,
+        val peerName: String,
+        val messageId: String
+    )
+    var pendingLockedReminderUnlock by remember { mutableStateOf<LockedReminderNavigationRequest?>(null) }
+
+    val openReminderTargetSafely: (peerId: String, chatId: String, peerName: String, messageId: String, isLockedHint: Boolean) -> Unit =
+        { rawPeerId, rawChatId, rawPeerName, messageId, isLockedHint ->
+            megaViewModel.pruneExpiredUnlockedPeers()
+            val matchChat = mainChats.firstOrNull { c ->
+                (rawChatId.isNotBlank() && c.id == rawChatId) ||
+                    (rawPeerId.isNotBlank() && (com.example.network.resolveChatLockPeerId(c.id, userProfile.id).equals(rawPeerId, true) || c.id.contains(rawPeerId, true)))
+            }
+            val resolvedChatId = matchChat?.id ?: rawChatId.ifBlank { "chat_$rawPeerId" }
+            val resolvedPeerId = rawPeerId.ifBlank { com.example.network.resolveChatLockPeerId(resolvedChatId, userProfile.id) }
+            val resolvedName = matchChat?.name ?: rawPeerName.ifBlank { "Locked chat" }
+            val isLocked = isLockedHint ||
+                megaViewModel.isPeerLockedRemote(resolvedPeerId) ||
+                userProfile.lockedChatPins.containsKey(resolvedChatId)
+            val alreadyUnlocked = resolvedPeerId in megaViewModel.sessionUnlockedPeerIds.value
+            val proceedOpen: () -> Unit = {
+                megaViewModel.setPendingJumpToMessage(messageId)
+                megaViewModel.openChatRoom(resolvedChatId)
+                navController.navigate(MegaNavRoutes.chatRoomRoute(resolvedChatId)) {
+                    launchSingleTop = true
+                }
+            }
+            if (isLocked && !alreadyUnlocked) {
+                val fragAct = context.findActivity() as? androidx.fragment.app.FragmentActivity
+                if (fragAct != null &&
+                    com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                    com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+                ) {
+                    com.example.network.BiometricUnlockHelper.showPrompt(
+                        activity = fragAct,
+                        title = "Unlock chat",
+                        subtitle = "Verify to view reminder",
+                        onSuccess = {
+                            megaViewModel.markPeerUnlockedForSession(resolvedPeerId)
+                            proceedOpen()
+                        },
+                        onFallbackToPin = {
+                            pendingLockedReminderUnlock = LockedReminderNavigationRequest(
+                                peerId = resolvedPeerId,
+                                chatId = resolvedChatId,
+                                peerName = resolvedName,
+                                messageId = messageId
+                            )
+                        }
+                    )
+                } else {
+                    pendingLockedReminderUnlock = LockedReminderNavigationRequest(
+                        peerId = resolvedPeerId,
+                        chatId = resolvedChatId,
+                        peerName = resolvedName,
+                        messageId = messageId
+                    )
+                }
+            } else {
+                proceedOpen()
+            }
+        }
+
+    LaunchedEffect(pendingReminderOpen, userProfile.isAuthenticated, mainChats.size) {
+        val target = pendingReminderOpen
+        if (target != null && userProfile.isAuthenticated) {
+            megaViewModel.consumePendingReminderOpen()
+            showSplashScreen = false
+            openReminderTargetSafely(target.peerId, target.chatId, "", target.messageId, target.isLocked)
         }
     }
 
@@ -3279,6 +3437,11 @@ fun MegaChatGoApp(
                             onDeclineRequest = { megaViewModel.declineOrDeleteChat(it) },
                             onToggleDataSaver = { megaViewModel.toggleDataSaver() },
                             onMarkAllRead = { megaViewModel.markAllRead() },
+                            onOpenReminders = {
+                                navController.navigate(MegaNavRoutes.ROUTE_REMINDERS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onSetChatLockPin = { chatId, pin, q, a -> megaViewModel.setChatLockPin(chatId, pin, q, a) },
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
@@ -3375,6 +3538,28 @@ fun MegaChatGoApp(
                             },
                             onConfirmMobileDataBackup = { allow ->
                                 megaViewModel.confirmMobileDataBackupAndRun(allow)
+                            },
+                            chatStreaksByPeer = chatStreaksByPeer,
+                            mutedStreakPeerIds = mutedStreakPeerIds,
+                            onToggleMuteStreak = { peerId, peerName, mute ->
+                                megaViewModel.toggleMuteStreak(peerId, peerName, mute)
+                            },
+                            onClaimBadge = { badge ->
+                                megaViewModel.claimUserBadge(badge) { ok ->
+                                    megaViewModel.showToast(
+                                        if (ok) "${badge.title} badge claimed!" else "Could not claim badge"
+                                    )
+                                }
+                            },
+                            onOpenStreakSettings = {
+                                navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            claimableBadgeForStreak = { maxDays ->
+                                com.example.network.BadgesApi.resolveBadgeStates(userBadgesList, maxDays)
+                                    .firstOrNull { it.status == com.example.network.BadgeStatus.CLAIMABLE }
+                                    ?.item
                             },
                             onDisposeCleanup = { megaViewModel.cancelChatRealtime() }
                         )
@@ -4193,6 +4378,20 @@ fun MegaChatGoApp(
                                 navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
                                     launchSingleTop = true
                                 }
+                            },
+                            activeStreaksCount = activeStreaksCount,
+                            longestCurrentStreak = longestCurrentStreak,
+                            bestStreakDays = bestStreakDays,
+                            claimableBadgesCount = claimableBadgesCount,
+                            onOpenMyStreaks = {
+                                navController.navigate(MegaNavRoutes.ROUTE_MY_STREAKS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenBadges = {
+                                navController.navigate(MegaNavRoutes.ROUTE_BADGES) {
+                                    launchSingleTop = true
+                                }
                             }
                         )
                     }
@@ -4211,6 +4410,9 @@ fun MegaChatGoApp(
                                     isPrivateAccount = isPrivate,
                                     customAvatarUri = avatarUri
                                 )
+                            },
+                            onSaveMegaVibe = { vibe ->
+                                megaViewModel.updateMegaVibe(vibe)
                             },
                             onChangePassword = {
                                 navController.navigate(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
@@ -4416,6 +4618,7 @@ fun MegaChatGoApp(
                             isPinned = officialMuteState.pinned,
                             isDarkMode = userProfile.isDarkMode,
                             isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            peeps = peeps,
                             normalChatsForForward = mainChats,
                             onToggleMute = { megaViewModel.toggleOfficialMute() },
                             onTogglePin = { megaViewModel.toggleOfficialPin() },
@@ -4660,6 +4863,9 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            onSetShowStreaks = { enabled ->
+                                megaViewModel.updateStreakBadgeProfileFlag("show_streaks", enabled)
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
@@ -4818,6 +5024,9 @@ fun MegaChatGoApp(
                             onOpenChatLockSettings = {
                                 navController.navigate(MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS) { launchSingleTop = true }
                             },
+                            onSetShowStreaks = { enabled ->
+                                megaViewModel.updateStreakBadgeProfileFlag("show_streaks", enabled)
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_UPDATES)
@@ -4866,10 +5075,65 @@ fun MegaChatGoApp(
                             onResetNotificationSettings = {
                                 megaViewModel.resetNotificationSettings()
                             },
+                            mutedStreaksCount = mutedStreakPeerIds.size,
+                            onToggleStreakReminders = { enabled ->
+                                megaViewModel.updateStreakBadgeProfileFlag("streak_reminders", enabled)
+                            },
+                            onToggleBadgeNotifications = { enabled ->
+                                megaViewModel.updateStreakBadgeProfileFlag("badge_notifications", enabled)
+                            },
+                            onOpenMutedStreaks = {
+                                navController.navigate(MegaNavRoutes.ROUTE_MUTED_STREAKS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
                                 }
+                            }
+                        )
+                    }
+
+                    // Global Message Reminders Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_REMINDERS) {
+                        val allReminders by megaViewModel.messageReminders.collectAsStateWithLifecycle()
+                        val remindersRefreshing by megaViewModel.remindersRefreshing.collectAsStateWithLifecycle()
+                        LaunchedEffect(userProfile.id) {
+                            megaViewModel.loadAndSyncReminders()
+                        }
+                        com.example.ui.screens.MessageRemindersScreen(
+                            reminders = allReminders,
+                            isDarkMode = userProfile.isDarkMode,
+                            peerFilterId = null,
+                            peerFilterName = null,
+                            isRefreshing = remindersRefreshing,
+                            onRefresh = { megaViewModel.loadAndSyncReminders() },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            },
+                            onOpenReminderMessage = { rem ->
+                                openReminderTargetSafely(
+                                    rem.peerId,
+                                    rem.chatId,
+                                    rem.peerName,
+                                    rem.messageId,
+                                    rem.isLockedChat || rem.isHiddenChat
+                                )
+                            },
+                            onEditReminderTime = { rem, nextMs ->
+                                megaViewModel.updateMessageReminderTime(rem, nextMs)
+                            },
+                            onMarkDone = { rem ->
+                                megaViewModel.markReminderDone(rem)
+                            },
+                            onRemoveReminder = { rem ->
+                                megaViewModel.removeMessageReminder(rem, showToastMsg = false)
+                            },
+                            onUndoRemove = { rem ->
+                                megaViewModel.restoreMessageReminder(rem)
                             }
                         )
                     }
@@ -5091,6 +5355,120 @@ fun MegaChatGoApp(
                                 navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
                                     popUpTo(0) { inclusive = true }
                                     launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    // My Streaks Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_MY_STREAKS) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshStreaksAndBadges()
+                        }
+                        com.example.ui.screens.MyStreaksScreen(
+                            profile = userProfile,
+                            streaks = chatStreaksByPeer.values.toList(),
+                            mutedStreakPeerIds = mutedStreakPeerIds,
+                            peeps = peeps,
+                            chats = mainChats,
+                            claimableBadgeForStreak = { maxDays ->
+                                com.example.network.BadgesApi.resolveBadgeStates(userBadgesList, maxDays)
+                                    .firstOrNull { it.status == com.example.network.BadgeStatus.CLAIMABLE }
+                                    ?.item
+                            },
+                            onToggleMuteStreak = { peerId, peerName, mute ->
+                                megaViewModel.toggleMuteStreak(peerId, peerName, mute)
+                            },
+                            onOpenChat = { peerId, existingChatId ->
+                                val targetChatId = existingChatId
+                                    ?: mainChats.firstOrNull { it.id.contains(peerId, ignoreCase = true) }?.id
+                                    ?: "chat_$peerId"
+                                navigateToChatRoom(targetChatId)
+                            },
+                            onClaimBadge = { badge ->
+                                megaViewModel.claimUserBadge(badge) { ok ->
+                                    megaViewModel.showToast(
+                                        if (ok) "${badge.title} badge claimed!" else "Could not claim badge"
+                                    )
+                                }
+                            },
+                            onOpenStreakSettings = {
+                                navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PROFILE)
+                                }
+                            }
+                        )
+                    }
+
+                    // Muted Streaks Settings Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_MUTED_STREAKS) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshStreaksAndBadges()
+                        }
+                        com.example.ui.screens.MutedStreaksScreen(
+                            profile = userProfile,
+                            mutedStreakPeerIds = mutedStreakPeerIds,
+                            peeps = peeps,
+                            chats = mainChats,
+                            onUnmuteStreak = { peerId, peerName ->
+                                megaViewModel.toggleMuteStreak(peerId, peerName, mute = false)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    // Badges Showcase Screen (NO bottom navigation bar)
+                    composable(MegaNavRoutes.ROUTE_BADGES) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshStreaksAndBadges()
+                        }
+                        com.example.ui.screens.BadgesScreen(
+                            profile = userProfile,
+                            badgeStates = resolvedBadgeStates,
+                            mainBadgeId = userProfile.mainBadgeId,
+                            highlightClaimable = false,
+                            onClaimBadge = { badge, onDone ->
+                                megaViewModel.claimUserBadge(badge, onDone)
+                            },
+                            onSetMainBadge = { badgeId ->
+                                megaViewModel.setMainBadge(badgeId)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PROFILE)
+                                }
+                            }
+                        )
+                    }
+
+                    // Badges Showcase Screen with Claimable highlighted (from badge_earned push action, NO bottom nav)
+                    composable(MegaNavRoutes.ROUTE_BADGES_CLAIMABLE) {
+                        LaunchedEffect(Unit) {
+                            megaViewModel.refreshStreaksAndBadges()
+                        }
+                        com.example.ui.screens.BadgesScreen(
+                            profile = userProfile,
+                            badgeStates = resolvedBadgeStates,
+                            mainBadgeId = userProfile.mainBadgeId,
+                            highlightClaimable = true,
+                            onClaimBadge = { badge, onDone ->
+                                megaViewModel.claimUserBadge(badge, onDone)
+                            },
+                            onSetMainBadge = { badgeId ->
+                                megaViewModel.setMainBadge(badgeId)
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PROFILE)
                                 }
                             }
                         )
@@ -5614,6 +5992,11 @@ fun MegaChatGoApp(
                                     },
                                     onOpenBenefits = {
                                         navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                            launchSingleTop = true
+                                        }
+                                    },
+                                    onOpenStreakSettings = {
+                                        navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
                                             launchSingleTop = true
                                         }
                                     }
@@ -6646,6 +7029,45 @@ fun MegaChatGoApp(
                     )
                 }
             }
+        }
+        pendingLockedReminderUnlock?.let { req ->
+            com.example.ui.components.ChatLockPinKeypadDialog(
+                mode = com.example.ui.components.PinKeypadMode.VERIFY_CURRENT,
+                targetPeerName = req.peerName,
+                settings = chatLockSettings,
+                showBiometricButton = com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                    com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context),
+                onBiometricClick = {
+                    val fragAct = context.findActivity() as? androidx.fragment.app.FragmentActivity
+                    if (fragAct != null) {
+                        com.example.network.BiometricUnlockHelper.showPrompt(
+                            activity = fragAct,
+                            title = "Unlock chat",
+                            subtitle = req.peerName,
+                            onSuccess = {
+                                pendingLockedReminderUnlock = null
+                                megaViewModel.markPeerUnlockedForSession(req.peerId)
+                                megaViewModel.setPendingJumpToMessage(req.messageId)
+                                megaViewModel.openChatRoom(req.chatId)
+                                navController.navigate(MegaNavRoutes.chatRoomRoute(req.chatId)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onFallbackToPin = {}
+                        )
+                    }
+                },
+                onPinVerified = {
+                    pendingLockedReminderUnlock = null
+                    megaViewModel.markPeerUnlockedForSession(req.peerId)
+                    megaViewModel.setPendingJumpToMessage(req.messageId)
+                    megaViewModel.openChatRoom(req.chatId)
+                    navController.navigate(MegaNavRoutes.chatRoomRoute(req.chatId)) {
+                        launchSingleTop = true
+                    }
+                },
+                onDismiss = { pendingLockedReminderUnlock = null }
+            )
         }
         }
     }

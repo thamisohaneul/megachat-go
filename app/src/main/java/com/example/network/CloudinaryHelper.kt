@@ -675,7 +675,7 @@ object CloudinaryHelper {
             val cacheDir = File(context.cacheDir, "data_saver_tmp").apply { mkdirs() }
             val outFile = File(cacheDir, "ds_img_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg")
             FileOutputStream(outFile).use { fos ->
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 80, fos)
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, 70, fos)
                 fos.flush()
             }
             if (outFile.exists() && outFile.length() > 0L) outFile else null
@@ -741,7 +741,7 @@ object CloudinaryHelper {
                             val encoderFactory = DefaultEncoderFactory.Builder(context.applicationContext)
                                 .setRequestedVideoEncoderSettings(
                                     VideoEncoderSettings.Builder()
-                                        .setBitrate(2_500_000)
+                                        .setBitrate(1_500_000)
                                         .build()
                                 )
                                 .build()
@@ -814,6 +814,7 @@ object CloudinaryHelper {
                     context = context,
                     uri = uri,
                     cancelKey = null,
+                    compressForDataSaver = compressForDataSaver,
                     onStageProgress = null
                 ) ?: run {
                     lastImageKitError = ImageKitMediaProcessor.lastRejectReason ?: "Image preprocessing failed"
@@ -849,7 +850,7 @@ object CloudinaryHelper {
             if (shouldCompress) {
                 compressedFile = compressImageForDataSaver(context, uri)
             }
-            if (compressedFile != null && compressedFile.exists() && compressedFile.length() > 0L) {
+            if (compressedFile != null && compressedFile.exists() && compressedFile.length() > 0L && (origLen <= 0L || compressedFile.length() < origLen)) {
                 mimeType = "image/jpeg"
                 bytes = compressedFile.readBytes()
                 if (origLen > bytes.size.toLong()) {

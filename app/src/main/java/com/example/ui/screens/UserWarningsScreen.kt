@@ -105,6 +105,7 @@ fun UserWarningsScreen(
     }
     var officialAnnouncements by remember { mutableStateOf<List<OfficialAnnouncement>>(emptyList()) }
     var showOfficialProfile by remember { mutableStateOf(false) }
+    var showOfficialAllMedia by remember { mutableStateOf(false) }
     var selectedWarning by remember { mutableStateOf<UserWarningRow?>(null) }
 
     fun loadAll() {
@@ -140,10 +141,21 @@ fun UserWarningsScreen(
 
     BackHandler {
         when {
+            showOfficialAllMedia -> showOfficialAllMedia = false
             showOfficialProfile -> showOfficialProfile = false
             selectedWarning != null -> selectedWarning = null
             else -> onBack()
         }
+    }
+
+    if (showOfficialAllMedia) {
+        OfficialAllMediaScreen(
+            announcements = officialAnnouncements,
+            isDarkMode = isDark,
+            onJumpToAnnouncement = { showOfficialAllMedia = false },
+            onBack = { showOfficialAllMedia = false }
+        )
+        return
     }
 
     if (showOfficialProfile) {
@@ -153,7 +165,7 @@ fun UserWarningsScreen(
             isMuted = false,
             isDarkMode = isDark,
             onToggleMute = {},
-            onOpenAllMedia = {},
+            onOpenAllMedia = { showOfficialAllMedia = true },
             onBack = { showOfficialProfile = false }
         )
         return

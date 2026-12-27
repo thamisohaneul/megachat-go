@@ -391,6 +391,7 @@ object ImageKitMediaProcessor {
         context: Context,
         uri: Uri,
         cancelKey: String? = null,
+        compressForDataSaver: Boolean = false,
         onStageProgress: ((UploadStage, Int) -> Unit)? = null
     ): ProcessedImage? = withContext(Dispatchers.IO) {
         lastRejectReason = null
@@ -477,7 +478,7 @@ object ImageKitMediaProcessor {
                         exifOrientation = orientation,
                         maxLongestSide = IMAGE_MAX_LONGEST_SIDE,
                         isPngSource = isPngSource,
-                        qualitySteps = IMAGE_QUALITY_STEPS,
+                        qualitySteps = if (compressForDataSaver) intArrayOf(70, 65) else IMAGE_QUALITY_STEPS,
                         workDir = workDir
                     )
                 }.getOrNull()

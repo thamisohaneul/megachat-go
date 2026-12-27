@@ -168,6 +168,7 @@ fun OfficialChatRoomScreen(
     isPinned: Boolean = false,
     isDarkMode: Boolean,
     isDataSaverEnabled: Boolean = false,
+    peeps: List<com.example.data.PeepEntity> = emptyList(),
     normalChatsForForward: List<ChatThreadEntity>,
     highlightAnnouncementId: String? = null,
     onHighlightConsumed: () -> Unit = {},
@@ -1074,6 +1075,17 @@ fun OfficialChatRoomScreen(
                                                 fontSize = 15.sp,
                                                 lineHeight = 21.sp,
                                                 modifier = Modifier.fillMaxWidth()
+                                            )
+                                            val officialInternalLinkClick = com.example.ui.components.LocalOnInternalLinkClick.current
+                                            com.example.ui.components.SharedProfileLinkPreviewsColumn(
+                                                text = item.body,
+                                                isDarkMode = isDarkMode,
+                                                peeps = peeps,
+                                                isOutgoingContext = false,
+                                                onOpenProfile = { username ->
+                                                    officialInternalLinkClick?.invoke("/@$username")
+                                                },
+                                                modifier = Modifier.padding(top = 8.dp)
                                             )
                                         }
 

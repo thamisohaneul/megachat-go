@@ -954,6 +954,8 @@ fun UpdatesScreen(
                 onDeletePost(detailOrigId)
                 selectedPostIdForComments = null
             },
+            onRepostPost = onRepostPost,
+            onAddToStory = onAddToStoryFromPost,
             onOpenAuthorProfile = { authorPeep ->
                 selectedPostIdForComments = null
                 onOpenAccountProfile(authorPeep)
@@ -7162,6 +7164,16 @@ fun WaveRoomFullScreen(
                                                     },
                                                     modifier = Modifier.padding(top = 8.dp)
                                                 )
+                                                com.example.ui.components.SharedProfileLinkPreviewsColumn(
+                                                    text = post.text,
+                                                    isDarkMode = isDarkMode,
+                                                    peeps = wavePreviewPeeps,
+                                                    isOutgoingContext = false,
+                                                    onOpenProfile = { username ->
+                                                        waveInternalLinkClick?.invoke("/@$username")
+                                                    },
+                                                    modifier = Modifier.padding(top = 8.dp)
+                                                )
                                                 Spacer(modifier = Modifier.height(10.dp))
                                             }
 
@@ -10471,27 +10483,10 @@ fun TelegramWavePollCreatorScreen(
 
 @Composable
 fun getAnnotatedHighlightText(text: String, query: String, isDarkMode: Boolean): AnnotatedString {
-    if (query.isBlank()) return AnnotatedString(text)
-    val spanStyle = SpanStyle(
-        background = Color(0xFFFFEB3B), // yellow background highlight
-        color = Color.Black,
-        fontWeight = FontWeight.Bold
+    return com.example.ui.components.formatMegaRichText(
+        text = text,
+        searchQuery = query
     )
-    return buildAnnotatedString {
-        var startIdx = 0
-        while (true) {
-            val matchIdx = text.indexOf(query, startIdx, ignoreCase = true)
-            if (matchIdx == -1) {
-                append(text.substring(startIdx))
-                break
-            }
-            append(text.substring(startIdx, matchIdx))
-            withStyle(spanStyle) {
-                append(text.substring(matchIdx, matchIdx + query.length))
-            }
-            startIdx = matchIdx + query.length
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

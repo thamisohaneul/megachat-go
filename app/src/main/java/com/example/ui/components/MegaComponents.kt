@@ -25,6 +25,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -609,15 +611,28 @@ fun DashedAddStoryItem(
     hasStoryRing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.93f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        label = "addStoryTapScale"
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .width(76.dp)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .testTag("add_story_button")
     ) {
         Box(
-            modifier = Modifier.size(71.dp),
+            modifier = Modifier
+                .size(71.dp)
+                .scale(pressScale),
             contentAlignment = Alignment.Center
         ) {
             // Own Add Story: NO story ring around avatar! Just plain 60dp avatar with + badge
@@ -726,6 +741,14 @@ fun StoryCircleItem(
         )
     }
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.93f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
+        label = "storyCircleTapScale"
+    )
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
@@ -733,11 +756,17 @@ fun StoryCircleItem(
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = null,
                         onClick = onClick,
                         onLongClick = onLongClick
                     )
                 } else {
-                    Modifier.clickable(onClick = onClick)
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
                 }
             )
             .testTag("story_item_${story.id}")
@@ -745,6 +774,7 @@ fun StoryCircleItem(
         Box(
             modifier = Modifier
                 .size(71.dp)
+                .scale(pressScale)
                 .then(
                     if (isUnviewed) {
                         Modifier.border(3.5.dp, unseenBrush, CircleShape)

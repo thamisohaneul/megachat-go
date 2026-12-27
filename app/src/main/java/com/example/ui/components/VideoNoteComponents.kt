@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
@@ -1088,7 +1089,9 @@ fun VideoNoteBubbleRow(
     onWaveOpen: (String) -> Unit = {},
     isSelfChat: Boolean = false,
     fillFullWidth: Boolean = false,
-    isActiveViewOnceSession: Boolean = false
+    isActiveViewOnceSession: Boolean = false,
+    hasReminder: Boolean = false,
+    onReminderIconClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isViewOnce = message.isViewOnce
@@ -1575,6 +1578,17 @@ fun VideoNoteBubbleRow(
                             contentDescription = "Kept message",
                             tint = Color(0xFF5B21B6),
                             modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                    }
+                    if (hasReminder && !message.isViewOnce && !message.isDeleted) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.NotificationsActive,
+                            contentDescription = "Reminder set",
+                            tint = Color(0xFF6D28D9),
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clickable(enabled = onReminderIconClick != null) { onReminderIconClick?.invoke() }
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                     }

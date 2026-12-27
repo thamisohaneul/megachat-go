@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -120,6 +121,7 @@ fun PrivacySettingsScreen(
     unhandledSecurityAlertsCount: Int = 0,
     onOpenSecurityAlerts: () -> Unit = {},
     onOpenChatLockSettings: () -> Unit = {},
+    onSetShowStreaks: ((Boolean) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     var currentSubScreen by remember(initialSubScreen) {
@@ -139,6 +141,7 @@ fun PrivacySettingsScreen(
 
     // Local fallback state when rendered standalone in unit tests
     var localGhostMode by remember(profile.ghostMode) { mutableStateOf(profile.ghostMode) }
+    var localShowStreaks by remember(profile.showStreaks) { mutableStateOf(profile.showStreaks) }
     var localLockedChatPins by remember(profile.lockedChatPins) { mutableStateOf(profile.lockedChatPins) }
     var localProfilePicPrivacy by remember(profile.profilePicPrivacy) {
         mutableStateOf(
@@ -744,6 +747,76 @@ fun PrivacySettingsScreen(
                 onClick = onOpenChatLockSettings,
                 testTag = "privacy_section_chat_lock"
             )
+
+            // 7. Show streaks (saves profiles.show_streaks; hiding flame does not stop backend counting)
+            Surface(
+                color = cardColor,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("privacy_section_show_streaks")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val next = !localShowStreaks
+                            localShowStreaks = next
+                            onSetShowStreaks?.invoke(next)
+                        }
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(SoftPurpleTint),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocalFireDepartment,
+                                contentDescription = "Show streaks",
+                                tint = if (localShowStreaks) DeepPurplePrimary else secondaryTextColor
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Show streaks",
+                                fontFamily = InterFontFamily,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = primaryTextColor
+                            )
+                            Text(
+                                text = "Display streak flames on chats, header, and Chat info. Turning this off hides flames only.",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.5.sp,
+                                color = secondaryTextColor
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = localShowStreaks,
+                        onCheckedChange = {
+                            localShowStreaks = it
+                            onSetShowStreaks?.invoke(it)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = DeepPurplePrimary
+                        ),
+                        modifier = Modifier.testTag("privacy_show_streaks_switch")
+                    )
+                }
+            }
         }
     }
 }
