@@ -1,4 +1,11 @@
 {
+  "redirects": [
+    {
+      "source": "/@:username",
+      "destination": "https://thamisohaneul.github.io/megachat-go/",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     { "source": "/(.*)", "destination": "/index.html" }
   ]
