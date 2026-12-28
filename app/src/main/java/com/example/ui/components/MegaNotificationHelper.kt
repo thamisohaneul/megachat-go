@@ -1150,7 +1150,7 @@ object MegaNotificationHelper {
             !chatId.isNullOrBlank() -> "/chat/$chatId"
             else -> "/"
         }
-        val deepLinkUri = android.net.Uri.parse("https://megachat.app$linkUrlStr")
+        val deepLinkUri = android.net.Uri.parse("https://megachat-go.vercel.app$linkUrlStr")
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -1175,7 +1175,7 @@ object MegaNotificationHelper {
 
         val settingsIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            data = android.net.Uri.parse("https://megachat.app/notifications_settings")
+            data = android.net.Uri.parse("https://megachat-go.vercel.app/notifications_settings")
             putExtra("deep_link", "/notifications_settings")
             putExtra("link_url", "/notifications_settings")
         }
@@ -1649,7 +1649,7 @@ object MegaNotificationHelper {
             !chatId.isNullOrBlank() -> "/chat/$chatId"
             else -> "/"
         }
-        val deepLinkUri = android.net.Uri.parse("https://megachat.app$linkUrlStr")
+        val deepLinkUri = android.net.Uri.parse("https://megachat-go.vercel.app$linkUrlStr")
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -1784,7 +1784,7 @@ object MegaNotificationHelper {
                     val commentPostLink = if (resolvedPostId.isNotBlank()) "/post/$resolvedPostId" else linkUrlStr
                     val commentIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app$commentPostLink")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app$commentPostLink")
                         putExtra("deep_link", commentPostLink)
                         putExtra("link_url", commentPostLink)
                         putExtra("notification_action", "comment")
@@ -1810,7 +1810,7 @@ object MegaNotificationHelper {
                     val postDeepLink = if (resolvedPostId.isNotBlank()) "/post/$resolvedPostId" else if (resolvedTargetId.isNotBlank()) "/post/$resolvedTargetId" else linkUrlStr
                     val viewPostIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app$postDeepLink")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app$postDeepLink")
                         putExtra("deep_link", postDeepLink)
                         putExtra("link_url", postDeepLink)
                         putExtra("notification_action", "view_post")
@@ -1836,7 +1836,7 @@ object MegaNotificationHelper {
                     val waveDeepLink = if (waveId.isNotBlank()) "/wave/$waveId" else linkUrlStr
                     val viewWaveIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app$waveDeepLink")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app$waveDeepLink")
                         putExtra("deep_link", waveDeepLink)
                         putExtra("link_url", waveDeepLink)
                         putExtra("notification_action", "view_wave")
@@ -1861,7 +1861,7 @@ object MegaNotificationHelper {
                 normLabel == "video note" || normLabel == "video_note" || (normLabel.contains("video") && normLabel.contains("note")) -> {
                     val videoNoteIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/video_note/$resolvedVideoTargetId")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/video_note/$resolvedVideoTargetId")
                         putExtra("deep_link", "/video_note/$resolvedVideoTargetId")
                         putExtra("notification_action", "video_note")
                         putExtra("open_video_note", true)
@@ -1915,7 +1915,7 @@ object MegaNotificationHelper {
                 normLabel == "view insight" || normLabel == "view_insight" -> {
                     val insightIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/verification_insight")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/verification_insight")
                         putExtra("deep_link", "/verification_insight")
                         putExtra("link_url", "/verification_insight")
                         putExtra("notification_action", "view_insight")
@@ -1937,7 +1937,7 @@ object MegaNotificationHelper {
                 normLabel == "view profile" || normLabel == "view_profile" -> {
                     val profileIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/profile")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/profile")
                         putExtra("deep_link", "/profile")
                         putExtra("link_url", "/profile")
                         putExtra("notification_action", "view_profile")
@@ -1959,7 +1959,7 @@ object MegaNotificationHelper {
                 normLabel == "renew" || normLabel == "renew_premium" || normLabel == "renew now" -> {
                     val renewIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/renew_premium")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/renew_premium")
                         putExtra("deep_link", "/renew_premium")
                         putExtra("link_url", "/renew_premium")
                         putExtra("notification_action", "renew")
@@ -2083,7 +2083,7 @@ object MegaNotificationHelper {
                 normId == "view_insight" || normTitle == "view insight" || normTitle == "view_insight" -> {
                     val insightIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/verification_insight")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/verification_insight")
                         putExtra("deep_link", "/verification_insight")
                         putExtra("link_url", "/verification_insight")
                         putExtra("notification_action", "view_insight")
@@ -2105,7 +2105,7 @@ object MegaNotificationHelper {
                 normId == "view_profile" || normTitle == "view profile" || normTitle == "view_profile" -> {
                     val profileIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/profile")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/profile")
                         putExtra("deep_link", "/profile")
                         putExtra("link_url", "/profile")
                         putExtra("notification_action", "view_profile")
@@ -2127,7 +2127,7 @@ object MegaNotificationHelper {
                 normId == "renew" || normId == "renew_premium" || normTitle == "renew" || normTitle == "renew_premium" -> {
                     val renewIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/renew_premium")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/renew_premium")
                         putExtra("deep_link", "/renew_premium")
                         putExtra("link_url", "/renew_premium")
                         putExtra("notification_action", "renew")
@@ -2175,7 +2175,7 @@ object MegaNotificationHelper {
                         } else linkUrlStr
                     val viewChatIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app$resolvedChatLink")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app$resolvedChatLink")
                         putExtra("deep_link", resolvedChatLink)
                         putExtra("link_url", resolvedChatLink)
                         putExtra("notification_action", "view_chat")
@@ -2201,7 +2201,7 @@ object MegaNotificationHelper {
                 normId == "view_badge" || normTitle == "view badge" || normTitle == "view_badge" -> {
                     val badgeIntent = Intent(context, MainActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                        data = android.net.Uri.parse("https://megachat.app/badges_claimable")
+                        data = android.net.Uri.parse("https://megachat-go.vercel.app/badges_claimable")
                         putExtra("deep_link", "/badges_claimable")
                         putExtra("link_url", "/badges_claimable")
                         putExtra("notification_action", "view_badge")

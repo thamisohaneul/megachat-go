@@ -18,6 +18,7 @@ import com.example.ui.components.OrganizeChatIntoFoldersDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -249,6 +250,7 @@ fun ChatsScreen(
     onToggleDataSaver: () -> Unit,
     onMarkAllRead: () -> Unit,
     onOpenReminders: () -> Unit = {},
+    onOpenOrbitChooser: (() -> Unit)? = null,
     onSubScreenFullScreenChanged: (Boolean) -> Unit = {},
     onSetChatLockPin: ((String, String, String, String) -> Unit)? = null,
     onBlockPeep: ((String) -> Unit)? = null,
@@ -476,6 +478,7 @@ fun ChatsScreen(
             onToggleMuteStreak = onToggleMuteStreak,
             onClaimBadge = onClaimBadge,
             onOpenStreakSettings = onOpenStreakSettings,
+            onOpenOrbitChooser = onOpenOrbitChooser,
             claimableBadgeForStreak = claimableBadgeForStreak,
             onOpenCreateStory = {
                 if (onOpenCreateStoryScreen != null) {
@@ -515,6 +518,7 @@ private fun ChatsScreenContent(
     onToggleDataSaver: () -> Unit,
     onMarkAllRead: () -> Unit,
     onOpenReminders: () -> Unit = {},
+    onOpenOrbitChooser: (() -> Unit)? = null,
     onSubScreenFullScreenChanged: (Boolean) -> Unit,
     onSetChatLockPin: ((String, String, String, String) -> Unit)?,
     onBlockPeep: ((String) -> Unit)?,
@@ -1284,14 +1288,25 @@ private fun ChatsScreenContent(
             }
         }
 
-        ChatsMegaAiFab(
-            chats = chats,
-            isDarkMode = isDarkMode,
-            onChatClick = onChatClick,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
-        )
+        ) {
+            if (onOpenOrbitChooser != null) {
+                ChatsOrbitSquareFab(
+                    isDataSaverEnabled = isDataSaverEnabled,
+                    onClick = onOpenOrbitChooser
+                )
+            }
+            ChatsMegaAiFab(
+                chats = chats,
+                isDarkMode = isDarkMode,
+                onChatClick = onChatClick
+            )
+        }
     }
 
     if (showRequestsSheet) {
@@ -2626,7 +2641,7 @@ private fun ChatsListArea(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("calls_history_list"),
-                    contentPadding = PaddingValues(bottom = 84.dp)
+                    contentPadding = PaddingValues(bottom = 148.dp)
                 ) {
                     item(key = "calls_folders_header") {
                         ChatsFoldersRow(
@@ -2719,7 +2734,7 @@ private fun ChatsListArea(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("chats_list"),
-                contentPadding = PaddingValues(bottom = 84.dp)
+                contentPadding = PaddingValues(bottom = 148.dp)
             ) {
                 item(key = "chat_folders_header", contentType = "folders_header") {
                     ChatsFoldersRow(
@@ -3241,6 +3256,89 @@ private fun ChatsMegaAiFab(
                 hasStoryRing = false,
                 isGroup = false,
                 isAiBot = megaAiChat?.isAiBot ?: true
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatsOrbitSquareFab(
+    isDataSaverEnabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val animateSpectrum = com.example.orbit.components.rememberOrbitAnimationsEnabled(isDataSaverEnabled)
+    val spectrumColors = remember {
+        listOf(
+            Color(0xFF7C3AED), // Violet
+            Color(0xFF2563EB), // Blue
+            Color(0xFF06B6D4), // Cyan
+            Color(0xFFA855F7), // Purple
+            Color(0xFFEC4899), // Magenta
+            Color(0xFFF97316), // Solar Amber
+            Color(0xFF7C3AED)  // Loop back to Violet
+        )
+    }
+
+    val phase = if (animateSpectrum) {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "orbit_fab_spectrum")
+        val p by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (spectrumColors.size - 1).toFloat(),
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = 4800,
+                    easing = androidx.compose.animation.core.LinearEasing
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+            ),
+            label = "orbit_fab_spectrum_phase"
+        )
+        p
+    } else 0f
+
+    fun sampleSpectrum(offset: Float): Color {
+        val maxIdx = spectrumColors.size - 1
+        var wrapped = (phase + offset) % maxIdx.toFloat()
+        if (wrapped < 0f) wrapped += maxIdx.toFloat()
+        val idx = wrapped.toInt().coerceIn(0, maxIdx - 1)
+        val frac = wrapped - idx
+        return androidx.compose.ui.graphics.lerp(spectrumColors[idx], spectrumColors[idx + 1], frac)
+    }
+
+    val startColor = if (animateSpectrum) sampleSpectrum(0f) else Color(0xFF4C1D95)
+    val midColor = if (animateSpectrum) sampleSpectrum(1.1f) else Color(0xFF6D28D9)
+    val endColor = if (animateSpectrum) sampleSpectrum(2.2f) else Color(0xFF2563EB)
+    val borderColor = if (animateSpectrum) sampleSpectrum(1.6f).copy(alpha = 0.72f) else Color(0xFFA78BFA).copy(alpha = 0.55f)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .size(48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(startColor, midColor, endColor)
+                )
+            )
+            .border(
+                width = 1.2.dp,
+                color = borderColor,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(onClickLabel = "Open Orbit menu", onClick = onClick)
+            .testTag("chats_orbit_fab")
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            com.example.orbit.components.AnimatedOrbitIcon(
+                size = 26.dp,
+                isDataSaverEnabled = isDataSaverEnabled,
+                planetColor = Color.White,
+                ringColor = Color(0xFFF3E8FF),
+                satelliteColor = Color.White,
+                glowColor = midColor.copy(alpha = 0.9f)
             )
         }
     }

@@ -3372,6 +3372,57 @@ fun ProfileScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
+                        var remoteTargetBadgeStates by remember(targetUserId) { mutableStateOf<List<com.example.network.ResolvedBadgeState>>(emptyList()) }
+                        var remoteTargetMainBadgeId by remember(targetUserId) { mutableStateOf<String?>(null) }
+                        var localUserBadgeStates by remember(profile.id) { mutableStateOf<List<com.example.network.ResolvedBadgeState>>(emptyList()) }
+                        var showRemoteShowcaseSheet by remember { mutableStateOf(false) }
+
+                        LaunchedEffect(targetUserId, isViewingPeep, profile.id) {
+                            if (isViewingPeep && targetUserId.isNotBlank()) {
+                                runCatching {
+                                    val rows = com.example.network.BadgesApi.fetchUserBadges(targetUserId)
+                                    val settings = com.example.network.BadgesApi.fetchStreakBadgeSettings(targetUserId)
+                                    val resolvedStates = com.example.network.BadgesApi.resolveBadgeStates(rows, 0)
+                                    remoteTargetBadgeStates = resolvedStates
+                                    remoteTargetMainBadgeId = settings?.main_badge_id
+                                }
+                            } else if (!isViewingPeep && profile.id.isNotBlank()) {
+                                runCatching {
+                                    val rows = com.example.network.BadgesApi.fetchUserBadges(profile.id)
+                                    val resolvedStates = com.example.network.BadgesApi.resolveBadgeStates(rows, 0)
+                                    localUserBadgeStates = resolvedStates
+                                }
+                            }
+                        }
+
+                        val effectiveBadgeStates = if (isViewingPeep) remoteTargetBadgeStates else localUserBadgeStates
+                        val effectiveMainBadgeId = if (isViewingPeep) remoteTargetMainBadgeId else profile.mainBadgeId
+
+                        if (effectiveBadgeStates.any { it.status == com.example.network.BadgeStatus.EARNED }) {
+                            com.example.ui.components.ProfileEarnedBadgesRow(
+                                badgeStates = effectiveBadgeStates,
+                                mainBadgeId = effectiveMainBadgeId,
+                                onOpenShowcase = {
+                                    if (isViewingPeep) {
+                                        showRemoteShowcaseSheet = true
+                                    } else {
+                                        onOpenBadges?.invoke()
+                                    }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                            if (showRemoteShowcaseSheet) {
+                                com.example.ui.components.UserEarnedBadgesShowcaseSheet(
+                                    userName = displayedName,
+                                    badgeStates = effectiveBadgeStates,
+                                    mainBadgeId = effectiveMainBadgeId,
+                                    isDarkMode = profile.isDarkMode,
+                                    onDismiss = { showRemoteShowcaseSheet = false }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+
                         // Interactive Stats Row: Posts | Followers | Following
                         val followersStatValue = (dynamicFollowersCount
                             ?: (if (activePeep?.id == viewedPeep?.id) followersCount else null)

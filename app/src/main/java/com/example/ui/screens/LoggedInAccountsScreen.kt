@@ -464,8 +464,8 @@ fun detectCountryFromDeviceLocation(context: Context): WorldCountry {
 }
 
 /**
- * Composable effect that runs when the app is installed/started to request location permission
- * and automatically select the user's country from device location.
+ * Composable effect that resolves the user's country using already-granted location,
+ * SIM/network country, or default region without prompting for location permission on launch.
  */
 @Composable
 fun AutoSelectCountryFromLocationEffect(
@@ -476,7 +476,7 @@ fun AutoSelectCountryFromLocationEffect(
         context.getSharedPreferences(MegaViewModel.PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    val applyAutoDetectedCountry: () -> Unit = {
+    LaunchedEffect(Unit) {
         val manuallyChosen = prefs.getBoolean("country_manually_selected", false)
         if (!manuallyChosen) {
             val detected = detectCountryFromDeviceLocation(context)
@@ -486,38 +486,6 @@ fun AutoSelectCountryFromLocationEffect(
                 .putBoolean("country_auto_detected_on_install", true)
                 .apply()
             onCountryAutoSelected(detected)
-        }
-    }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        applyAutoDetectedCountry()
-    }
-
-    LaunchedEffect(Unit) {
-        val hasFine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
-        // Immediately apply location-based selection on install, and request permission if needed
-        applyAutoDetectedCountry()
-        val alreadyRequested = prefs.getBoolean("location_permission_requested_on_install", false)
-        if (!hasFine && !hasCoarse && !alreadyRequested) {
-            prefs.edit().putBoolean("location_permission_requested_on_install", true).apply()
-            runCatching {
-                permissionLauncher.launch(
-                    arrayOf(
-                        Manifest.permission.ACCESS_FINE_LOCATION,
-                        Manifest.permission.ACCESS_COARSE_LOCATION
-                    )
-                )
-            }
         }
     }
 }

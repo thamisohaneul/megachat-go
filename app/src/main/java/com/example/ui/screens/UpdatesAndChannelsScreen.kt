@@ -10504,7 +10504,7 @@ fun ShareWaveFullScreen(
     val textColor = if (isDarkMode) Color.White else Color(0xFF111827)
     val subtleColor = if (isDarkMode) Color(0xFFA59AB8) else Color(0xFF6B7280)
 
-    val waveLink = "https://mc.megachat.go/wave/${wave.id}"
+    val waveLink = "https://megachat-go.vercel.app/wave/${wave.id}"
 
     var showShareToPeepsSheet by remember { mutableStateOf(false) }
     var shareSearchQuery by remember { mutableStateOf("") }
@@ -11038,7 +11038,7 @@ fun ShareWaveFullScreen(
                             val targetChatId = peep.linkedChatId.ifBlank { "chat_${peep.handle.removePrefix("@")}" }
                             viewModel?.sendMessage(
                                 chatId = targetChatId,
-                                text = "🌊 Join this Wave: ${wave.name}\nhttps://mc.megachat.go/wave/${wave.id}"
+                                text = "🌊 Join this Wave: ${wave.name}\nhttps://megachat-go.vercel.app/wave/${wave.id}"
                             )
                         }
                         Toast.makeText(

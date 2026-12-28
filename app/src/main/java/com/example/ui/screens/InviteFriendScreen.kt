@@ -111,7 +111,7 @@ fun InviteFriendScreen(
         buildLoggedAccountShareLink(profile)
     }
     val inviteShareText = remember(userLink) {
-        "Join me on MegaChat Go! Download: $userLink"
+        "Join me on MegaChat Go!\nProfile: $userLink\nDownload: https://thamisohaneul.github.io/megachat-go/"
     }
 
     var copiedBanner by remember { mutableStateOf(false) }

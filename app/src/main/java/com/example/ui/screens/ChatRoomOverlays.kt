@@ -6153,7 +6153,8 @@ fun FullScreenPeepProfileDetailScreen(
     isBlockedByMe: Boolean = false,
     onDeleteChat: (() -> Unit)? = null,
     onOpenStreakSettings: (() -> Unit)? = null,
-    deletedAtMs: Long = 0L
+    deletedAtMs: Long = 0L,
+    onStartOrbit: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onClose)
     var showOptionsMenu by remember { mutableStateOf(false) }
@@ -7590,6 +7591,10 @@ fun FullScreenPeepProfileDetailScreen(
                     com.example.ui.components.ChatInfoActionsRow(
                         palette = palette,
                         showCallButtons = !isMegaAi && !isSelfAccount,
+                        onOrbit = if (!isMegaAi && !isSelfAccount && !chat.isGroup && onStartOrbit != null) {
+                            { runGuarded { onStartOrbit() } }
+                        } else null,
+                        isDataSaverEnabled = userProfile.isDataSaverEnabled,
                         onChat = {
                             runGuarded { onMessage() }
                         },

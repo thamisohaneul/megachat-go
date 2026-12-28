@@ -151,6 +151,7 @@ fun SettingsScreen(
     onOfficialProfileUpdated: (com.example.network.OfficialProfile) -> Unit = {},
     onOfficialSettingsUpdated: (com.example.network.OfficialSettings) -> Unit = {},
     onOpenOfficialChat: (() -> Unit)? = null,
+    onOpenOrbitSettings: (() -> Unit)? = null,
     onChangePassword: () -> Unit = {},
     onBack: () -> Unit
 ) {
@@ -839,6 +840,27 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (onOpenOrbitSettings != null) {
+                        WhatsAppStyleSettingsRow(
+                            title = "Orbit",
+                            subtitle = "Defaults, alerts & My Orbits",
+                            badgeColor = BadgeDeepIndigo,
+                            iconContent = {
+                                com.example.orbit.components.AnimatedOrbitIcon(
+                                    size = 24.dp,
+                                    isDataSaverEnabled = profile.isDataSaverEnabled,
+                                    planetColor = Color.White,
+                                    ringColor = Color(0xFFE9D5FF),
+                                    satelliteColor = Color.White,
+                                    glowColor = Color(0xFFC4B5FD)
+                                )
+                            },
+                            onClick = onOpenOrbitSettings,
+                            testTag = "settings_row_orbit"
+                        )
+                        SettingsRowDivider(dividerColor)
+                    }
+
                     WhatsAppStyleSettingsRow(
                         title = s.notificationsTitle,
                         subtitle = s.notificationsSubtitle,

@@ -67,12 +67,14 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -270,10 +272,21 @@ fun LiveOptionsBottomSheet(
 fun LivesScreen(
     liveStreams: List<LiveStreamRow>,
     isDarkMode: Boolean = false,
+    openOrbits: List<com.example.orbit.OrbitLiveOpenItem> = emptyList(),
+    isLoadingOpenOrbits: Boolean = false,
+    isDataSaverEnabled: Boolean = false,
+    onJoinOpenOrbit: ((com.example.orbit.OrbitLiveOpenItem) -> Unit)? = null,
+    onRefreshOpenOrbits: (() -> Unit)? = null,
     onClose: () -> Unit,
     onSelectLive: (LiveStreamRow) -> Unit
 ) {
     BackHandler(onBack = onClose)
+
+    // Defense-in-depth: strictly Open & Live Orbits only (never Private)
+    val publicLiveOrbits = remember(openOrbits) {
+        openOrbits.filter { !it.room.isPrivate && it.room.isLive }
+    }
+    var selectedLivesTab by remember { mutableIntStateOf(0) } // 0 = Live Streams, 1 = Join Open Orbits
 
     val bgBrush = if (isDarkMode) {
         Brush.verticalGradient(listOf(Color(0xFF170D2E), Color(0xFF0E081C)))
@@ -316,39 +329,250 @@ fun LivesScreen(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Lives",
+                    text = if (selectedLivesTab == 1) "Open Orbits" else "Lives",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = textColor,
                     modifier = Modifier.weight(1f)
                 )
+                if (selectedLivesTab == 1) {
+                    if (onRefreshOpenOrbits != null) {
+                        IconButton(
+                            onClick = onRefreshOpenOrbits,
+                            modifier = Modifier.testTag("lives_open_orbits_refresh")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh Open Orbits",
+                                tint = DeepPurplePrimary
+                            )
+                        }
+                    }
+                    Surface(
+                        color = DeepPurplePrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, DeepPurplePrimary.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(DeepPurplePrimary)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${publicLiveOrbits.size} open",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DeepPurplePrimary
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = LiveRed.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, LiveRed.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(LiveRed)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${liveStreams.size} live",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = LiveRed
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Segmented Pill Switch: Live Streams | Join Open Orbits
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                val streamsSelected = selectedLivesTab == 0
                 Surface(
-                    color = LiveRed.copy(alpha = 0.14f),
+                    onClick = { selectedLivesTab = 0 },
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, LiveRed.copy(alpha = 0.45f))
+                    color = if (streamsSelected) DeepPurplePrimary else cardBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (streamsSelected) DeepPurplePrimary else DeepPurplePrimary.copy(alpha = if (isDarkMode) 0.35f else 0.18f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("lives_tab_streams")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(LiveRed)
+                        Icon(
+                            imageVector = Icons.Filled.LiveTv,
+                            contentDescription = null,
+                            tint = if (streamsSelected) Color.White else DeepPurplePrimary,
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "${liveStreams.size} live",
-                            fontSize = 12.sp,
+                            text = "Live Streams",
+                            color = if (streamsSelected) Color.White else textColor,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            color = LiveRed
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val orbitsSelected = selectedLivesTab == 1
+                Surface(
+                    onClick = {
+                        selectedLivesTab = 1
+                        onRefreshOpenOrbits?.invoke()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(
+                        1.dp,
+                        if (orbitsSelected) Color(0xFFA78BFA) else DeepPurplePrimary.copy(alpha = if (isDarkMode) 0.35f else 0.18f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (orbitsSelected) {
+                                Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF2563EB)))
+                            } else {
+                                Brush.horizontalGradient(listOf(cardBg, cardBg))
+                            }
+                        )
+                        .testTag("lives_tab_open_orbits")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        com.example.orbit.components.AnimatedOrbitIcon(
+                            size = 18.dp,
+                            planetColor = if (orbitsSelected) Color.White else DeepPurplePrimary,
+                            ringColor = if (orbitsSelected) Color(0xFFE9D5FF) else Color(0xFFA78BFA),
+                            satelliteColor = if (orbitsSelected) Color.White else Color(0xFF2563EB),
+                            glowColor = Color(0xFFA78BFA),
+                            isDataSaverEnabled = isDataSaverEnabled
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (publicLiveOrbits.isNotEmpty()) {
+                                "Join Open Orbits (${publicLiveOrbits.size})"
+                            } else {
+                                "Join Open Orbits"
+                            },
+                            color = if (orbitsSelected) Color.White else textColor,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
 
-            if (liveStreams.isEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (selectedLivesTab == 1) {
+                // Join Open Orbits view (strictly Open Live Orbits — never Private)
+                when {
+                    isLoadingOpenOrbits && publicLiveOrbits.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = DeepPurplePrimary)
+                        }
+                    }
+                    publicLiveOrbits.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Surface(
+                                    color = DeepPurplePrimary.copy(alpha = 0.14f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(80.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        com.example.orbit.components.AnimatedOrbitIcon(
+                                            size = 42.dp,
+                                            planetColor = DeepPurplePrimary,
+                                            ringColor = Color(0xFFA78BFA),
+                                            satelliteColor = Color(0xFF2563EB),
+                                            glowColor = Color(0xFFA78BFA),
+                                            isDataSaverEnabled = isDataSaverEnabled
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    text = "No Open Orbits live right now",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = textColor,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "When hosts start a public Open Orbit, you can join right from here. Private Orbits are never listed publicly.",
+                                    fontSize = 13.5.sp,
+                                    color = subTextColor,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("lives_open_orbits_list")
+                        ) {
+                            items(publicLiveOrbits, key = { it.room.id }) { orbitItem ->
+                                com.example.orbit.components.OrbitLiveOpenRowCard(
+                                    item = orbitItem,
+                                    isDarkMode = isDarkMode,
+                                    isDataSaverEnabled = isDataSaverEnabled,
+                                    onJoin = { chosen -> onJoinOpenOrbit?.invoke(chosen) },
+                                    showJoinButton = true
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (liveStreams.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -384,6 +608,48 @@ fun LivesScreen(
                             color = subTextColor,
                             textAlign = TextAlign.Center
                         )
+                        if (publicLiveOrbits.isNotEmpty() || onJoinOpenOrbit != null) {
+                            Spacer(modifier = Modifier.height(18.dp))
+                            Surface(
+                                onClick = {
+                                    selectedLivesTab = 1
+                                    onRefreshOpenOrbits?.invoke()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF2563EB)))
+                                    )
+                                    .testTag("lives_empty_join_open_orbits_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp)
+                                ) {
+                                    com.example.orbit.components.AnimatedOrbitIcon(
+                                        size = 20.dp,
+                                        planetColor = Color.White,
+                                        ringColor = Color(0xFFE9D5FF),
+                                        satelliteColor = Color.White,
+                                        glowColor = Color(0xFFC4B5FD),
+                                        isDataSaverEnabled = isDataSaverEnabled
+                                    )
+                                    Text(
+                                        text = if (publicLiveOrbits.isNotEmpty()) {
+                                            "Join Open Orbits (${publicLiveOrbits.size})"
+                                        } else {
+                                            "Join Open Orbits"
+                                        },
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {

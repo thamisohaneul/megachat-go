@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,6 +85,54 @@ import com.example.ui.theme.WarningAmber
 private val LoggedOutChipBgLight = Color(0xFFF3F4F6)
 private val LoggedOutChipFg = Color(0xFFB91C1C)
 
+@Composable
+fun SessionLocationExplanationDialog(
+    onContinue: () -> Unit,
+    onNotNow: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onNotNow,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.LocationOn,
+                contentDescription = null,
+                tint = DeepPurplePrimary
+            )
+        },
+        title = {
+            Text(
+                text = "Confirm your town for login security",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "Allow foreground location once so your logged-in device shows your town and country (for example, Serowe, Botswana) instead of an approximate IP city. Your location is only checked while the app is open and is never tracked in the background."
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onContinue,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DeepPurplePrimary,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier.testTag("session_location_continue_button")
+            ) {
+                Text("Continue")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onNotNow,
+                modifier = Modifier.testTag("session_location_not_now_button")
+            ) {
+                Text("Not now")
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SecurityAlertsScreen(
@@ -90,6 +142,7 @@ fun SecurityAlertsScreen(
     isRefreshing: Boolean,
     highlightAlertId: String? = null,
     onRefresh: () -> Unit,
+    onSyncLocationAfterPermission: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onOpenGuide: () -> Unit,
     onChangePassword: () -> Unit,
@@ -98,6 +151,7 @@ fun SecurityAlertsScreen(
 ) {
     BackHandler { onBack() }
 
+    val context = LocalContext.current
     val isDark = LocalIsDarkTheme.current
     val bgColor = MaterialTheme.colorScheme.background
     val cardBg = if (isDark) Color(0xFF1A0B2E) else Color.White
@@ -108,17 +162,38 @@ fun SecurityAlertsScreen(
     var pendingLogoutSession by remember { mutableStateOf<DeviceSessionRow?>(null) }
     var pendingLogoutAlert by remember { mutableStateOf<SecurityAlertRow?>(null) }
     var showUnknownLoggedOutDialog by remember { mutableStateOf(false) }
+    var showLocationExplanationDialog by remember { mutableStateOf(false) }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            SecurityAuthApi.hasLocationPermission(context)
+        onSyncLocationAfterPermission(granted)
+    }
 
     LaunchedEffect(Unit) {
         onRefresh()
+        if (SecurityAuthApi.hasLocationPermission(context)) {
+            onSyncLocationAfterPermission(true)
+        } else if (!SecurityAuthApi.wasSessionLocationPromptShown(context)) {
+            showLocationExplanationDialog = true
+        } else {
+            onSyncLocationAfterPermission(false)
+        }
     }
 
     val activeSessions = remember(sessions) {
-        sessions.filter { !it.is_revoked }
+        SecurityAuthApi.filterVisibleDeviceSessions(sessions)
     }
     val hasUntrustedOrUnknownDevice = remember(activeSessions, alerts, currentDeviceId) {
         activeSessions.any { !it.is_trusted && it.device_id != currentDeviceId } ||
-            alerts.any { it.isUnhandled && it.device_id != currentDeviceId }
+            alerts.any {
+                it.isUnhandled &&
+                    it.device_id != currentDeviceId &&
+                    !SecurityAuthApi.isHiddenEmulatorModel(it.device_model)
+            }
     }
     val sessionById = remember(sessions) { sessions.associateBy { it.id } }
     val sessionByDeviceId = remember(sessions) { sessions.groupBy { it.device_id }.mapValues { it.value.first() } }
@@ -409,10 +484,12 @@ fun SecurityAlertsScreen(
                     }
                 } else {
                     items(activeSessions, key = { it.id.ifBlank { it.device_id } }) { session ->
-                        val isCurrent = session.device_id == currentDeviceId
+                        val isThisDevice = !currentDeviceId.isBlank() && session.device_id == currentDeviceId
+                        val showCurrentBadge = SecurityAuthApi.isCurrentDeviceSession(session, currentDeviceId)
                         ActiveDeviceSessionCard(
                             session = session,
-                            isCurrentDevice = isCurrent,
+                            isCurrentDevice = isThisDevice,
+                            showCurrentDeviceBadge = showCurrentBadge,
                             isDark = isDark,
                             cardBg = cardBg,
                             borderColor = borderColor,
@@ -429,11 +506,32 @@ fun SecurityAlertsScreen(
         }
     }
 
+    if (showLocationExplanationDialog) {
+        SessionLocationExplanationDialog(
+            onContinue = {
+                showLocationExplanationDialog = false
+                SecurityAuthApi.markSessionLocationPromptShown(context)
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                    )
+                )
+            },
+            onNotNow = {
+                showLocationExplanationDialog = false
+                SecurityAuthApi.markSessionLocationPromptShown(context)
+                onSyncLocationAfterPermission(false)
+            }
+        )
+    }
+
     // Confirm Logout Dialog
     if (pendingLogoutSession != null || pendingLogoutAlert != null) {
-        val targetDeviceName = SecurityAuthApi.buildDeviceDisplayTitle(
-            pendingLogoutSession?.device_name ?: pendingLogoutAlert?.device_name,
-            pendingLogoutSession?.device_model ?: pendingLogoutAlert?.device_model
+        val targetDeviceName = SecurityAuthApi.buildSessionDeviceTitle(
+            deviceBrand = pendingLogoutSession?.device_brand ?: pendingLogoutAlert?.device_brand,
+            deviceModel = pendingLogoutSession?.device_model ?: pendingLogoutAlert?.device_model,
+            deviceName = pendingLogoutSession?.device_name ?: pendingLogoutAlert?.device_name
         )
         val wasUnknown = pendingLogoutSession?.let { !it.is_trusted }
             ?: (pendingLogoutAlert?.isUnhandled == true)
@@ -561,9 +659,21 @@ private fun SecurityAlertCard(
     val title = if (isPasswordChanged) {
         "Password changed"
     } else {
-        SecurityAuthApi.buildDeviceDisplayTitle(alert.device_name, alert.device_model)
+        SecurityAuthApi.buildSessionDeviceTitle(
+            deviceBrand = linkedSession?.device_brand ?: alert.device_brand,
+            deviceModel = linkedSession?.device_model ?: alert.device_model,
+            deviceName = alert.device_name ?: linkedSession?.device_name
+        )
     }
-    val locationText = SecurityAuthApi.safeLocationLabel(alert.location ?: linkedSession?.location)
+    val locationText = linkedSession?.let { SecurityAuthApi.formatSessionLocation(it) }
+        ?.takeIf { it != "Unknown location" }
+        ?: listOfNotNull(
+            alert.current_city?.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
+                ?: alert.city?.takeIf { it.isNotBlank() && !it.equals("unknown", true) },
+            alert.current_country?.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
+                ?: alert.country?.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
+        ).joinToString(", ").takeIf { it.isNotBlank() }
+        ?: SecurityAuthApi.safeLocationLabel(alert.location)
     val timeText = SecurityAuthApi.formatDateTimeLabel(alert.created_at)
 
     val (chipText, chipBg, chipFg) = when {
@@ -715,13 +825,18 @@ private fun SecurityAlertCard(
 private fun ActiveDeviceSessionCard(
     session: DeviceSessionRow,
     isCurrentDevice: Boolean,
+    showCurrentDeviceBadge: Boolean,
     isDark: Boolean,
     cardBg: Color,
     borderColor: Color,
     onLogoutClick: () -> Unit
 ) {
-    val deviceTitle = SecurityAuthApi.buildDeviceDisplayTitle(session.device_name, session.device_model)
-    val locationText = SecurityAuthApi.safeLocationLabel(session.location)
+    val deviceTitle = SecurityAuthApi.buildSessionDeviceTitle(
+        deviceBrand = session.device_brand,
+        deviceModel = session.device_model,
+        deviceName = session.device_name
+    )
+    val locationText = SecurityAuthApi.formatSessionLocation(session)
     val lastSeen = SecurityAuthApi.formatLastSeen(session.last_seen_at ?: session.created_at)
 
     Surface(
@@ -748,14 +863,31 @@ private fun ActiveDeviceSessionCard(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text(
-                            text = if (isCurrentDevice) "$deviceTitle (This device)" else deviceTitle,
+                            text = deviceTitle,
                             color = MaterialTheme.colorScheme.onBackground,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
+                        if (showCurrentDeviceBadge) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isDark) Color(0xFF1F3B2E) else Color(0xFFDCFCE7)
+                            ) {
+                                Text(
+                                    text = "Current device",
+                                    color = if (isDark) Color(0xFF86EFAC) else Color(0xFF166534),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         if (session.is_trusted) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),

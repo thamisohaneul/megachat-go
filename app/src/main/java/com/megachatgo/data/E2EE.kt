@@ -197,11 +197,45 @@ class EncryptedPrefs(context: Context) {
         prefs.edit().putString(key, value).apply()
     }
 
+    fun saveSync(key: String, value: String) {
+        prefs.edit().putString(key, value).commit()
+    }
+
     fun get(key: String): String? {
         return prefs.getString(key, null)
     }
 
     fun remove(key: String) {
         prefs.edit().remove(key).apply()
+    }
+
+    fun removeSync(key: String) {
+        prefs.edit().remove(key).commit()
+    }
+
+    fun clearAccountCredentialsAndKeysSync(userId: String) {
+        val cleanUid = userId.trim()
+        val editor = prefs.edit()
+            .remove("auth_access_token")
+            .remove("auth_refresh_token")
+            .remove("auth_expires_at_ms")
+            .remove("auth_user_id")
+            .remove("auth_user_email")
+            .remove("current_uid")
+            .remove("current_username")
+            .remove("current_email")
+            .remove("e2ee_private_key")
+            .remove("e2ee_public_key")
+            .remove("my_public_key")
+        if (cleanUid.isNotBlank()) {
+            editor.remove("auth_access_token_$cleanUid")
+                .remove("auth_refresh_token_$cleanUid")
+                .remove("auth_expires_at_ms_$cleanUid")
+                .remove("auth_user_email_$cleanUid")
+                .remove("e2ee_private_key_$cleanUid")
+                .remove("e2ee_public_key_$cleanUid")
+                .remove("my_public_key_$cleanUid")
+        }
+        editor.commit()
     }
 }

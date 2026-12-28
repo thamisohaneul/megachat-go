@@ -163,19 +163,21 @@ object ProfileQrCodeHelper {
             return buildProfileQrLink(fallbackUsername)
         }
         val lower = trimmed.lowercase()
-        val domainMarker = listOf(
-            "megachatgo.vercel.app/",
-            "megachat-go.vercel.app/",
-            "megachat.app/"
-        ).firstOrNull { lower.contains(it) }
-        if (domainMarker != null) {
-            val idx = lower.indexOf(domainMarker) + domainMarker.length
+        if (lower.contains("megachat-go.vercel.app/")) {
+            val idx = lower.indexOf("megachat-go.vercel.app/") + "megachat-go.vercel.app/".length
             val rawTail = trimmed.substring(idx).substringBefore("?").substringBefore("/").trim()
             val cleanUser = rawTail.trimStart('@').trim()
             return if (cleanUser.isNotBlank()) {
                 "${QR_HOST_PREFIX}@$cleanUser"
             } else {
                 buildProfileQrLink(fallbackUsername)
+            }
+        }
+        val legacyAtMatch = Regex("""^https?://[^/]+/@+([A-Za-z0-9_.-]+)""", RegexOption.IGNORE_CASE).find(trimmed)
+        if (legacyAtMatch != null && lower.contains("megachat")) {
+            val cleanUser = legacyAtMatch.groupValues.getOrNull(1).orEmpty().trim()
+            if (cleanUser.isNotBlank()) {
+                return "${QR_HOST_PREFIX}@$cleanUser"
             }
         }
         return if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
@@ -259,15 +261,6 @@ object ProfileQrCodeHelper {
         var username: String? = null
 
         when {
-            lower.contains("megachatgo.vercel.app/") -> {
-                val idx = lower.indexOf("megachatgo.vercel.app/") + "megachatgo.vercel.app/".length
-                username = qr.substring(idx)
-                    .substringBefore("?")
-                    .substringBefore("#")
-                    .substringBefore("/")
-                    .trim()
-                    .trimStart('@')
-            }
             lower.contains("megachat-go.vercel.app/") -> {
                 val idx = lower.indexOf("megachat-go.vercel.app/") + "megachat-go.vercel.app/".length
                 username = qr.substring(idx)
@@ -277,16 +270,7 @@ object ProfileQrCodeHelper {
                     .trim()
                     .trimStart('@')
             }
-            lower.contains("megachat.app/@") -> {
-                val idx = lower.indexOf("megachat.app/@") + "megachat.app/@".length
-                username = qr.substring(idx)
-                    .substringBefore("?")
-                    .substringBefore("#")
-                    .substringBefore("/")
-                    .trim()
-                    .trimStart('@')
-            }
-            lower.startsWith("megachat://profile/") || lower.startsWith("megachatgo://profile/") -> {
+            lower.startsWith("megachat://profile/") || lower.startsWith("megachatgo://profile/") || lower.startsWith("megachat-go://profile/") -> {
                 val rawTarget = qr.substringAfter("profile/")
                     .substringBefore("?")
                     .substringBefore("/")
@@ -296,12 +280,6 @@ object ProfileQrCodeHelper {
                 } else {
                     userId = rawTarget
                 }
-            }
-            lower.startsWith("https://megachatgo.app/u/") -> {
-                userId = qr.substring("https://megachatgo.app/u/".length)
-                    .substringBefore("?")
-                    .substringBefore("/")
-                    .trim()
             }
             qr.startsWith("@") -> {
                 val candidate = qr.trimStart('@')

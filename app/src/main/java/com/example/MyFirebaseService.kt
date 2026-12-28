@@ -494,9 +494,9 @@ class MyFirebaseService : FirebaseMessagingService() {
             // Notification BODY tap -> Open Wave screen (and highlight post if wave_mention or post_id exists)
             val bodyDeepLink = if (isWaveMention && wavePostId.isNotBlank()) "/wave/$waveId#post=$wavePostId" else "/wave/$waveId"
             val bodyUri = if (isWaveMention && wavePostId.isNotBlank()) {
-                android.net.Uri.parse("https://megachat.app/wave/$waveId?post_id=$wavePostId")
+                android.net.Uri.parse("https://megachat-go.vercel.app/wave/$waveId?post_id=$wavePostId")
             } else {
-                android.net.Uri.parse("https://megachat.app/wave/$waveId")
+                android.net.Uri.parse("https://megachat-go.vercel.app/wave/$waveId")
             }
             val bodyIntent = Intent(applicationContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -540,7 +540,7 @@ class MyFirebaseService : FirebaseMessagingService() {
             // Button 2: [View Wave] -> Open Wave screen for data.wave_id and scroll to + highlight data.post_id
             val viewWaveActionIntent = Intent(applicationContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                data = android.net.Uri.parse("https://megachat.app/wave/$waveId?post_id=$wavePostId")
+                data = android.net.Uri.parse("https://megachat-go.vercel.app/wave/$waveId?post_id=$wavePostId")
                 putExtra("deep_link", "/wave/$waveId#post=$wavePostId")
                 putExtra("wave_id", waveId)
                 putExtra("post_id", wavePostId)

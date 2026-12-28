@@ -263,8 +263,8 @@ fun buildHighlightedPostText(
             emitClickableCombinedTag = true
         )
     }
-    val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
-    val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:go)?://[^\s]+|megachat\.app/[^\s]+|megachat-go\.vercel\.app/[^\s]+|megachatgo\.vercel\.app/[^\s]+|megachat\.go/[^\s]+|mc\.megachat\.go/[^\s]+|mc\.lyno/[^\s]+|/(?:post|user|profile|wave|join|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_.]+)""")
+    val urlRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:-?go)?://[^\s]+|megachat-go\.vercel\.app/[^\s]+|thamisohaneul\.github\.io/megachat-go/orbit[^\s]*|/(?:post|user|profile|wave|join|live|orbit|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+)""")
+    val tokenRegex = Regex("""(https?://[^\s]+|www\.[^\s]+|megachat(?:-?go)?://[^\s]+|megachat-go\.vercel\.app/[^\s]+|thamisohaneul\.github\.io/megachat-go/orbit[^\s]*|/(?:post|user|profile|wave|join|live|orbit|story|chat|messages|p|s|share)/[^\s]+|/@[A-Za-z0-9_.]+|@[A-Za-z0-9_.]+|#[A-Za-z0-9_.]+)""")
 
     return buildAnnotatedString {
         var lastIndex = 0
@@ -1723,6 +1723,9 @@ fun MegaSearchScreen(
     userProfile: UserProfileState = UserProfileState(),
     postComments: Map<String, List<PostCommentItem>> = emptyMap(),
     activeLiveStreams: List<LiveStreamRow> = emptyList(),
+    liveOpenOrbits: List<com.example.orbit.OrbitLiveOpenItem> = emptyList(),
+    isDataSaverEnabled: Boolean = false,
+    onJoinLiveOrbit: ((com.example.orbit.OrbitLiveOpenItem) -> Unit)? = null,
     deletedAccountIds: Set<String> = emptySet(),
     followsPairs: List<Pair<String, String>> = emptyList(),
     channels: List<ChannelEntity> = emptyList(),
@@ -2261,6 +2264,80 @@ fun MegaSearchScreen(
                                 textAlign = TextAlign.Center
                             )
                         }
+                    }
+                }
+            }
+            HorizontalDivider(thickness = 0.6.dp, color = rowDividerColor)
+        }
+
+        val displayedLiveOpenOrbits = remember(liveOpenOrbits, searchQuery) {
+            val publicLive = liveOpenOrbits.filter { !it.room.isPrivate && it.room.isLive }
+            if (searchQuery.isBlank()) publicLive
+            else publicLive.filter {
+                it.room.title.contains(searchQuery, ignoreCase = true) ||
+                    it.room.mode.contains(searchQuery, ignoreCase = true)
+            }
+        }
+        if (displayedLiveOpenOrbits.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("search_live_orbits_section"),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    com.example.orbit.components.AnimatedOrbitIcon(
+                        size = 18.dp,
+                        planetColor = Color(0xFF7C3AED),
+                        ringColor = Color(0xFFA78BFA),
+                        satelliteColor = Color(0xFF2563EB),
+                        glowColor = Color(0xFFA78BFA),
+                        isDataSaverEnabled = isDataSaverEnabled
+                    )
+                    Text(
+                        text = "Live Orbits",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = primaryTextColor,
+                        fontFamily = InterFontFamily,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF7C3AED).copy(alpha = if (isDark) 0.25f else 0.12f)
+                    ) {
+                        Text(
+                            text = "${displayedLiveOpenOrbits.size} live",
+                            color = if (isDark) Color(0xFFE9D5FF) else Color(0xFF6D28D9),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_live_orbits_column")
+                ) {
+                    displayedLiveOpenOrbits.forEach { orbitItem ->
+                        com.example.orbit.components.OrbitLiveOpenRowCard(
+                            item = orbitItem,
+                            isDarkMode = isDark,
+                            isDataSaverEnabled = isDataSaverEnabled,
+                            onJoin = { chosen ->
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onJoinLiveOrbit?.invoke(chosen)
+                            },
+                            showJoinButton = true
+                        )
                     }
                 }
             }

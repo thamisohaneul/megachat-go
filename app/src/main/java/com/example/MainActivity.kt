@@ -266,6 +266,13 @@ object MegaNavRoutes {
     const val ROUTE_BADGES = "badges"
     const val ROUTE_BADGES_CLAIMABLE = "badges_claimable"
     const val ROUTE_REMINDERS = "reminders"
+    const val ROUTE_ORBIT_CREATE = "orbit_create"
+    const val ROUTE_ORBIT_JOIN = "orbit_join"
+    const val ROUTE_ORBIT_ROOM = "orbit_room"
+    const val ROUTE_ORBIT_SETTINGS = "orbit_settings"
+    const val ROUTE_ORBIT_MY_ORBITS = "orbit_my_orbits"
+    const val ROUTE_ORBIT_SUMMARY = "orbit_summary"
+    const val ROUTE_ORBIT_REPLAY = "orbit_replay"
 
     fun chatRoomRoute(chatId: String): String = "chat/$chatId"
     fun peepProfileRoute(peepId: String): String = "peep_profile/$peepId"
@@ -556,7 +563,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 megaViewModel.triggerOpenBackupProgress()
                 null
             }
-            else -> rawInitialDeepLink
+            else -> {
+                if (rawInitialDeepLink?.startsWith("unhandled_path:") == true) {
+                    val unhandledPath = rawInitialDeepLink.removePrefix("unhandled_path:").ifBlank { "/" }
+                    android.util.Log.w("DeepLink", "Unhandled https/app link path on cold start: $unhandledPath")
+                    megaViewModel.showToast("This link path is not handled in the app ($unhandledPath)")
+                    null
+                } else {
+                    rawInitialDeepLink
+                }
+            }
         }
         megaViewModel.handleIncomingCallIntent(intent)
         megaViewModel.handleIncomingLiveIntent(intent)
@@ -564,7 +580,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         megaViewModel.handleReminderNotificationIntent(intent)
 
         setContent {
-            MegaChatGoApp(megaViewModel = megaViewModel, initialDeepLink = initialDeepLink ?: "")
+            MegaChatGoApp(
+                megaViewModel = megaViewModel,
+                initialDeepLink = initialDeepLink ?: "",
+                warmDeepLinkSignal = warmDeepLinkSignal.value
+            )
         }
 
         // Create channel for status panel
@@ -572,136 +592,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    fun extractDeepLinkFromIntent(intent: android.content.Intent?): String? {
-        intent?.getStringExtra("megachat_deep_link")?.let { if (it.isNotBlank()) return it }
-        intent?.getStringExtra("deep_link")?.let { if (it.isNotBlank()) return it }
-        intent?.getStringExtra("link_url")?.let { if (it.isNotBlank()) return it }
-        intent?.getStringExtra("linkUrl")?.let { if (it.isNotBlank()) return it }
-        intent?.data?.let { uri ->
-            val postIdParam = uri.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
-                ?: uri.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
-            if (uri.scheme.equals("megachat", ignoreCase = true)) {
-                val host = uri.host.orEmpty()
-                val path = uri.path.orEmpty()
-                val base = "/$host$path".replace("//", "/")
-                return if (!postIdParam.isNullOrBlank() && (base.startsWith("/wave/") || base.startsWith("/join/"))) {
-                    "$base#post=$postIdParam"
-                } else base
-            }
-            val path = uri.path
-            if (!path.isNullOrBlank()) {
-                return if (!postIdParam.isNullOrBlank() && (path.startsWith("/wave/") || path.startsWith("/join/"))) {
-                    "$path#post=$postIdParam"
-                } else path
-            }
-        }
-        return null
-    }
+    fun extractDeepLinkFromIntent(intent: android.content.Intent?): String? =
+        extractDeepLinkStringFromIntent(intent)
 
-    private fun parseIntentToInternalLink(intent: android.content.Intent?): String? {
-        val rawPath = extractDeepLinkFromIntent(intent)?.trim().orEmpty()
-        if (rawPath.isBlank() || rawPath == "/") {
-            val extraWaveId = (intent?.getStringExtra("wave_id") ?: intent?.getStringExtra("waveId"))?.trim().orEmpty()
-            if (extraWaveId.isNotBlank()) {
-                val notifAction = intent?.getStringExtra("notification_action").orEmpty().trim()
-                val extraPostId = if (notifAction.equals("view_wave", ignoreCase = true)) {
-                    (intent?.getStringExtra("post_id") ?: intent?.getStringExtra("postId"))?.trim().orEmpty()
-                } else ""
-                return if (extraPostId.isNotBlank()) "/wave/$extraWaveId#post=$extraPostId" else "/wave/$extraWaveId"
+    internal fun parseIntentToInternalLink(intent: android.content.Intent?): String? =
+        resolveIntentToInternalLink(
+            intent = intent,
+            resolveFallbackChat = {
+                resolveNotificationChatFallbackLink(
+                    intent = intent,
+                    myUserId = EncryptedPrefs(this).get("current_uid").orEmpty()
+                        .ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
+                )
             }
-            val fallbackChatLink = resolveNotificationChatFallbackLink(
-                intent = intent,
-                myUserId = EncryptedPrefs(this).get("current_uid").orEmpty()
-                    .ifBlank { SupabaseClient.currentAuthUserId().orEmpty() }
-            )
-            if (!fallbackChatLink.isNullOrBlank()) {
-                return fallbackChatLink
-            }
-            return null
-        }
-        val path = if (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true)) {
-            runCatching {
-                val parsed = android.net.Uri.parse(rawPath)
-                val basePath = parsed.path.orEmpty()
-                val postParam = parsed.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
-                    ?: parsed.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
-                if (!postParam.isNullOrBlank() && (basePath.startsWith("/wave/") || basePath.startsWith("/join/"))) {
-                    "$basePath#post=$postParam"
-                } else basePath
-            }.getOrDefault(rawPath)
-        } else {
-            rawPath
-        }
-        val notifAction = intent?.getStringExtra("notification_action")?.trim().orEmpty()
-        if (notifAction.equals("view_insight", ignoreCase = true)) {
-            return "verification_insight"
-        }
-        if (notifAction.equals("view_profile", ignoreCase = true)) {
-            return "self_profile"
-        }
-        if (notifAction.equals("view_badge", ignoreCase = true)) {
-            return "badges_claimable"
-        }
-        if (notifAction.equals("renew", ignoreCase = true) || notifAction.equals("renew_premium", ignoreCase = true)) {
-            return "renew_premium"
-        }
-        return when {
-            path == "/badges_claimable" || path == "badges_claimable" -> "badges_claimable"
-            path == "/badges" || path == "badges" -> "badges"
-            path == "/my_streaks" || path == "my_streaks" -> "my_streaks"
-            path == "/backup_progress" || path == "backup_progress" -> "backup_progress"
-            path == "/notifications_settings" || path == "notifications_settings" -> "notifications_settings"
-            path == "/verification_insight" || path == "verification_insight" -> "verification_insight"
-            path == "/renew_premium" || path == "renew_premium" -> "renew_premium"
-            path == "/profile" || path == "profile" -> "self_profile"
-            path.contains("/@") && path.contains("/p/") -> {
-                val postId = path.substringAfter("/p/").substringBefore("/").substringBefore("?").trim()
-                if (postId.isNotBlank()) "post/$postId" else null
-            }
-            path.startsWith("/@") -> {
-                val username = path.removePrefix("/").trimStart('@').substringBefore("/").substringBefore("?").trim()
-                if (username.isNotBlank()) "profile/$username" else null
-            }
-            path.startsWith("/user/") -> {
-                val username = path.removePrefix("/user/").substringBefore("/").substringBefore("?").trim()
-                if (username.isNotBlank()) "profile/$username" else null
-            }
-            path.startsWith("/profile/") -> {
-                val username = path.removePrefix("/profile/").substringBefore("/").substringBefore("?").trim()
-                if (username.isNotBlank()) "profile/$username" else null
-            }
-            path.startsWith("/p/") -> {
-                val postId = path.removePrefix("/p/").substringBefore("/").substringBefore("?").trim()
-                if (postId.isNotBlank()) "post/$postId" else null
-            }
-            path.startsWith("/post/") -> {
-                val postId = path.removePrefix("/post/").substringBefore("/").substringBefore("?").trim()
-                if (postId.isNotBlank()) "post/$postId" else null
-            }
-            path.startsWith("/s/") || path.startsWith("/share/") -> {
-                val shareId = path.removePrefix("/s/").removePrefix("/share/").substringBefore("/").substringBefore("?").trim()
-                if (shareId.isNotBlank()) "post/$shareId" else null
-            }
-            path.startsWith("/wave/") || path.startsWith("/join/") -> {
-                val waveSegment = path.removePrefix("/wave/").removePrefix("/join/")
-                val postFragment = waveSegment.substringAfter("#post=", "").substringBefore("&").trim()
-                val waveId = waveSegment.substringBefore("#").substringBefore("/").substringBefore("?").trim()
-                if (waveId.isNotBlank()) {
-                    if (postFragment.isNotBlank()) "/wave/$waveId#post=$postFragment" else "/wave/$waveId"
-                } else null
-            }
-            path.startsWith("/story/") -> {
-                val storyId = path.removePrefix("/story/").substringBefore("/").substringBefore("?").trim()
-                if (storyId.isNotBlank()) "/story/$storyId" else null
-            }
-            path.startsWith("/chat/") -> {
-                val chatId = path.removePrefix("/chat/").substringBefore("/").substringBefore("?").trim()
-                if (chatId.isNotBlank()) "/chat/$chatId" else null
-            }
-            path.startsWith("/messages") || path.startsWith("/chats") -> "messages"
-            else -> null
-        }
-    }
+        )
 
     fun parseDeepLinkToCommand(rawLink: String?): String {
         if (rawLink.isNullOrBlank()) return ""
@@ -838,24 +742,223 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             megaViewModel.triggerOpenBackupProgress()
             return
         }
+        if (link?.startsWith("unhandled_path:") == true) {
+            val unhandledPath = link.removePrefix("unhandled_path:").ifBlank { "/" }
+            android.util.Log.w("DeepLink", "Unhandled https/app link path on warm start: $unhandledPath")
+            megaViewModel.showToast("This link path is not handled in the app ($unhandledPath)")
+            return
+        }
         if (link != null) {
             lifecycleScope.launch {
                 val blocked = megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = true)
                 if (blocked) return@launch
+                if (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(link) ||
+                    link.equals("orbit", ignoreCase = true)
+                ) {
+                    warmDeepLinkSignal.value = System.nanoTime() to link
+                    return@launch
+                }
                 val isAuth = megaViewModel.userProfile.value.isAuthenticated ||
                     !EncryptedPrefs(this@MainActivity).get("current_uid").isNullOrEmpty()
                 if (isAuth) {
                     megaViewModel.handleDeepLink(link)
                 } else {
                     megaViewModel.setPendingDeepLink(link)
-                    megaViewModel.setShowAuthScreen(true)
+                    megaViewModel.triggerOpenAuthForDeepLink()
                     megaViewModel.showToast("Please log in first to view this content 🔒")
                 }
             }
         }
     }
 
+    private val warmDeepLinkSignal = androidx.compose.runtime.mutableStateOf<Pair<Long, String>?>(null)
+
     companion object {
+        fun extractDeepLinkStringFromIntent(intent: Intent?): String? {
+            intent?.getStringExtra("megachat_deep_link")?.let { if (it.isNotBlank()) return it }
+            intent?.getStringExtra("deep_link")?.let { if (it.isNotBlank()) return it }
+            intent?.getStringExtra("link_url")?.let { if (it.isNotBlank()) return it }
+            intent?.getStringExtra("linkUrl")?.let { if (it.isNotBlank()) return it }
+            intent?.data?.let { uri ->
+                if (com.example.orbit.OrbitInviteCodeHelper.isOrbitUri(uri)) {
+                    val code = com.example.orbit.OrbitInviteCodeHelper.extractCode(uri.toString())
+                    return if (code.isNotBlank()) "orbit/$code" else "orbit"
+                }
+                val postIdParam = uri.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
+                    ?: uri.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
+                val schemeLower = uri.scheme?.lowercase().orEmpty()
+                if (schemeLower == "megachat" || schemeLower == "megachatgo" || schemeLower == "megachat-go") {
+                    val host = uri.host.orEmpty()
+                    val path = uri.path.orEmpty()
+                    val base = "/$host$path".replace("//", "/")
+                    return if (!postIdParam.isNullOrBlank() && (base.startsWith("/wave/") || base.startsWith("/join/"))) {
+                        "$base#post=$postIdParam"
+                    } else base
+                }
+                val path = uri.path
+                if (!path.isNullOrBlank()) {
+                    return if (!postIdParam.isNullOrBlank() && (path.startsWith("/wave/") || path.startsWith("/join/"))) {
+                        "$path#post=$postIdParam"
+                    } else path
+                }
+            }
+            return null
+        }
+
+        fun isExternalAppLinkIntent(intent: Intent?): Boolean {
+            if (intent?.action != Intent.ACTION_VIEW) return false
+            val uri = intent.data ?: return false
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            val host = uri.host?.lowercase().orEmpty()
+            return ((scheme == "https" || scheme == "http") &&
+                (host == "megachat-go.vercel.app" || host == "thamisohaneul.github.io")) ||
+                scheme == "megachat-go" || scheme == "megachat" || scheme == "megachatgo"
+        }
+
+        fun resolveIntentToInternalLink(
+            intent: Intent?,
+            resolveFallbackChat: () -> String? = { null }
+        ): String? {
+            return runCatching {
+                val rawPath = extractDeepLinkStringFromIntent(intent)?.trim().orEmpty()
+                val intentUri = intent?.data
+                val isExternalLink = isExternalAppLinkIntent(intent)
+                if (rawPath.isBlank() || rawPath == "/") {
+                    val extraWaveId = (intent?.getStringExtra("wave_id") ?: intent?.getStringExtra("waveId"))?.trim().orEmpty()
+                    if (extraWaveId.isNotBlank()) {
+                        val notifAction = intent?.getStringExtra("notification_action").orEmpty().trim()
+                        val extraPostId = if (notifAction.equals("view_wave", ignoreCase = true)) {
+                            (intent?.getStringExtra("post_id") ?: intent?.getStringExtra("postId"))?.trim().orEmpty()
+                        } else ""
+                        return@runCatching if (extraPostId.isNotBlank()) "/wave/$extraWaveId#post=$extraPostId" else "/wave/$extraWaveId"
+                    }
+                    val fallbackChatLink = resolveFallbackChat()
+                    if (!fallbackChatLink.isNullOrBlank()) {
+                        return@runCatching fallbackChatLink
+                    }
+                    if (isExternalLink) {
+                        return@runCatching "unhandled_path:${intentUri?.path.orEmpty().ifBlank { "/" }}"
+                    }
+                    return@runCatching null
+                }
+                val rawNormalized = if (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true)) {
+                    runCatching {
+                        val parsed = android.net.Uri.parse(rawPath)
+                        val basePath = parsed.path.orEmpty()
+                        val postParam = parsed.getQueryParameter("post_id")?.takeIf { it.isNotBlank() }
+                            ?: parsed.fragment?.substringAfter("post=", "")?.takeIf { it.isNotBlank() }
+                        if (!postParam.isNullOrBlank() && (basePath.startsWith("/wave/") || basePath.startsWith("/join/"))) {
+                            "$basePath#post=$postParam"
+                        } else basePath
+                    }.getOrDefault(rawPath)
+                } else {
+                    rawPath
+                }
+                val path = if (rawNormalized.startsWith("/megachat-go/", ignoreCase = true) &&
+                    !rawNormalized.startsWith("/megachat-go/orbit", ignoreCase = true)
+                ) {
+                    rawNormalized.removePrefix("/megachat-go").ifBlank { "/" }
+                } else if (rawNormalized.equals("/megachat-go", ignoreCase = true)) {
+                    "/"
+                } else {
+                    rawNormalized
+                }
+                val notifAction = intent?.getStringExtra("notification_action")?.trim().orEmpty()
+                if (notifAction.equals("view_insight", ignoreCase = true)) {
+                    return@runCatching "verification_insight"
+                }
+                if (notifAction.equals("view_profile", ignoreCase = true)) {
+                    return@runCatching "self_profile"
+                }
+                if (notifAction.equals("view_badge", ignoreCase = true)) {
+                    return@runCatching "badges_claimable"
+                }
+                if (notifAction.equals("renew", ignoreCase = true) || notifAction.equals("renew_premium", ignoreCase = true)) {
+                    return@runCatching "renew_premium"
+                }
+                val resolved: String? = when {
+                    rawPath.startsWith("orbit/", ignoreCase = true) || path.startsWith("/orbit/", ignoreCase = true) -> {
+                        val candidate = when {
+                            rawPath.startsWith("orbit/", ignoreCase = true) -> rawPath.substringAfter("/")
+                            rawPath.startsWith("/orbit/", ignoreCase = true) -> rawPath.substringAfter("/orbit/")
+                            else -> rawPath
+                        }
+                        val extracted = com.example.orbit.OrbitInviteCodeHelper.extractCode(candidate)
+                        val code = if (extracted.startsWith("orbit/", ignoreCase = true)) {
+                            extracted.substringAfter("/")
+                        } else {
+                            extracted
+                        }.trim()
+                        if (code.isNotBlank() && !code.equals("orbit", ignoreCase = true)) "orbit/$code" else "orbit"
+                    }
+                    rawPath.equals("orbit", ignoreCase = true) || path.equals("/orbit", ignoreCase = true) -> "orbit"
+                    path == "/badges_claimable" || path == "badges_claimable" -> "badges_claimable"
+                    path == "/badges" || path == "badges" -> "badges"
+                    path == "/my_streaks" || path == "my_streaks" -> "my_streaks"
+                    path == "/backup_progress" || path == "backup_progress" -> "backup_progress"
+                    path == "/notifications_settings" || path == "notifications_settings" -> "notifications_settings"
+                    path == "/verification_insight" || path == "verification_insight" -> "verification_insight"
+                    path == "/renew_premium" || path == "renew_premium" -> "renew_premium"
+                    path == "/profile" || path == "profile" -> "self_profile"
+                    path.contains("/@") && path.contains("/p/") -> {
+                        val postId = path.substringAfter("/p/").substringBefore("/").substringBefore("?").trim()
+                        if (postId.isNotBlank()) "post/$postId" else null
+                    }
+                    path.startsWith("/@") -> {
+                        val username = path.removePrefix("/").trimStart('@').substringBefore("/").substringBefore("?").trim()
+                        if (username.isNotBlank()) "profile/$username" else null
+                    }
+                    path.startsWith("/user/") -> {
+                        val username = path.removePrefix("/user/").substringBefore("/").substringBefore("?").trim()
+                        if (username.isNotBlank()) "profile/$username" else null
+                    }
+                    path.startsWith("/profile/") -> {
+                        val username = path.removePrefix("/profile/").substringBefore("/").substringBefore("?").trim()
+                        if (username.isNotBlank()) "profile/$username" else null
+                    }
+                    path.startsWith("/p/") -> {
+                        val postId = path.removePrefix("/p/").substringBefore("/").substringBefore("?").trim()
+                        if (postId.isNotBlank()) "post/$postId" else null
+                    }
+                    path.startsWith("/post/") -> {
+                        val postId = path.removePrefix("/post/").substringBefore("/").substringBefore("?").trim()
+                        if (postId.isNotBlank()) "post/$postId" else null
+                    }
+                    path.startsWith("/s/") || path.startsWith("/share/") -> {
+                        val shareId = path.removePrefix("/s/").removePrefix("/share/").substringBefore("/").substringBefore("?").trim()
+                        if (shareId.isNotBlank()) "post/$shareId" else null
+                    }
+                    path.startsWith("/wave/") || path.startsWith("/join/") -> {
+                        val waveSegment = path.removePrefix("/wave/").removePrefix("/join/")
+                        val postFragment = waveSegment.substringAfter("#post=", "").substringBefore("&").trim()
+                        val waveId = waveSegment.substringBefore("#").substringBefore("/").substringBefore("?").trim()
+                        if (waveId.isNotBlank()) {
+                            if (postFragment.isNotBlank()) "/wave/$waveId#post=$postFragment" else "/wave/$waveId"
+                        } else null
+                    }
+                    path.startsWith("/live/") -> {
+                        val liveId = path.removePrefix("/live/").substringBefore("/").substringBefore("?").trim()
+                        if (liveId.isNotBlank()) "/live/$liveId" else null
+                    }
+                    path.startsWith("/story/") -> {
+                        val storyId = path.removePrefix("/story/").substringBefore("/").substringBefore("?").trim()
+                        if (storyId.isNotBlank()) "/story/$storyId" else null
+                    }
+                    path.startsWith("/chat/") -> {
+                        val chatId = path.removePrefix("/chat/").substringBefore("/").substringBefore("?").trim()
+                        if (chatId.isNotBlank()) "/chat/$chatId" else null
+                    }
+                    path.startsWith("/messages") || path.startsWith("/chats") -> "messages"
+                    else -> null
+                }
+                if (resolved == null && isExternalLink) {
+                    "unhandled_path:${intentUri?.path.orEmpty().ifBlank { path.ifBlank { "/" } }}"
+                } else {
+                    resolved
+                }
+            }.getOrNull()
+        }
+
         fun createAcceptCallIntent(
             context: android.content.Context,
             callId: String,
@@ -930,7 +1033,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
                 if (liveId.isNotBlank()) {
-                    data = android.net.Uri.parse("https://megachat.app/live/$liveId")
+                    data = android.net.Uri.parse("https://megachat-go.vercel.app/live/$liveId")
                     putExtra("deep_link", "/live/$liveId")
                     putExtra("link_url", "/live/$liveId")
                 }
@@ -963,7 +1066,8 @@ fun hasInternetConnection(context: android.content.Context): Boolean {
 fun MegaChatGoApp(
     megaViewModel: MegaViewModel = viewModel(),
     navController: NavHostController = rememberNavController(),
-    initialDeepLink: String = ""
+    initialDeepLink: String = "",
+    warmDeepLinkSignal: Pair<Long, String>? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -1007,6 +1111,7 @@ fun MegaChatGoApp(
     val unhandledSecurityAlertsCount by megaViewModel.unhandledSecurityAlertsCount.collectAsStateWithLifecycle()
     val securityAlertsRefreshing by megaViewModel.securityAlertsRefreshing.collectAsStateWithLifecycle()
     val currentDeviceId by megaViewModel.currentDeviceId.collectAsStateWithLifecycle()
+    val promptLocationPermissionOnLogin by megaViewModel.promptLocationPermissionOnLogin.collectAsStateWithLifecycle()
     val forcedLogoutDialogVisible by megaViewModel.forcedLogoutDialogVisible.collectAsStateWithLifecycle()
     val pendingPasswordResetLink by megaViewModel.pendingPasswordResetLink.collectAsStateWithLifecycle()
     val highlightSecurityAlertId by megaViewModel.highlightSecurityAlertId.collectAsStateWithLifecycle()
@@ -1020,6 +1125,29 @@ fun MegaChatGoApp(
     val showBackupFoundVaultPrompt by megaViewModel.showBackupFoundVaultPrompt.collectAsStateWithLifecycle()
     val backupServiceUiState by ChatBackupForegroundService.uiState.collectAsStateWithLifecycle()
     val pendingReminderOpen by megaViewModel.pendingReminderOpen.collectAsStateWithLifecycle()
+
+    var showLoginLocationDialog by remember { mutableStateOf(false) }
+    val loginLocationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val granted = results[android.Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            com.example.network.SecurityAuthApi.hasLocationPermission(context)
+        megaViewModel.syncCurrentDeviceLocationAfterPermissionResult(granted)
+    }
+
+    LaunchedEffect(promptLocationPermissionOnLogin, userProfile.isAuthenticated) {
+        if (promptLocationPermissionOnLogin && userProfile.isAuthenticated) {
+            megaViewModel.consumeLoginLocationPrompt()
+            if (com.example.network.SecurityAuthApi.hasLocationPermission(context)) {
+                megaViewModel.syncCurrentDeviceLocationAfterPermissionResult(true)
+            } else if (!com.example.network.SecurityAuthApi.wasSessionLocationPromptShown(context)) {
+                showLoginLocationDialog = true
+            } else {
+                megaViewModel.syncCurrentDeviceLocationAfterPermissionResult(false)
+            }
+        }
+    }
 
     var isAuthorizingDrive by remember { mutableStateOf(false) }
 
@@ -1244,6 +1372,47 @@ fun MegaChatGoApp(
     }
     val channels by megaViewModel.channels.collectAsStateWithLifecycle()
     val peeps by megaViewModel.peeps.collectAsStateWithLifecycle()
+
+    // MegaChat Go ORBIT controller (lifecycle-aware, dedicated LiveKit + orbit_comment_likes only)
+    val orbitController = remember(context.applicationContext) {
+        com.example.orbit.OrbitController(
+            context = context.applicationContext,
+            onSendChatInvite = { peerChatId, text ->
+                megaViewModel.sendMessage(chatId = peerChatId, text = text)
+            },
+            onToast = { msg -> megaViewModel.showToast(msg) }
+        )
+    }
+    var showOrbitChooserSheet by remember { mutableStateOf(false) }
+    var showOrbitPeerPickerSheet by remember { mutableStateOf(false) }
+    var orbitCreateInitialType by remember { mutableStateOf("open") }
+    val orbitPreselectedPeerId by orbitController.preselectedPrivatePeerId.collectAsStateWithLifecycle()
+    val orbitPreselectedPeerName by orbitController.preselectedPrivatePeerName.collectAsStateWithLifecycle()
+    val orbitPreselectedChatId by orbitController.preselectedPrivateChatId.collectAsStateWithLifecycle()
+    val orbitHostDefaults by orbitController.hostSettings.collectAsStateWithLifecycle()
+    val orbitPendingJoinCode by orbitController.pendingJoinCode.collectAsStateWithLifecycle()
+    val liveOpenOrbits by orbitController.liveOpenOrbits.collectAsStateWithLifecycle()
+    val isLoadingLiveOpenOrbits by orbitController.isLoadingLiveOpenOrbits.collectAsStateWithLifecycle()
+
+    LaunchedEffect(userProfile.id, userProfile.fullName, userProfile.name, userProfile.customAvatarUri, userProfile.avatarResName) {
+        orbitController.updateViewerIdentity(
+            userId = userProfile.id,
+            name = userProfile.fullName.ifBlank { userProfile.name.ifBlank { userProfile.handle.removePrefix("@") } },
+            avatar = userProfile.customAvatarUri.ifBlank { userProfile.avatarResName }
+        )
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, orbitController) {
+        val orbitObs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                orbitController.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(orbitObs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(orbitObs)
+            orbitController.dispose()
+        }
+    }
     val updatePosts by megaViewModel.updatePosts.collectAsStateWithLifecycle()
     val feedPosts by megaViewModel.feedPosts.collectAsStateWithLifecycle()
     val hasMoreFeedPosts by megaViewModel.hasMoreFeedPosts.collectAsStateWithLifecycle()
@@ -1265,6 +1434,52 @@ fun MegaChatGoApp(
     val followerIds by megaViewModel.followerIds.collectAsStateWithLifecycle()
     val followsPairs by megaViewModel.followsPairs.collectAsStateWithLifecycle()
     val searchResults by megaViewModel.searchResults.collectAsStateWithLifecycle()
+
+    val orbitConnectedUserIds = remember(followsPairs, userProfile.id) {
+        val myUid = userProfile.id
+        if (myUid.isBlank()) {
+            emptySet()
+        } else {
+            buildSet {
+                followsPairs.forEach { (followerId, followingId) ->
+                    if (followerId == myUid && followingId.isNotBlank() && followingId != myUid) {
+                        add(followingId)
+                    } else if (followingId == myUid && followerId.isNotBlank() && followerId != myUid) {
+                        add(followerId)
+                    }
+                }
+            }
+        }
+    }
+
+    val joinLiveOpenOrbitItem: (com.example.orbit.OrbitLiveOpenItem) -> Unit = { item ->
+        val code = item.inviteCode.trim()
+        val isLoggedIn = userProfile.isAuthenticated && userProfile.id.isNotBlank()
+        if (code.isBlank()) {
+            megaViewModel.showToast("Could not find an active invite for this Orbit.")
+        } else if (!isLoggedIn) {
+            orbitController.setPendingJoinCode(code)
+            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+        } else {
+            orbitController.setPendingJoinCode(code)
+            orbitController.joinByCode(
+                rawCodeOrLink = code,
+                guestNameInput = "",
+                isLoggedIn = true,
+                onJoined = {
+                    orbitController.setPendingJoinCode("")
+                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) { launchSingleTop = true }
+                },
+                onWaiting = {
+                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+                },
+                onError = { _, msg, _ ->
+                    if (msg.isNotBlank()) megaViewModel.showToast(msg)
+                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+                }
+            )
+        }
+    }
 
     LaunchedEffect(
         userProfile.isAuthenticated,
@@ -1634,8 +1849,8 @@ fun MegaChatGoApp(
 
     val initialStartDestination = remember {
         val lastScreen = EncryptedPrefs(context).get("last_screen")
-        if (lastScreen == "logged-in-accounts") {
-            MegaNavRoutes.ROUTE_ACCOUNTS
+        if (lastScreen == "auth" || !userProfile.isAuthenticated) {
+            MegaNavRoutes.ROUTE_AUTH
         } else if (userProfile.isAuthenticated) {
             MegaNavRoutes.ROUTE_UPDATES
         } else {
@@ -1753,6 +1968,13 @@ fun MegaChatGoApp(
         currentRoute == MegaNavRoutes.ROUTE_BADGES ||
         currentRoute == MegaNavRoutes.ROUTE_BADGES_CLAIMABLE ||
         currentRoute == MegaNavRoutes.ROUTE_REMINDERS ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_CREATE ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_JOIN ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_ROOM ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_SETTINGS ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_SUMMARY ||
+        currentRoute == MegaNavRoutes.ROUTE_ORBIT_REPLAY ||
         currentRoute?.startsWith("live_spectrum_story") == true
 
     LaunchedEffect(showBackupFoundVaultPrompt, userProfile.isAuthenticated) {
@@ -1766,6 +1988,32 @@ fun MegaChatGoApp(
         }
     }
 
+    LaunchedEffect(warmDeepLinkSignal) {
+        val orbitLink = warmDeepLinkSignal?.second.orEmpty()
+        if (orbitLink.isNotBlank() &&
+            (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(orbitLink) || orbitLink.equals("orbit", ignoreCase = true))
+        ) {
+            showSplashScreen = false
+            val cleanedCode = if (orbitLink.equals("orbit", ignoreCase = true) || orbitLink.equals("/orbit", ignoreCase = true)) {
+                ""
+            } else {
+                val candidate = if (orbitLink.startsWith("orbit/", ignoreCase = true)) orbitLink.substringAfter("/") else orbitLink
+                com.example.orbit.OrbitInviteCodeHelper.extractCode(candidate).let { c ->
+                    val stripped = if (c.startsWith("orbit/", ignoreCase = true)) c.substringAfter("/") else c
+                    if (stripped.equals("orbit", ignoreCase = true) || stripped.startsWith("http", ignoreCase = true)) "" else stripped
+                }
+            }
+            orbitController.setPendingJoinCode(cleanedCode)
+            runCatching {
+                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                    launchSingleTop = true
+                }
+            }.onFailure { err ->
+                android.util.Log.w("DeepLink", "Warm Orbit navigation failed: ${err.message}", err)
+            }
+        }
+    }
+
     LaunchedEffect(initialDeepLink) {
         if (initialDeepLink.isNotBlank()) {
             android.util.Log.d("DeepLink", "Processing deep link: $initialDeepLink")
@@ -1774,14 +2022,38 @@ fun MegaChatGoApp(
                 showSplashScreen = false
                 return@LaunchedEffect
             }
+            if (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(initialDeepLink) ||
+                initialDeepLink.equals("orbit", ignoreCase = true)
+            ) {
+                showSplashScreen = false
+                val cleanedCode = if (initialDeepLink.equals("orbit", ignoreCase = true) || initialDeepLink.equals("/orbit", ignoreCase = true)) {
+                    ""
+                } else {
+                    val candidate = if (initialDeepLink.startsWith("orbit/", ignoreCase = true)) initialDeepLink.substringAfter("/") else initialDeepLink
+                    com.example.orbit.OrbitInviteCodeHelper.extractCode(candidate).let { c ->
+                        val stripped = if (c.startsWith("orbit/", ignoreCase = true)) c.substringAfter("/") else c
+                        if (stripped.equals("orbit", ignoreCase = true) || stripped.startsWith("http", ignoreCase = true)) "" else stripped
+                    }
+                }
+                orbitController.setPendingJoinCode(cleanedCode)
+                runCatching {
+                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                        launchSingleTop = true
+                    }
+                }.onFailure { err ->
+                    android.util.Log.w("DeepLink", "Cold Orbit navigation failed: ${err.message}", err)
+                }
+                return@LaunchedEffect
+            }
             if (userProfile.isAuthenticated) {
                 megaViewModel.handleDeepLink(initialDeepLink, navigateWhenDone = true, fromQrOrExternalLink = true)
-                when {
-                    initialDeepLink.startsWith("post/") -> {
-                        navController.navigate(initialDeepLink) {
-                            launchSingleTop = true
+                runCatching {
+                    when {
+                        initialDeepLink.startsWith("post/") -> {
+                            navController.navigate(initialDeepLink) {
+                                launchSingleTop = true
+                            }
                         }
-                    }
                     initialDeepLink == "notifications_settings" || initialDeepLink == "/notifications_settings" -> {
                         navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
                             launchSingleTop = true
@@ -1849,12 +2121,19 @@ fun MegaChatGoApp(
                             launchSingleTop = true
                         }
                     }
+                    }
+                }.onFailure { err ->
+                    android.util.Log.w("DeepLink", "Cold deep link navigation error: ${err.message}", err)
+                    megaViewModel.showToast("This link path is not handled in the app")
                 }
             } else {
+                showSplashScreen = false
                 megaViewModel.setPendingDeepLink(initialDeepLink)
                 megaViewModel.setShowAuthScreen(true)
-                navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
-                    launchSingleTop = true
+                runCatching {
+                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                        launchSingleTop = true
+                    }
                 }
                 megaViewModel.showToast("Please log in first to view this content 🔒")
             }
@@ -1867,73 +2146,78 @@ fun MegaChatGoApp(
             if (!pending.isNullOrBlank()) {
                 android.util.Log.d("DeepLink", "Processing pending deep link after login: $pending")
                 megaViewModel.handleDeepLink(pending, navigateWhenDone = true, fromQrOrExternalLink = true)
-                when {
-                    pending.startsWith("post/") -> {
-                        navController.navigate(pending) {
-                            launchSingleTop = true
+                runCatching {
+                    when {
+                        pending.startsWith("post/") -> {
+                            navController.navigate(pending) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "notifications_settings" || pending == "/notifications_settings" -> {
+                            navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "verification_insight" || pending == "/verification_insight" -> {
+                            showSplashScreen = false
+                            navController.navigate(MegaNavRoutes.ROUTE_SETTINGS) {
+                                launchSingleTop = true
+                            }
+                            navController.navigate(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "renew_premium" || pending == "/renew_premium" -> {
+                            showSplashScreen = false
+                            navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
+                                launchSingleTop = true
+                            }
+                            navController.navigate(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "self_profile" || pending == "/profile" -> {
+                            showSplashScreen = false
+                            megaViewModel.selectTab(MegaBottomTab.PROFILE)
+                            navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                        pending == "messages" -> {
+                            navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "backup_progress" || pending == "/backup_progress" -> {
+                            showSplashScreen = false
+                            navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "badges_claimable" || pending == "/badges_claimable" -> {
+                            showSplashScreen = false
+                            navController.navigate(MegaNavRoutes.ROUTE_BADGES_CLAIMABLE) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "badges" || pending == "/badges" -> {
+                            showSplashScreen = false
+                            navController.navigate(MegaNavRoutes.ROUTE_BADGES) {
+                                launchSingleTop = true
+                            }
+                        }
+                        pending == "my_streaks" || pending == "/my_streaks" -> {
+                            showSplashScreen = false
+                            navController.navigate(MegaNavRoutes.ROUTE_MY_STREAKS) {
+                                launchSingleTop = true
+                            }
                         }
                     }
-                    pending == "notifications_settings" || pending == "/notifications_settings" -> {
-                        navController.navigate(MegaNavRoutes.ROUTE_NOTIFICATIONS_SETTINGS) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "verification_insight" || pending == "/verification_insight" -> {
-                        showSplashScreen = false
-                        navController.navigate(MegaNavRoutes.ROUTE_SETTINGS) {
-                            launchSingleTop = true
-                        }
-                        navController.navigate(MegaNavRoutes.ROUTE_VERIFICATION_INSIGHT) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "renew_premium" || pending == "/renew_premium" -> {
-                        showSplashScreen = false
-                        navController.navigate(MegaNavRoutes.ROUTE_MEGA_PREMIUM_BENEFITS) {
-                            launchSingleTop = true
-                        }
-                        navController.navigate(MegaNavRoutes.ROUTE_VERIFY_P39_PAYMENT) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "self_profile" || pending == "/profile" -> {
-                        showSplashScreen = false
-                        megaViewModel.selectTab(MegaBottomTab.PROFILE)
-                        navController.navigate(MegaNavRoutes.ROUTE_PROFILE) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                    pending == "messages" -> {
-                        navController.navigate(MegaNavRoutes.ROUTE_CHATS) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "backup_progress" || pending == "/backup_progress" -> {
-                        showSplashScreen = false
-                        navController.navigate(MegaNavRoutes.ROUTE_BACKUP_PROGRESS) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "badges_claimable" || pending == "/badges_claimable" -> {
-                        showSplashScreen = false
-                        navController.navigate(MegaNavRoutes.ROUTE_BADGES_CLAIMABLE) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "badges" || pending == "/badges" -> {
-                        showSplashScreen = false
-                        navController.navigate(MegaNavRoutes.ROUTE_BADGES) {
-                            launchSingleTop = true
-                        }
-                    }
-                    pending == "my_streaks" || pending == "/my_streaks" -> {
-                        showSplashScreen = false
-                        navController.navigate(MegaNavRoutes.ROUTE_MY_STREAKS) {
-                            launchSingleTop = true
-                        }
-                    }
+                }.onFailure { err ->
+                    android.util.Log.w("DeepLink", "Pending deep link navigation error: ${err.message}", err)
+                    megaViewModel.showToast("This link path is not handled in the app")
                 }
             }
         }
@@ -1973,7 +2257,12 @@ fun MegaChatGoApp(
                     }
                 }
                 else -> {
-                    navController.navigate(route) { launchSingleTop = true }
+                    runCatching {
+                        navController.navigate(route) { launchSingleTop = true }
+                    }.onFailure { err ->
+                        android.util.Log.w("DeepLink", "Unhandled route navigation '$route': ${err.message}", err)
+                        megaViewModel.showToast("This link path is not handled in the app")
+                    }
                 }
             }
             megaViewModel.clearNavigationRoute()
@@ -2023,6 +2312,26 @@ fun MegaChatGoApp(
                 ) {
                     androidx.compose.material3.Text("Go to login")
                 }
+            }
+        )
+    }
+
+    if (showLoginLocationDialog && userProfile.isAuthenticated) {
+        com.example.ui.screens.SessionLocationExplanationDialog(
+            onContinue = {
+                showLoginLocationDialog = false
+                com.example.network.SecurityAuthApi.markSessionLocationPromptShown(context)
+                loginLocationPermissionLauncher.launch(
+                    arrayOf(
+                        android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                        android.Manifest.permission.ACCESS_FINE_LOCATION
+                    )
+                )
+            },
+            onNotNow = {
+                showLoginLocationDialog = false
+                com.example.network.SecurityAuthApi.markSessionLocationPromptShown(context)
+                megaViewModel.syncCurrentDeviceLocationAfterPermissionResult(false)
             }
         )
     }
@@ -2286,11 +2595,17 @@ fun MegaChatGoApp(
             navController.navigate(MegaNavRoutes.ROUTE_SEARCH) {
                 launchSingleTop = true
             }
+        } else if (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(cleanUrl)) {
+            orbitController.setPendingJoinCode(cleanUrl)
+            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                launchSingleTop = true
+            }
         } else {
             val path = try {
                 val normalized = when {
                     cleanUrl.startsWith("megachat://", ignoreCase = true) ||
-                        cleanUrl.startsWith("megachatgo://", ignoreCase = true) -> {
+                        cleanUrl.startsWith("megachatgo://", ignoreCase = true) ||
+                        cleanUrl.startsWith("megachat-go://", ignoreCase = true) -> {
                         val u = android.net.Uri.parse(cleanUrl)
                         "/${u.host.orEmpty()}${u.path.orEmpty()}".replace("//", "/")
                     }
@@ -2308,6 +2623,12 @@ fun MegaChatGoApp(
             }
 
             when {
+                path.startsWith("/live/") || path.startsWith("live/") -> {
+                    val liveId = path.removePrefix("/live/").removePrefix("live/").substringBefore("/").substringBefore("?").trim()
+                    if (liveId.isNotBlank()) {
+                        megaViewModel.handleDeepLink("/live/$liveId", navigateWhenDone = true)
+                    }
+                }
                 path.startsWith("/wave/") || path.startsWith("wave/") ||
                     path.startsWith("/join/") || path.startsWith("join/") -> {
                     val waveSegment = path
@@ -3442,6 +3763,9 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenOrbitChooser = {
+                                showOrbitChooserSheet = true
+                            },
                             onSetChatLockPin = { chatId, pin, q, a -> megaViewModel.setChatLockPin(chatId, pin, q, a) },
                             onSubScreenFullScreenChanged = { isSubFullScreen ->
                                 isSubScreenFullScreen = isSubFullScreen
@@ -3593,6 +3917,9 @@ fun MegaChatGoApp(
                     // Search View (Supabase Registered Accounts + MegaChat Go Posts 3-column grid + Post Detail with Comments)
                     composable(MegaNavRoutes.ROUTE_SEARCH) {
                         val initialSearchQuery by megaViewModel.searchQuery.collectAsStateWithLifecycle()
+                        LaunchedEffect(userProfile.id, orbitConnectedUserIds) {
+                            orbitController.loadLiveOpenOrbits(orbitConnectedUserIds)
+                        }
                         MegaSearchScreen(
                             initialSearchQuery = initialSearchQuery,
                             peeps = peeps,
@@ -3606,6 +3933,9 @@ fun MegaChatGoApp(
                             userProfile = userProfile,
                             postComments = postComments,
                             activeLiveStreams = activeLiveStreams,
+                            liveOpenOrbits = liveOpenOrbits,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onJoinLiveOrbit = { item -> joinLiveOpenOrbitItem(item) },
                             deletedAccountIds = deletedAccountIds,
                             followsPairs = followsPairs,
                             channels = channels,
@@ -4555,6 +4885,11 @@ fun MegaChatGoApp(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenOrbitSettings = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onLogout = {
                                 megaViewModel.logoutCurrentAccount()
                                 navController.navigate(MegaNavRoutes.ROUTE_ACCOUNTS) {
@@ -4913,6 +5248,9 @@ fun MegaChatGoApp(
                             isRefreshing = securityAlertsRefreshing,
                             highlightAlertId = highlightSecurityAlertId,
                             onRefresh = { megaViewModel.refreshSecurityAlertsAndSessions() },
+                            onSyncLocationAfterPermission = { granted ->
+                                megaViewModel.syncCurrentDeviceLocationAfterPermissionResult(granted)
+                            },
                             onBack = {
                                 megaViewModel.setHighlightSecurityAlertId(null)
                                 if (!navController.popBackStack()) {
@@ -5134,6 +5472,173 @@ fun MegaChatGoApp(
                             },
                             onUndoRemove = { rem ->
                                 megaViewModel.restoreMessageReminder(rem)
+                            }
+                        )
+                    }
+
+                    // ---- MegaChat Go ORBIT Destinations (NO bottom navigation bar) ----
+                    composable(MegaNavRoutes.ROUTE_ORBIT_CREATE) {
+                        com.example.orbit.screens.OrbitCreateScreen(
+                            controller = orbitController,
+                            initialType = orbitCreateInitialType,
+                            preselectedPeerId = orbitPreselectedPeerId,
+                            preselectedPeerName = orbitPreselectedPeerName,
+                            preselectedChatId = orbitPreselectedChatId,
+                            hostDefaults = orbitHostDefaults,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onPickPeerRequest = { showOrbitPeerPickerSheet = true },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            },
+                            onEnteredRoom = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                    popUpTo(MegaNavRoutes.ROUTE_ORBIT_CREATE) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                        com.example.orbit.screens.OrbitJoinScreen(
+                            controller = orbitController,
+                            initialCode = orbitPendingJoinCode,
+                            isLoggedIn = userProfile.isAuthenticated,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            },
+                            onJoinedRoom = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                    popUpTo(MegaNavRoutes.ROUTE_ORBIT_JOIN) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenReplay = { roomId ->
+                                orbitController.loadReplay(
+                                    roomId = roomId,
+                                    onReady = {
+                                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_REPLAY) { launchSingleTop = true }
+                                    },
+                                    onError = { msg -> megaViewModel.showToast(msg) }
+                                )
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                        com.example.orbit.screens.OrbitRoomScreen(
+                            controller = orbitController,
+                            currentUserId = userProfile.id,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onExitToSummary = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) {
+                                    popUpTo(MegaNavRoutes.ROUTE_ORBIT_ROOM) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onExitBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ORBIT_SETTINGS) {
+                        com.example.orbit.screens.OrbitSettingsScreen(
+                            controller = orbitController,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onOpenMyOrbits = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS) { launchSingleTop = true }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS) {
+                        com.example.orbit.screens.MyOrbitsScreen(
+                            controller = orbitController,
+                            currentUserId = userProfile.id,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onCreateOrbit = {
+                                orbitCreateInitialType = "open"
+                                orbitController.setPreselectedPrivatePeer(null, null, null)
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_CREATE) { launchSingleTop = true }
+                            },
+                            onRejoinedRoom = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) { launchSingleTop = true }
+                            },
+                            onOpenReplay = { roomId ->
+                                orbitController.loadReplay(
+                                    roomId = roomId,
+                                    onReady = {
+                                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_REPLAY) { launchSingleTop = true }
+                                    },
+                                    onError = { msg -> megaViewModel.showToast(msg) }
+                                )
+                            },
+                            onOpenSummaryFromHistory = { row ->
+                                orbitController.loadReplay(
+                                    roomId = row.room.id,
+                                    onReady = {
+                                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_REPLAY) { launchSingleTop = true }
+                                    },
+                                    onError = { msg -> megaViewModel.showToast(msg) }
+                                )
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) {
+                        com.example.orbit.screens.OrbitSummaryScreen(
+                            controller = orbitController,
+                            currentUserId = userProfile.id,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onDone = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            },
+                            onStartAgain = { type ->
+                                orbitCreateInitialType = type
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_CREATE) {
+                                    popUpTo(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_ORBIT_REPLAY) {
+                        com.example.orbit.screens.OrbitReplayScreen(
+                            controller = orbitController,
+                            currentUserId = userProfile.id,
+                            isDarkMode = userProfile.isDarkMode,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS)
+                                }
                             }
                         )
                     }
@@ -5504,7 +6009,7 @@ fun MegaChatGoApp(
                         )
                     }
 
-                    // Full-screen Invite a friend View (Share link https://mc.<logged_in_name> + top-right contact search)
+                    // Full-screen Invite a friend View (https://megachat-go.vercel.app/@username + download landing link)
                     composable(MegaNavRoutes.ROUTE_INVITE_FRIEND) {
                         InviteFriendScreen(
                             profile = userProfile,
@@ -5867,6 +6372,13 @@ fun MegaChatGoApp(
                                             chat = resolvedChat,
                                             isVideo = false
                                         )
+                                    },
+                                    onStartOrbitWithPeer = { peerUserId, peerName, chatId ->
+                                        orbitController.setPreselectedPrivatePeer(peerUserId, peerName, chatId)
+                                        orbitCreateInitialType = "private"
+                                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_CREATE) {
+                                            launchSingleTop = true
+                                        }
                                     },
                                     onStartVideoCall = {
                                         megaViewModel.startOutgoingCall(
@@ -6454,11 +6966,84 @@ fun MegaChatGoApp(
                 )
             }
 
+            if (showOrbitChooserSheet) {
+                com.example.orbit.screens.OrbitChooserSheet(
+                    isDarkMode = userProfile.isDarkMode,
+                    isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                    onDismiss = { showOrbitChooserSheet = false },
+                    onCreatePrivate = {
+                        orbitCreateInitialType = "private"
+                        showOrbitPeerPickerSheet = true
+                    },
+                    onCreateOpen = {
+                        orbitController.setPreselectedPrivatePeer(null, null, null)
+                        orbitCreateInitialType = "open"
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_CREATE) { launchSingleTop = true }
+                    },
+                    onJoinWithCode = {
+                        orbitController.setPendingJoinCode("")
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+                    },
+                    onOpenMyOrbits = {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS) { launchSingleTop = true }
+                    }
+                )
+            }
+
+            if (showOrbitPeerPickerSheet) {
+                val peerChoices = remember(peeps, mainChats) {
+                    val mappedFromPeeps = peeps.filter {
+                        it.id.isNotBlank() && !it.id.equals("chat_mega_ai", true) && !it.id.equals(userProfile.id, true)
+                    }.map { p ->
+                        com.example.orbit.screens.OrbitPeerChoice(
+                            userId = p.id,
+                            chatId = p.linkedChatId.ifBlank { p.id },
+                            name = p.name.ifBlank { p.handle },
+                            handle = p.handle,
+                            avatarUrl = p.avatarResName
+                        )
+                    }
+                    if (mappedFromPeeps.isNotEmpty()) mappedFromPeeps
+                    else mainChats.filter { !it.isGroup && !it.isAiBot && it.id != "chat_mega_ai" }.map { c ->
+                        com.example.orbit.screens.OrbitPeerChoice(
+                            userId = c.id.removePrefix("chat_"),
+                            chatId = c.id,
+                            name = c.name,
+                            handle = c.handle,
+                            avatarUrl = c.avatarResName
+                        )
+                    }
+                }
+                com.example.orbit.screens.OrbitPeerPickerSheet(
+                    peers = peerChoices,
+                    isDarkMode = userProfile.isDarkMode,
+                    onDismiss = { showOrbitPeerPickerSheet = false },
+                    onPickPeer = { peer ->
+                        orbitController.setPreselectedPrivatePeer(peer.userId, peer.name, peer.chatId)
+                        orbitCreateInitialType = "private"
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_CREATE) { launchSingleTop = true }
+                    }
+                )
+            }
+
             // Dedicated Full-Screen Deep Purple Lives Screen
             if (showWatchLivesSheet) {
+                LaunchedEffect(showWatchLivesSheet, orbitConnectedUserIds) {
+                    orbitController.loadLiveOpenOrbits(orbitConnectedUserIds)
+                }
                 LivesScreen(
                     liveStreams = activeLiveStreams,
                     isDarkMode = userProfile.isDarkMode,
+                    openOrbits = liveOpenOrbits,
+                    isLoadingOpenOrbits = isLoadingLiveOpenOrbits,
+                    isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                    onJoinOpenOrbit = { item ->
+                        megaViewModel.closeWatchLivesSheet()
+                        joinLiveOpenOrbitItem(item)
+                    },
+                    onRefreshOpenOrbits = {
+                        orbitController.loadLiveOpenOrbits(orbitConnectedUserIds)
+                    },
                     onClose = { megaViewModel.closeWatchLivesSheet() },
                     onSelectLive = { stream -> megaViewModel.joinLiveStream(stream) }
                 )

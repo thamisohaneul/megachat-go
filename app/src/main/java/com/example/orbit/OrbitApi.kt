@@ -1,0 +1,1002 @@
+package com.example.orbit
+
+import android.util.Log
+import com.example.network.SupabaseClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Orbit Supabase REST & Edge Function client.
+ * CRITICAL: Orbit comment likes strictly use `orbit_comment_likes` ONLY.
+ * NEVER references, queries, or modifies `comment_likes`.
+ * ONLY calls Edge Functions `orbit-join` and `cleanup-orbit-media` (never `create-livekit-token`).
+ */
+object OrbitApi {
+    private const val TAG = "MEGA_ORBIT_API"
+    private const val TABLE_ROOMS = "orbit_rooms"
+    private const val TABLE_INVITES = "orbit_invites"
+    private const val TABLE_PARTICIPANTS = "orbit_participants"
+    private const val TABLE_QUEUE = "orbit_queue"
+    private const val TABLE_EVENTS = "orbit_events"
+    private const val TABLE_ORBIT_COMMENT_LIKES = "orbit_comment_likes"
+    private const val TABLE_HOST_SETTINGS = "orbit_host_settings"
+
+    // Caches learned event_type aliases when DB check constraint rejects a synonym (e.g. left vs leave)
+    private val resolvedEventTypeAliases = ConcurrentHashMap<String, String>()
+    private val rejectedEventTypes = ConcurrentHashMap.newKeySet<String>()
+    private val EVENT_TYPE_FALLBACKS: Map<String, List<String>> = mapOf(
+        "change_media" to listOf("media_change", "media_changed", "queue_change", "queue_update", "system"),
+        "left" to listOf("leave", "participant_left", "system"),
+        "ended" to listOf("end", "room_ended", "end_room", "system"),
+        "kicked" to listOf("kick", "removed", "participant_removed", "system"),
+        "raise_hand" to listOf("hand_raise", "hand_raised", "system"),
+        "play" to listOf("media_play", "playback_play", "system"),
+        "pause" to listOf("media_pause", "playback_pause", "system"),
+        "seek" to listOf("media_seek", "playback_seek", "system")
+    )
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+        explicitNulls = false
+    }
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private fun baseUrl(): String = SupabaseClient.effectiveBaseUrl().trimEnd('/')
+    private fun anonKey(): String = SupabaseClient.effectiveAnonKey().trim()
+
+    private fun encode(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    private suspend fun executeWithAuthRetry(
+        requireAuthIfPresent: Boolean = true,
+        buildReq: (token: String) -> Request
+    ): Triple<Int, String, Boolean> = withContext(Dispatchers.IO) {
+        if (requireAuthIfPresent) {
+            SupabaseClient.ensureValidAccessToken(forceRefresh = false)
+        }
+        val key = anonKey()
+        val initialToken = SupabaseClient.currentAccessToken?.takeIf { it.isNotBlank() } ?: key
+        httpClient.newCall(buildReq(initialToken)).execute().use { resp ->
+            val code = resp.code
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful && (code == 401 || code == 403) && body.contains("jwt", ignoreCase = true)) {
+                val refreshed = SupabaseClient.ensureValidAccessToken(forceRefresh = true)
+                if (!refreshed.isNullOrBlank() && refreshed != initialToken) {
+                    httpClient.newCall(buildReq(refreshed)).execute().use { retry ->
+                        return@withContext Triple(retry.code, retry.body?.string().orEmpty(), retry.isSuccessful)
+                    }
+                }
+            }
+            Triple(code, body, resp.isSuccessful)
+        }
+    }
+
+    private fun formatFailure(table: String, operation: String, code: Int, body: String): Exception {
+        val label = if (code == 401 || code == 403 || body.contains("42501") || body.contains("row-level security", ignoreCase = true)) {
+            "RLS/permission error on $table ($operation) HTTP $code: $body"
+        } else {
+            "$table ($operation) HTTP $code: $body"
+        }
+        Log.e(TAG, label)
+        return IllegalStateException(label)
+    }
+
+    private suspend fun restGet(table: String, query: String): Result<JsonArray> = runCatching {
+        val url = "${baseUrl()}/rest/v1/$table?$query"
+        val (code, body, ok) = executeWithAuthRetry { token ->
+            Request.Builder()
+                .url(url)
+                .header("apikey", anonKey())
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+        }
+        if (!ok) throw formatFailure(table, "SELECT", code, body)
+        if (body.isBlank()) JsonArray(emptyList()) else json.parseToJsonElement(body).jsonArray
+    }
+
+    private suspend fun restPostRaw(
+        table: String,
+        payload: JsonObject,
+        prefer: String = "return=representation",
+        query: String = ""
+    ): Triple<Int, String, Boolean> {
+        val q = if (query.isNotBlank()) "?$query" else ""
+        val url = "${baseUrl()}/rest/v1/$table$q"
+        val mediaType = "application/json".toMediaType()
+        return executeWithAuthRetry { token ->
+            Request.Builder()
+                .url(url)
+                .header("apikey", anonKey())
+                .header("Authorization", "Bearer $token")
+                .header("Content-Type", "application/json")
+                .header("Prefer", prefer)
+                .post(payload.toString().toRequestBody(mediaType))
+                .build()
+        }
+    }
+
+    private suspend fun restPost(
+        table: String,
+        payload: JsonObject,
+        prefer: String = "return=representation",
+        query: String = ""
+    ): Result<JsonArray> = runCatching {
+        val (code, body, ok) = restPostRaw(table, payload, prefer, query)
+        if (!ok) throw formatFailure(table, "INSERT", code, body)
+        if (body.isBlank()) JsonArray(emptyList()) else json.parseToJsonElement(body).jsonArray
+    }
+
+    private suspend fun restPatch(
+        table: String,
+        query: String,
+        payload: JsonObject
+    ): Result<JsonArray> = runCatching {
+        val url = "${baseUrl()}/rest/v1/$table?$query"
+        val mediaType = "application/json".toMediaType()
+        val (code, body, ok) = executeWithAuthRetry { token ->
+            Request.Builder()
+                .url(url)
+                .header("apikey", anonKey())
+                .header("Authorization", "Bearer $token")
+                .header("Content-Type", "application/json")
+                .header("Prefer", "return=representation")
+                .patch(payload.toString().toRequestBody(mediaType))
+                .build()
+        }
+        if (!ok) throw formatFailure(table, "UPDATE", code, body)
+        if (body.isBlank()) JsonArray(emptyList()) else json.parseToJsonElement(body).jsonArray
+    }
+
+    private suspend fun restDelete(table: String, query: String): Result<Unit> = runCatching {
+        val url = "${baseUrl()}/rest/v1/$table?$query"
+        val (code, body, ok) = executeWithAuthRetry { token ->
+            Request.Builder()
+                .url(url)
+                .header("apikey", anonKey())
+                .header("Authorization", "Bearer $token")
+                .delete()
+                .build()
+        }
+        if (!ok) throw formatFailure(table, "DELETE", code, body)
+    }
+
+    // ---- Edge Function: orbit-join (NEVER create-livekit-token) ----
+    suspend fun invokeOrbitJoin(
+        code: String,
+        guestId: String?,
+        guestName: String?
+    ): OrbitJoinResult = withContext(Dispatchers.IO) {
+        val cleanCode = OrbitInviteCodeHelper.extractCode(code)
+        if (cleanCode.isBlank()) {
+            return@withContext OrbitJoinResult(
+                status = "error",
+                errorCode = "invite_not_found",
+                errorMessage = "Invite code is empty."
+            )
+        }
+        val payload = buildJsonObject {
+            put("code", cleanCode)
+            if (!guestId.isNullOrBlank()) put("guest_id", guestId)
+            if (!guestName.isNullOrBlank()) put("guest_name", guestName.trim())
+        }
+        val mediaType = "application/json".toMediaType()
+        val url = "${baseUrl()}/functions/v1/orbit-join"
+        try {
+            val (httpCode, raw, _) = executeWithAuthRetry { token ->
+                Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $token")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(mediaType))
+                    .build()
+            }
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            if (obj == null) {
+                return@withContext OrbitJoinResult(
+                    status = "error",
+                    errorCode = "unknown",
+                    errorMessage = "orbit-join HTTP $httpCode: $raw"
+                )
+            }
+            val errStr = obj["error"]?.jsonPrimitive?.contentOrNull
+                ?: obj["code"]?.jsonPrimitive?.contentOrNull?.takeIf { httpCode !in 200..299 }
+            if (!errStr.isNullOrBlank() || httpCode !in 200..299) {
+                val errCode = errStr ?: "unknown"
+                val msg = obj["message"]?.jsonPrimitive?.contentOrNull ?: friendlyOrbitError(errCode).second
+                val roomObj = obj["room"]?.runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), this) }?.getOrNull()
+                return@withContext OrbitJoinResult(
+                    status = "error",
+                    room = roomObj,
+                    errorCode = errCode,
+                    errorMessage = msg
+                )
+            }
+            val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "joined"
+            val room = obj["room"]?.let { runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }.getOrNull() }
+            val participant = obj["participant"]?.let { runCatching { json.decodeFromJsonElement(OrbitParticipant.serializer(), it) }.getOrNull() }
+            val lkObj = obj["livekit"]?.runCatching { jsonObject }?.getOrNull()
+            val lkUrl = obj["livekit_url"]?.jsonPrimitive?.contentOrNull
+                ?: obj["url"]?.jsonPrimitive?.contentOrNull
+                ?: lkObj?.get("url")?.jsonPrimitive?.contentOrNull
+            val lkToken = obj["livekit_token"]?.jsonPrimitive?.contentOrNull
+                ?: obj["token"]?.jsonPrimitive?.contentOrNull
+                ?: lkObj?.get("token")?.jsonPrimitive?.contentOrNull
+            val lkRoom = obj["livekit_room_name"]?.jsonPrimitive?.contentOrNull
+                ?: obj["room_name"]?.jsonPrimitive?.contentOrNull
+                ?: lkObj?.get("room_name")?.jsonPrimitive?.contentOrNull
+                ?: room?.id?.let { "orbit-$it" }
+            OrbitJoinResult(
+                status = status,
+                room = room,
+                participant = participant,
+                livekitUrl = lkUrl,
+                livekitToken = lkToken,
+                livekitRoomName = lkRoom
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "orbit-join exception: ${e.message}", e)
+            OrbitJoinResult(
+                status = "error",
+                errorCode = "network_error",
+                errorMessage = e.message ?: "Network error contacting orbit-join."
+            )
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal var cleanupHttpOverride: (suspend (url: String, bodyJson: String) -> Triple<Int, String, Boolean>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var fetchRoomOverride: (suspend (roomId: String) -> Result<OrbitRoom?>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var updateRoomOverride: (suspend (roomId: String, patch: JsonObject) -> Result<OrbitRoom?>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var insertEventOverride: (suspend (roomId: String, eventType: String) -> Result<OrbitEvent>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var fetchMyOrbitsOverride: (suspend (userId: String) -> Result<List<OrbitHistoryRow>>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var fetchHostSettingsOverride: (suspend (userId: String) -> Result<OrbitHostSettings>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var upsertHostSettingsOverride: (suspend (settings: OrbitHostSettings, body: JsonObject) -> Result<OrbitHostSettings>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var revokeInviteOverride: (suspend (inviteId: String) -> Result<Unit>)? = null
+
+    @androidx.annotation.VisibleForTesting
+    internal var createInviteOverride: (suspend (roomId: String, code: String, invitedUserId: String?, expiresAt: String?) -> Result<OrbitInvite>)? = null
+
+    /**
+     * Calls Supabase Edge Function `cleanup-orbit-media`.
+     * Never deletes `orbit-media` storage directly from the client.
+     * - Delete Replay passes `{ room_id, force_delete_replay: true }`
+     * - Summary cleanup now passes `{ room_id }`
+     */
+    suspend fun invokeCleanupOrbitMedia(
+        roomId: String,
+        forceDeleteReplay: Boolean = false
+    ): Result<OrbitCleanupResult> = withContext(Dispatchers.IO) {
+        val cleanRoomId = roomId.trim()
+        if (cleanRoomId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Missing room_id for cleanup"))
+        }
+        val payload = buildJsonObject {
+            put("room_id", cleanRoomId)
+            if (forceDeleteReplay) {
+                put("force_delete_replay", true)
+            }
+        }.toString()
+        val mediaType = "application/json".toMediaType()
+        val url = "${baseUrl()}/functions/v1/cleanup-orbit-media"
+        runCatching {
+            val (httpCode, raw, ok) = cleanupHttpOverride?.invoke(url, payload)
+                ?: executeWithAuthRetry { token ->
+                    Request.Builder()
+                        .url(url)
+                        .header("apikey", anonKey())
+                        .header("Authorization", "Bearer $token")
+                        .header("Content-Type", "application/json")
+                        .post(payload.toRequestBody(mediaType))
+                        .build()
+                }
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val objOk = obj?.get("ok")?.jsonPrimitive?.booleanOrNull
+            val errMsg = obj?.get("error")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: obj?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && (!ok || objOk == false) }
+            if (!ok || httpCode !in 200..299 || objOk == false || !errMsg.isNullOrBlank()) {
+                val exact = errMsg ?: raw.trim().ifBlank { "cleanup-orbit-media failed (HTTP $httpCode)" }
+                Log.e(TAG, "cleanup-orbit-media failed HTTP $httpCode: $exact")
+                error(exact)
+            }
+            val deletedFiles = obj?.get("deleted_files")?.jsonPrimitive?.intOrNull
+                ?: obj?.get("deletedFiles")?.jsonPrimitive?.intOrNull
+                ?: 0
+            val clearedThumbnails = obj?.get("cleared_thumbnails")?.jsonPrimitive?.intOrNull
+                ?: obj?.get("clearedThumbnails")?.jsonPrimitive?.intOrNull
+                ?: 0
+            val saveReplay = obj?.get("save_replay")?.jsonPrimitive?.booleanOrNull
+                ?: obj?.get("saveReplay")?.jsonPrimitive?.booleanOrNull
+            val msg = obj?.get("message")?.jsonPrimitive?.contentOrNull
+            OrbitCleanupResult(
+                ok = true,
+                roomId = cleanRoomId,
+                deletedFiles = deletedFiles,
+                clearedThumbnails = clearedThumbnails,
+                saveReplay = saveReplay,
+                message = msg
+            )
+        }
+    }
+
+    // ---- Rooms ----
+    suspend fun createRoom(
+        hostId: String,
+        type: String,
+        mode: String,
+        title: String,
+        allowGuests: Boolean,
+        joinRequests: Boolean,
+        allowComments: Boolean,
+        allowReactions: Boolean,
+        guestsCanSuggest: Boolean,
+        saveReplay: Boolean,
+        themeId: String,
+        inviteExpiresAt: String?
+    ): Result<OrbitRoom> {
+        val now = Instant.now().toString()
+        val body = buildJsonObject {
+            put("host_id", hostId)
+            put("type", type)
+            put("mode", mode)
+            put("title", title)
+            put("status", "live")
+            put("allow_guests", if (type == "private") false else allowGuests)
+            put("join_requests", if (type == "private") false else joinRequests)
+            put("allow_comments", allowComments)
+            put("allow_reactions", allowReactions)
+            put("guests_can_suggest", guestsCanSuggest)
+            put("save_replay", if (type == "private") false else saveReplay)
+            put("theme_id", themeId.ifBlank { "nebula_purple" })
+            if (!inviteExpiresAt.isNullOrBlank()) put("invite_expires_at", inviteExpiresAt)
+            put("playback_state", "paused")
+            put("playback_position_seconds", 0.0)
+            put("playback_updated_at", now)
+            put("started_at", now)
+        }
+        return restPost(TABLE_ROOMS, body).mapCatching { arr ->
+            val obj = arr.firstOrNull()?.jsonObject ?: error("No room returned by $TABLE_ROOMS")
+            json.decodeFromJsonElement(OrbitRoom.serializer(), obj)
+        }
+    }
+
+    suspend fun fetchRoom(roomId: String): Result<OrbitRoom?> {
+        fetchRoomOverride?.let { return it(roomId) }
+        return restGet(TABLE_ROOMS, "id=eq.${encode(roomId)}&select=*&limit=1").mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }
+        }
+    }
+
+    suspend fun updateRoom(roomId: String, patch: JsonObject): Result<OrbitRoom?> {
+        updateRoomOverride?.let { return it(roomId, patch) }
+        return restPatch(TABLE_ROOMS, "id=eq.${encode(roomId)}", patch).mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }
+        }
+    }
+
+    suspend fun updateRoomTheme(roomId: String, themeId: String): Result<OrbitRoom?> =
+        updateRoom(roomId, buildJsonObject { put("theme_id", themeId) })
+
+    // ---- Invites ----
+    suspend fun createInvite(
+        roomId: String,
+        code: String,
+        invitedUserId: String?,
+        expiresAt: String?
+    ): Result<OrbitInvite> {
+        createInviteOverride?.let { return it(roomId, code, invitedUserId, expiresAt) }
+        val body = buildJsonObject {
+            put("room_id", roomId)
+            put("code", code)
+            if (!invitedUserId.isNullOrBlank()) put("invited_user_id", invitedUserId)
+            if (!expiresAt.isNullOrBlank()) put("expires_at", expiresAt) else put("expires_at", JsonNull)
+        }
+        return restPost(TABLE_INVITES, body).mapCatching { arr ->
+            val obj = arr.firstOrNull()?.jsonObject ?: error("No invite returned by $TABLE_INVITES")
+            json.decodeFromJsonElement(OrbitInvite.serializer(), obj)
+        }
+    }
+
+    suspend fun fetchActiveInviteForRoom(roomId: String): Result<OrbitInvite?> =
+        restGet(
+            TABLE_INVITES,
+            "room_id=eq.${encode(roomId)}&revoked_at=is.null&order=created_at.desc&limit=1"
+        ).mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitInvite.serializer(), it) }
+        }
+
+    suspend fun fetchInviteByCode(code: String): Result<OrbitInvite?> {
+        val clean = OrbitInviteCodeHelper.extractCode(code)
+        return restGet(TABLE_INVITES, "code=eq.${encode(clean)}&select=*&limit=1").mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitInvite.serializer(), it) }
+        }
+    }
+
+    suspend fun revokeInvite(inviteId: String): Result<Unit> {
+        revokeInviteOverride?.let { return it(inviteId) }
+        return restPatch(
+            TABLE_INVITES,
+            "id=eq.${encode(inviteId)}",
+            buildJsonObject { put("revoked_at", Instant.now().toString()) }
+        ).map { }
+    }
+
+    // ---- Participants ----
+    suspend fun fetchParticipants(roomId: String): Result<List<OrbitParticipant>> =
+        restGet(TABLE_PARTICIPANTS, "room_id=eq.${encode(roomId)}&order=created_at.asc").mapCatching { arr ->
+            arr.map { json.decodeFromJsonElement(OrbitParticipant.serializer(), it) }
+        }
+
+    suspend fun upsertHostParticipant(roomId: String, hostId: String): Result<OrbitParticipant> {
+        val body = buildJsonObject {
+            put("room_id", roomId)
+            put("user_id", hostId)
+            put("role", "host")
+            put("status", "joined")
+            put("mic_on", false)
+            put("muted_by_host", false)
+            put("hand_raised", false)
+            put("can_speak", true)
+            put("joined_at", Instant.now().toString())
+        }
+        return restPost(TABLE_PARTICIPANTS, body).mapCatching { arr ->
+            val obj = arr.firstOrNull()?.jsonObject ?: error("No host participant returned")
+            json.decodeFromJsonElement(OrbitParticipant.serializer(), obj)
+        }
+    }
+
+    suspend fun updateParticipant(participantId: String, patch: JsonObject): Result<OrbitParticipant?> =
+        restPatch(TABLE_PARTICIPANTS, "id=eq.${encode(participantId)}", patch).mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitParticipant.serializer(), it) }
+        }
+
+    // ---- Queue ----
+    suspend fun fetchQueue(roomId: String): Result<List<OrbitQueueItem>> =
+        restGet(TABLE_QUEUE, "room_id=eq.${encode(roomId)}&status=neq.removed&order=position.asc,created_at.asc").mapCatching { arr ->
+            arr.map { json.decodeFromJsonElement(OrbitQueueItem.serializer(), it) }
+        }
+
+    suspend fun insertQueueItem(
+        roomId: String,
+        url: String,
+        source: String,
+        title: String,
+        thumbnailUrl: String?,
+        durationSeconds: Double?,
+        note: String?,
+        addedBy: String?,
+        addedByGuestId: String?,
+        position: Int,
+        status: String
+    ): Result<OrbitQueueItem> {
+        val body = buildJsonObject {
+            put("room_id", roomId)
+            put("url", url)
+            put("source", source)
+            put("title", title)
+            if (!thumbnailUrl.isNullOrBlank()) put("thumbnail_url", thumbnailUrl)
+            if (durationSeconds != null && durationSeconds > 0.0) put("duration_seconds", durationSeconds)
+            if (!note.isNullOrBlank()) put("note", note.trim())
+            if (!addedBy.isNullOrBlank()) put("added_by", addedBy)
+            if (!addedByGuestId.isNullOrBlank()) put("added_by_guest_id", addedByGuestId)
+            put("position", position)
+            put("status", status)
+        }
+        return restPost(TABLE_QUEUE, body).mapCatching { arr ->
+            val obj = arr.firstOrNull()?.jsonObject ?: error("No queue row returned")
+            json.decodeFromJsonElement(OrbitQueueItem.serializer(), obj)
+        }
+    }
+
+    suspend fun updateQueueItem(itemId: String, patch: JsonObject): Result<OrbitQueueItem?> =
+        restPatch(TABLE_QUEUE, "id=eq.${encode(itemId)}", patch).mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitQueueItem.serializer(), it) }
+        }
+
+    // ---- Events (comments, reactions, raise_hand, play/pause/seek, etc.) ----
+    suspend fun fetchEvents(
+        roomId: String,
+        limit: Int = 80,
+        beforeIso: String? = null
+    ): Result<List<OrbitEvent>> {
+        val beforeFilter = if (!beforeIso.isNullOrBlank()) "&created_at=lt.${encode(beforeIso)}" else ""
+        return restGet(
+            TABLE_EVENTS,
+            "room_id=eq.${encode(roomId)}$beforeFilter&order=created_at.desc&limit=$limit"
+        ).mapCatching { arr ->
+            arr.map { json.decodeFromJsonElement(OrbitEvent.serializer(), it) }.reversed()
+        }
+    }
+
+    suspend fun insertEvent(
+        roomId: String,
+        actorId: String?,
+        actorGuestId: String?,
+        eventType: String,
+        payload: JsonObject = buildJsonObject {}
+    ): Result<OrbitEvent> {
+        insertEventOverride?.let { return it(roomId, eventType) }
+        val isCoreEvent = eventType == "comment" || eventType == "reaction"
+        if (!isCoreEvent && rejectedEventTypes.contains(eventType)) {
+            return Result.failure(IllegalStateException("Skipped unsupported orbit_events type '$eventType'"))
+        }
+
+        val candidates = buildList {
+            val learned = resolvedEventTypeAliases[eventType]
+            if (!learned.isNullOrBlank()) {
+                add(learned)
+            } else {
+                add(eventType)
+                if (!isCoreEvent) {
+                    EVENT_TYPE_FALLBACKS[eventType]?.forEach { alt ->
+                        if (alt != eventType) add(alt)
+                    }
+                }
+            }
+        }
+
+        var lastCode = 0
+        var lastBody = ""
+        for ((idx, candidateType) in candidates.withIndex()) {
+            val finalPayload = if (candidateType != eventType) {
+                buildJsonObject {
+                    payload.forEach { (k, v) -> put(k, v) }
+                    put("original_event_type", eventType)
+                }
+            } else {
+                payload
+            }
+            val bodyJson = buildJsonObject {
+                put("room_id", roomId)
+                if (!actorId.isNullOrBlank()) put("actor_id", actorId)
+                if (!actorGuestId.isNullOrBlank()) put("actor_guest_id", actorGuestId)
+                put("event_type", candidateType)
+                put("payload", finalPayload)
+            }
+            val res = runCatching { restPostRaw(TABLE_EVENTS, bodyJson) }.getOrElse { err ->
+                return Result.failure(err)
+            }
+            val (code, respBody, ok) = res
+            if (ok) {
+                if (candidateType != eventType) {
+                    resolvedEventTypeAliases[eventType] = candidateType
+                    Log.i(TAG, "Mapped orbit_events event_type '$eventType' -> '$candidateType'")
+                }
+                return runCatching {
+                    val arr = if (respBody.isBlank()) JsonArray(emptyList()) else json.parseToJsonElement(respBody).jsonArray
+                    val obj = arr.firstOrNull()?.jsonObject ?: error("No event row returned")
+                    json.decodeFromJsonElement(OrbitEvent.serializer(), obj)
+                }
+            }
+            lastCode = code
+            lastBody = respBody
+            val isCheckConstraintViolation =
+                code == 400 && (respBody.contains("23514") || respBody.contains("orbit_events_event_type_check", ignoreCase = true))
+            if (!isCheckConstraintViolation) {
+                // Real auth/network/RLS error — fail loudly as usual
+                return Result.failure(formatFailure(TABLE_EVENTS, "INSERT", code, respBody))
+            }
+            if (idx < candidates.lastIndex) {
+                Log.d(TAG, "orbit_events rejected event_type '$candidateType' by check constraint; trying next fallback")
+            }
+        }
+
+        if (!isCoreEvent) {
+            rejectedEventTypes.add(eventType)
+            Log.w(TAG, "orbit_events check constraint rejected '$eventType' and all fallbacks (HTTP $lastCode); suppressing repeats this session")
+            return Result.failure(IllegalStateException("orbit_events_event_type_check rejected '$eventType'"))
+        }
+        return Result.failure(formatFailure(TABLE_EVENTS, "INSERT", lastCode, lastBody))
+    }
+
+    // ---- Orbit Comment Likes (STRICTLY orbit_comment_likes, NEVER comment_likes!) ----
+    suspend fun fetchOrbitCommentLikes(roomId: String): Result<List<OrbitCommentLike>> =
+        restGet(TABLE_ORBIT_COMMENT_LIKES, "room_id=eq.${encode(roomId)}&select=*").mapCatching { arr ->
+            arr.map { json.decodeFromJsonElement(OrbitCommentLike.serializer(), it) }
+        }
+
+    suspend fun insertOrbitCommentLike(
+        roomId: String,
+        commentEventId: String,
+        userId: String?,
+        guestId: String?
+    ): Result<OrbitCommentLike> {
+        val body = buildJsonObject {
+            put("room_id", roomId)
+            put("comment_event_id", commentEventId)
+            if (!userId.isNullOrBlank()) put("user_id", userId)
+            if (!guestId.isNullOrBlank()) put("guest_id", guestId)
+        }
+        return restPost(TABLE_ORBIT_COMMENT_LIKES, body).mapCatching { arr ->
+            val obj = arr.firstOrNull()?.jsonObject ?: error("No row returned by $TABLE_ORBIT_COMMENT_LIKES")
+            json.decodeFromJsonElement(OrbitCommentLike.serializer(), obj)
+        }
+    }
+
+    suspend fun deleteOrbitCommentLike(
+        roomId: String,
+        commentEventId: String,
+        userId: String?,
+        guestId: String?
+    ): Result<Unit> {
+        val actorFilter = when {
+            !userId.isNullOrBlank() -> "user_id=eq.${encode(userId)}"
+            !guestId.isNullOrBlank() -> "guest_id=eq.${encode(guestId)}"
+            else -> return Result.failure(IllegalArgumentException("Missing actor id"))
+        }
+        return restDelete(
+            TABLE_ORBIT_COMMENT_LIKES,
+            "room_id=eq.${encode(roomId)}&comment_event_id=eq.${encode(commentEventId)}&$actorFilter"
+        )
+    }
+
+    // ---- Host Settings ----
+    suspend fun fetchHostSettings(userId: String): Result<OrbitHostSettings> {
+        fetchHostSettingsOverride?.let { return it(userId) }
+        return restGet(TABLE_HOST_SETTINGS, "user_id=eq.${encode(userId)}&limit=1").mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitHostSettings.serializer(), it) }
+                ?: OrbitHostSettings(userId = userId)
+        }
+    }
+
+    suspend fun upsertHostSettings(settings: OrbitHostSettings): Result<OrbitHostSettings> {
+        val encoded = json.encodeToJsonElement(
+            OrbitHostSettings.serializer(),
+            settings.copy(updatedAt = Instant.now().toString())
+        ).jsonObject
+        val body = buildJsonObject {
+            encoded.forEach { (k, v) -> put(k, v) }
+            // Keep explicit null when Never is selected so merge-duplicates clears previous expiry hours.
+            val hrs = settings.defaultLinkExpiryHours
+            if (hrs == null) {
+                put("default_link_expiry_hours", JsonNull)
+            } else {
+                put("default_link_expiry_hours", hrs)
+            }
+        }
+        upsertHostSettingsOverride?.let { return it(settings, body) }
+        return restPost(
+            TABLE_HOST_SETTINGS,
+            body,
+            prefer = "resolution=merge-duplicates,return=representation",
+            query = "on_conflict=user_id"
+        ).mapCatching { arr ->
+            arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitHostSettings.serializer(), it) } ?: settings
+        }
+    }
+
+    // ---- My Orbits (host_id=me OR orbit_participants user_id=me, deduped by room id) ----
+    suspend fun fetchMyOrbits(userId: String): Result<List<OrbitHistoryRow>> = withContext(Dispatchers.IO) {
+        fetchMyOrbitsOverride?.let { return@withContext it(userId) }
+        runCatching {
+            val hostedRooms = restGet(
+                TABLE_ROOMS,
+                "host_id=eq.${encode(userId)}&order=created_at.desc&limit=50"
+            ).getOrThrow().map { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }
+
+            val myPartRoomIds = restGet(
+                TABLE_PARTICIPANTS,
+                "user_id=eq.${encode(userId)}&select=room_id&order=created_at.desc&limit=80"
+            ).getOrDefault(JsonArray(emptyList()))
+                .mapNotNull { it.jsonObject["room_id"]?.jsonPrimitive?.contentOrNull }
+                .distinct()
+
+            val joinedRooms = if (myPartRoomIds.isNotEmpty()) {
+                val idList = myPartRoomIds.joinToString(",") { it }
+                restGet(
+                    TABLE_ROOMS,
+                    "id=in.($idList)&order=created_at.desc&limit=50"
+                ).getOrDefault(JsonArray(emptyList()))
+                    .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }.getOrNull() }
+            } else emptyList()
+
+            val allRooms = (hostedRooms + joinedRooms)
+                .distinctBy { it.id }
+                .sortedByDescending { parseOrbitIsoMs(it.startedAt ?: it.createdAt) }
+
+            allRooms.map { room ->
+                val pCount = runCatching {
+                    restGet(TABLE_PARTICIPANTS, "room_id=eq.${encode(room.id)}&select=id").getOrNull()?.size ?: 0
+                }.getOrDefault(0)
+                val qArr = runCatching {
+                    restGet(TABLE_QUEUE, "room_id=eq.${encode(room.id)}&status=neq.removed&select=id,thumbnail_url&limit=20").getOrNull()
+                }.getOrNull()
+                val invCode = runCatching {
+                    fetchActiveInviteForRoom(room.id).getOrNull()?.code.orEmpty()
+                }.getOrDefault("")
+                val thumb = qArr?.firstOrNull {
+                    !it.jsonObject["thumbnail_url"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+                }?.jsonObject?.get("thumbnail_url")?.jsonPrimitive?.contentOrNull
+                OrbitHistoryRow(
+                    room = room,
+                    participantCount = pCount,
+                    mediaCount = qArr?.size ?: 0,
+                    inviteCode = invCode,
+                    coverThumbnailUrl = thumb ?: room.coverUrl
+                )
+            }
+        }
+    }
+
+    // ---- Live Open Orbits ONLY (never Private!) with joined count, orbit_comment_likes count, and first 3 follower/following avatars ----
+    suspend fun fetchLiveOpenOrbits(
+        currentUserId: String,
+        connectedUserIds: Set<String>
+    ): Result<List<OrbitLiveOpenItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val openRooms = restGet(
+                TABLE_ROOMS,
+                "type=eq.open&status=eq.live&order=started_at.desc.nullslast,created_at.desc&limit=40"
+            ).getOrThrow().mapNotNull {
+                runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }.getOrNull()
+            }.filter { !it.isPrivate && it.isLive }
+
+            if (openRooms.isEmpty()) return@runCatching emptyList()
+
+            val partialItems = openRooms.map { room ->
+                val partArr = runCatching {
+                    restGet(
+                        TABLE_PARTICIPANTS,
+                        "room_id=eq.${encode(room.id)}&status=eq.joined&select=user_id,guest_id"
+                    ).getOrNull()
+                }.getOrNull()
+                val joinedCount = partArr?.size ?: 0
+                val joinedUserIds = partArr?.mapNotNull {
+                    it.jsonObject["user_id"]?.jsonPrimitive?.contentOrNull?.takeIf { uid -> uid.isNotBlank() }
+                }?.distinct().orEmpty()
+
+                val qArr = runCatching {
+                    restGet(
+                        TABLE_QUEUE,
+                        "room_id=eq.${encode(room.id)}&status=in.(playing,queued)&select=thumbnail_url,status&order=position.asc&limit=10"
+                    ).getOrNull()
+                }.getOrNull()
+                val thumb = qArr?.firstOrNull {
+                    it.jsonObject["status"]?.jsonPrimitive?.contentOrNull.equals("playing", true) &&
+                        !it.jsonObject["thumbnail_url"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+                }?.jsonObject?.get("thumbnail_url")?.jsonPrimitive?.contentOrNull
+                    ?: qArr?.firstOrNull {
+                        !it.jsonObject["thumbnail_url"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+                    }?.jsonObject?.get("thumbnail_url")?.jsonPrimitive?.contentOrNull
+                    ?: room.coverUrl
+
+                val invCode = runCatching {
+                    fetchActiveInviteForRoom(room.id).getOrNull()?.code.orEmpty()
+                }.getOrDefault("")
+
+                // STRICTLY queries orbit_comment_likes (never comment_likes!)
+                val likesCount = runCatching {
+                    restGet(
+                        TABLE_ORBIT_COMMENT_LIKES,
+                        "room_id=eq.${encode(room.id)}&select=id"
+                    ).getOrNull()?.size ?: 0
+                }.getOrDefault(0)
+
+                val matchedIds = if (connectedUserIds.isNotEmpty()) {
+                    joinedUserIds.filter { it != currentUserId && it in connectedUserIds }.take(3)
+                } else emptyList()
+
+                Triple(
+                    OrbitLiveOpenItem(
+                        room = room,
+                        inviteCode = invCode,
+                        thumbnailUrl = thumb,
+                        joinedCount = joinedCount,
+                        joinedUserIds = joinedUserIds,
+                        commentLikesCount = likesCount
+                    ),
+                    matchedIds,
+                    room.id
+                )
+            }
+
+            val allMatchedUserIds = partialItems.flatMap { it.second }.distinct()
+            val profilesMap = if (allMatchedUserIds.isNotEmpty()) fetchProfilesLite(allMatchedUserIds) else emptyMap()
+
+            partialItems.map { (item, matchedIds, _) ->
+                item.copy(
+                    stackedConnectionProfiles = matchedIds.mapNotNull { uid -> profilesMap[uid] }.take(3)
+                )
+            }
+        }
+    }
+
+    // ---- Fetch profiles for participant avatars/names ----
+    suspend fun fetchProfilesLite(userIds: List<String>): Map<String, OrbitParticipantProfileLite> = withContext(Dispatchers.IO) {
+        val clean = userIds.filter { it.isNotBlank() && SupabaseClient.isValidUuid(it) }.distinct()
+        if (clean.isEmpty()) return@withContext emptyMap()
+        runCatching {
+            val idCsv = clean.joinToString(",")
+            val (code, body, ok) = executeWithAuthRetry { token ->
+                Request.Builder()
+                    .url("${baseUrl()}/rest/v1/profiles?id=in.($idCsv)&select=id,username,full_name,display_name,avatar_url")
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+            }
+            if (!ok) return@runCatching emptyMap()
+            json.parseToJsonElement(body).jsonArray.mapNotNull { el ->
+                val obj = el.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val name = obj["full_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: obj["display_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: obj["username"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: "User"
+                val handle = obj["username"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val avatar = obj["avatar_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                id to OrbitParticipantProfileLite(key = id, displayName = name, handle = handle, avatarUrl = avatar)
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    // ---- Real Media Metadata Fetcher (oEmbed + filename + web fallback) ----
+    suspend fun fetchMediaMetadata(rawUrl: String): OrbitMediaMetadata = withContext(Dispatchers.IO) {
+        val normalized = OrbitInviteCodeHelper.normalizeHttpUrl(rawUrl)
+        val source = OrbitInviteCodeHelper.detectSource(normalized)
+        val fallbackTitle = when (source) {
+            "direct_video", "direct_audio", "image" -> cleanDirectMediaFilename(normalized)
+            else -> orbitSourceDisplayLabel(source)
+        }
+        val oembedUrl = when (source) {
+            "youtube" -> "https://www.youtube.com/oembed?url=${encode(normalized)}&format=json"
+            "spotify" -> "https://open.spotify.com/oembed?url=${encode(normalized)}"
+            "soundcloud" -> "https://soundcloud.com/oembed?url=${encode(normalized)}&format=json"
+            else -> null
+        }
+        if (oembedUrl != null) {
+            val fetched = runCatching {
+                httpClient.newCall(
+                    Request.Builder().url(oembedUrl).header("Accept", "application/json").get().build()
+                ).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                    val t = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val thumb = obj["thumbnail_url"]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (t.isNotBlank() || !thumb.isNullOrBlank()) {
+                        OrbitMediaMetadata(
+                            url = normalized,
+                            source = source,
+                            title = t.ifBlank { fallbackTitle },
+                            thumbnailUrl = thumb
+                        )
+                    } else null
+                }
+            }.getOrNull()
+            if (fetched != null) return@withContext fetched
+        }
+        if (source == "image") {
+            return@withContext OrbitMediaMetadata(
+                url = normalized,
+                source = source,
+                title = fallbackTitle,
+                thumbnailUrl = normalized
+            )
+        }
+        if (source == "web") {
+            val webFetched = runCatching {
+                httpClient.newCall(
+                    Request.Builder()
+                        .url(normalized)
+                        .header("User-Agent", "Mozilla/5.0 MegaChatGo/1.0")
+                        .get()
+                        .build()
+                ).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val html = resp.body?.string()?.take(24_000).orEmpty()
+                    val ogTitle = Regex("""property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)
+                    val htmlTitle = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)
+                    val ogImage = Regex("""property=["']og:image["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)
+                    val resolvedTitle = (ogTitle ?: htmlTitle)?.trim()?.takeIf { it.isNotBlank() } ?: fallbackTitle
+                    OrbitMediaMetadata(
+                        url = normalized,
+                        source = source,
+                        title = resolvedTitle,
+                        thumbnailUrl = ogImage?.trim()?.takeIf { it.startsWith("http") }
+                    )
+                }
+            }.getOrNull()
+            if (webFetched != null) return@withContext webFetched
+        }
+        OrbitMediaMetadata(
+            url = normalized,
+            source = source,
+            title = fallbackTitle,
+            thumbnailUrl = OrbitInviteCodeHelper.extractYouTubeId(normalized)?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
+        )
+    }
+
+    // ---- Realtime Channels filtered by room_id (NEVER subscribes to comment_likes!) ----
+    fun subscribeRoomRealtime(
+        roomId: String,
+        onRoomChanged: (JsonObject) -> Unit,
+        onParticipantsChanged: (JsonObject) -> Unit,
+        onQueueChanged: (JsonObject) -> Unit,
+        onEventsChanged: (JsonObject) -> Unit,
+        onOrbitCommentLikesChanged: (JsonObject) -> Unit
+    ): List<SupabaseClient.SupabaseChannel> {
+        val filter = "room_id=eq.$roomId"
+        val roomFilter = "id=eq.$roomId"
+        val channels = listOf(
+            SupabaseClient.channel("orbit_room_$roomId").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_ROOMS,
+                filter = roomFilter,
+                onUpdate = onRoomChanged
+            ),
+            SupabaseClient.channel("orbit_participants_$roomId").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_PARTICIPANTS,
+                filter = filter,
+                onUpdate = onParticipantsChanged
+            ),
+            SupabaseClient.channel("orbit_queue_$roomId").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_QUEUE,
+                filter = filter,
+                onUpdate = onQueueChanged
+            ),
+            SupabaseClient.channel("orbit_events_$roomId").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_EVENTS,
+                filter = filter,
+                onUpdate = onEventsChanged
+            ),
+            SupabaseClient.channel("orbit_comment_likes_$roomId").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_ORBIT_COMMENT_LIKES,
+                filter = filter,
+                onUpdate = onOrbitCommentLikesChanged
+            )
+        )
+        return channels
+    }
+}

@@ -366,9 +366,9 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
 
             val bodyDeepLink = if (isWaveMention && wavePostId.isNotBlank()) "/wave/$waveId#post=$wavePostId" else "/wave/$waveId"
             val bodyUri = if (isWaveMention && wavePostId.isNotBlank()) {
-                android.net.Uri.parse("https://megachat.app/wave/$waveId?post_id=$wavePostId")
+                android.net.Uri.parse("https://megachat-go.vercel.app/wave/$waveId?post_id=$wavePostId")
             } else {
-                android.net.Uri.parse("https://megachat.app/wave/$waveId")
+                android.net.Uri.parse("https://megachat-go.vercel.app/wave/$waveId")
             }
             val bodyIntent = android.content.Intent(applicationContext, com.example.MainActivity::class.java).apply {
                 flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -410,7 +410,7 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
 
             val viewWaveActionIntent = android.content.Intent(applicationContext, com.example.MainActivity::class.java).apply {
                 flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                data = android.net.Uri.parse("https://megachat.app/wave/$waveId?post_id=$wavePostId")
+                data = android.net.Uri.parse("https://megachat-go.vercel.app/wave/$waveId?post_id=$wavePostId")
                 putExtra("deep_link", "/wave/$waveId#post=$wavePostId")
                 putExtra("wave_id", waveId)
                 putExtra("post_id", wavePostId)

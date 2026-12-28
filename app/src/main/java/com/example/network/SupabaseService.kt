@@ -5766,11 +5766,18 @@ object SupabaseClient {
         }
     }
 
-    fun buildPushSubscriptionPayload(userId: String, token: String): Map<String, Any?> = mapOf(
-        "user_id" to userId,
-        "fcm_token" to token,
-        "device_type" to "android"
-    )
+    fun buildPushSubscriptionPayload(
+        userId: String,
+        token: String,
+        deviceId: String? = null
+    ): Map<String, Any?> = buildMap {
+        put("user_id", userId)
+        put("fcm_token", token)
+        put("device_type", "android")
+        if (!deviceId.isNullOrBlank()) {
+            put("device_id", deviceId)
+        }
+    }
 
     private fun isTransientFcmFetchError(error: Throwable?): Boolean {
         if (error == null) return false
@@ -6125,6 +6132,13 @@ object SupabaseClient {
                 }
 
                 val validToken: String = token!!
+                val deviceId = appCtx?.let { SecurityAuthApi.getOrCreateStableDeviceId(it) }.orEmpty()
+                if (deviceId.isBlank()) {
+                    val err = "Missing stable device_id for push_subscriptions upsert"
+                    lastPushRegistrationError = err
+                    Log.e("PUSH_REG", err)
+                    return@withLock false
+                }
                 Log.i("PUSH_REG", "token success length=${validToken.length}")
                 updatePushDebugState(appCtx) {
                     it.copy(
@@ -6134,26 +6148,29 @@ object SupabaseClient {
                     )
                 }
 
-                val payload = buildPushSubscriptionPayload(userId = userId, token = validToken)
                 lastPushHttpCode = null
                 lastPushHttpMessage = null
                 Log.i(
                     "PUSH_REG",
-                    "upsert start table=push_subscriptions onConflict=fcm_token user_id=$userId device_type=android"
+                    "upsert start table=push_subscriptions user_id=$userId device_id=$deviceId device_type=android"
                 )
                 updatePushDebugState(appCtx) {
                     it.copy(
                         stageReached = "upsert_start",
                         upsertHttpCode = null,
-                        upsertMessage = "sending POST /rest/v1/push_subscriptions..."
+                        upsertMessage = "syncing /rest/v1/push_subscriptions..."
                     )
                 }
-                val (success, errorDetail) = from("push_subscriptions").insertWithError(payload, onConflict = "fcm_token")
+                val (success, errorDetail) = upsertPushSubscriptionSafe(
+                    userId = userId,
+                    deviceId = deviceId,
+                    validToken = validToken
+                )
                 val httpCode = lastPushHttpCode
                 if (success) {
                     lastPushRegistrationError = null
                     val okMsg = lastPushHttpMessage ?: "OK"
-                    Log.i("PUSH_REG", "upsert success user_id=$userId http=${httpCode ?: 200}")
+                    Log.i("PUSH_REG", "upsert success user_id=$userId device_id=$deviceId http=${httpCode ?: 200}")
                     updatePushDebugState(appCtx) {
                         it.copy(
                             stageReached = "upsert_success",
@@ -6194,6 +6211,167 @@ object SupabaseClient {
         }
     }
 
+    internal suspend fun upsertPushSubscriptionSafe(
+        userId: String,
+        deviceId: String,
+        validToken: String,
+        baseUrlOverride: String? = null,
+        anonKeyOverride: String? = null,
+        bearerTokenOverride: String? = null
+    ): Pair<Boolean, String?> = withContext(Dispatchers.IO) {
+        val cleanUid = userId.trim()
+        val cleanDeviceId = deviceId.trim()
+        val cleanToken = validToken.trim()
+        if (cleanUid.isBlank() || cleanDeviceId.isBlank() || cleanToken.isBlank()) {
+            return@withContext false to "Missing user_id, device_id, or non-empty fcm_token"
+        }
+
+        val base = (baseUrlOverride ?: Supabase.supabaseUrl).trimEnd('/')
+        val key = anonKeyOverride ?: Supabase.supabaseKey
+        var activeToken = bearerTokenOverride ?: currentAccessToken ?: key
+        val client = OkHttpClient.Builder()
+            .connectTimeout(10_000L, TimeUnit.MILLISECONDS)
+            .writeTimeout(10_000L, TimeUnit.MILLISECONDS)
+            .readTimeout(10_000L, TimeUnit.MILLISECONDS)
+            .build()
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val encUid = URLEncoder.encode(cleanUid, "UTF-8")
+        val encDid = URLEncoder.encode(cleanDeviceId, "UTF-8")
+        val encTok = URLEncoder.encode(cleanToken, "UTF-8")
+        val nowIso = java.time.Instant.now().toString()
+
+        suspend fun queryRowId(filter: String): String? {
+            fun execGet(tokenToUse: String): Triple<Int, String, String?> {
+                val req = Request.Builder()
+                    .url("$base/rest/v1/push_subscriptions?select=id,user_id,device_id,fcm_token&$filter&limit=1")
+                    .header("apikey", key)
+                    .header("Authorization", "Bearer $tokenToUse")
+                    .get()
+                    .build()
+                return client.newCall(req).execute().use { resp ->
+                    Triple(resp.code, resp.body?.string().orEmpty(), if (resp.isSuccessful) null else resp.message)
+                }
+            }
+            var (code, body, _) = runCatching { execGet(activeToken) }.getOrElse { return null }
+            if ((code == 401 || code == 403 || body.contains("jwt", ignoreCase = true)) && bearerTokenOverride == null) {
+                val refreshed = ensureValidAccessToken(forceRefresh = true)
+                if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                    activeToken = refreshed
+                    val retry = runCatching { execGet(activeToken) }.getOrElse { return null }
+                    code = retry.first
+                    body = retry.second
+                }
+            }
+            if (code !in 200..299 || body.isBlank()) return null
+            val arr = runCatching { json.decodeFromString<JsonArray>(body) }.getOrNull() ?: return null
+            val obj = arr.firstOrNull() as? JsonObject ?: return null
+            return (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        }
+
+        suspend fun patchOrPost(
+            method: String,
+            url: String,
+            initialFields: MutableMap<String, JsonElement>
+        ): Pair<Boolean, String?> {
+            val missingColRegex = Regex("Could not find the '([^']+)' column")
+            for (attempt in 0..4) {
+                val bodyStr = JsonObject(initialFields).toString()
+                fun execWrite(tokenToUse: String): Triple<Int, Boolean, String> {
+                    val builder = Request.Builder()
+                        .url(url)
+                        .header("apikey", key)
+                        .header("Authorization", "Bearer $tokenToUse")
+                        .header("Content-Type", "application/json")
+                        .header("Prefer", "return=minimal")
+                    val reqBody = bodyStr.toRequestBody(jsonMedia)
+                    if (method == "PATCH") builder.patch(reqBody) else builder.post(reqBody)
+                    return client.newCall(builder.build()).execute().use { resp ->
+                        Triple(resp.code, resp.isSuccessful, resp.body?.string().orEmpty())
+                    }
+                }
+                var (code, ok, errBody) = runCatching { execWrite(activeToken) }.getOrElse { ex ->
+                    lastPushHttpCode = null
+                    lastPushHttpMessage = ex.message
+                    return false to (ex.message ?: "Push subscription network error")
+                }
+                if (!ok && (code == 401 || code == 403 || errBody.contains("jwt", ignoreCase = true)) && bearerTokenOverride == null) {
+                    val refreshed = ensureValidAccessToken(forceRefresh = true)
+                    if (!refreshed.isNullOrBlank() && refreshed != activeToken) {
+                        activeToken = refreshed
+                        val retry = runCatching { execWrite(activeToken) }.getOrElse { ex ->
+                            lastPushHttpCode = null
+                            lastPushHttpMessage = ex.message
+                            return false to (ex.message ?: "Push subscription retry network error")
+                        }
+                        code = retry.first
+                        ok = retry.second
+                        errBody = retry.third
+                    }
+                }
+                lastPushHttpCode = code
+                if (ok) {
+                    lastPushHttpMessage = "OK"
+                    return true to null
+                }
+                val missingCol = if (code == 400 && (errBody.contains("PGRST204") || errBody.contains("Could not find the '"))) {
+                    missingColRegex.find(errBody)?.groupValues?.getOrNull(1)
+                } else null
+                if (!missingCol.isNullOrBlank() && initialFields.containsKey(missingCol)) {
+                    initialFields.remove(missingCol)
+                    continue
+                }
+                val formattedErr = formatSupabaseError(code, errBody)
+                lastPushHttpMessage = formattedErr
+                return false to formattedErr
+            }
+            return false to "Push subscription write failed after retries"
+        }
+
+        // 1. Find existing row matching user_id + device_id -> update fcm_token (non-empty), device_type, updated_at
+        val rowByDeviceId = queryRowId("user_id=eq.$encUid&device_id=eq.$encDid")
+        if (!rowByDeviceId.isNullOrBlank()) {
+            val fields = linkedMapOf<String, JsonElement>(
+                "fcm_token" to JsonPrimitive(cleanToken),
+                "device_type" to JsonPrimitive("android"),
+                "updated_at" to JsonPrimitive(nowIso)
+            )
+            return@withContext patchOrPost(
+                method = "PATCH",
+                url = "$base/rest/v1/push_subscriptions?id=eq.${URLEncoder.encode(rowByDeviceId, "UTF-8")}&user_id=eq.$encUid",
+                initialFields = fields
+            )
+        }
+
+        // 2. If not found, find existing row matching user_id + fcm_token -> update its device_id instead of duplicating
+        val rowByToken = queryRowId("user_id=eq.$encUid&fcm_token=eq.$encTok")
+        if (!rowByToken.isNullOrBlank()) {
+            val fields = linkedMapOf<String, JsonElement>(
+                "device_id" to JsonPrimitive(cleanDeviceId),
+                "device_type" to JsonPrimitive("android"),
+                "updated_at" to JsonPrimitive(nowIso)
+            )
+            return@withContext patchOrPost(
+                method = "PATCH",
+                url = "$base/rest/v1/push_subscriptions?id=eq.${URLEncoder.encode(rowByToken, "UTF-8")}&user_id=eq.$encUid",
+                initialFields = fields
+            )
+        }
+
+        // 3. Only if neither exists -> insert ONE row for user_id + fcm_token + device_id + device_type
+        val insertFields = linkedMapOf<String, JsonElement>(
+            "user_id" to JsonPrimitive(cleanUid),
+            "fcm_token" to JsonPrimitive(cleanToken),
+            "device_id" to JsonPrimitive(cleanDeviceId),
+            "device_type" to JsonPrimitive("android"),
+            "updated_at" to JsonPrimitive(nowIso)
+        )
+        patchOrPost(
+            method = "POST",
+            url = "$base/rest/v1/push_subscriptions",
+            initialFields = insertFields
+        )
+    }
+
     fun savePushToken(
         context: android.content.Context? = null,
         overrideUserId: String? = null,
@@ -6212,39 +6390,15 @@ object SupabaseClient {
         previousUserId: String?,
         context: android.content.Context? = null
     ) = withContext(Dispatchers.IO) {
-        val cleanUid = previousUserId?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext
-        val safeUid = cleanUid.takeIf { isValidUuid(it) } ?: ensureValidUuidString(cleanUid)
-        if (!isValidUuid(safeUid)) return@withContext
-        val appCtx = context?.applicationContext ?: appContextRef
-        if (appCtx != null) {
-            initSessionContext(appCtx)
-        }
-        try {
-            ensureValidAccessToken(forceRefresh = false)
-            val token = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1).getOrNull()?.trim()
-            if (!token.isNullOrBlank()) {
-                val (ok, err) = from("push_subscriptions").deleteWithError {
-                    filter {
-                        eq("user_id", safeUid)
-                        eq("fcm_token", token)
-                    }
-                }
-                if (ok) {
-                    Log.i("PUSH_REG", "Push subscription removed for switched-out user_id=$safeUid")
-                } else {
-                    Log.e("PUSH_REG", "deletePushTokenForAccountSwitch failed for user_id=$safeUid: $err")
-                }
-            } else {
-                Log.w("PUSH_REG", "deletePushTokenForAccountSwitch: could not fetch FCM token for user_id=$safeUid")
-            }
-        } catch (e: Exception) {
-            Log.e("PUSH_REG", "deletePushTokenForAccountSwitch exception (${e::class.java.name}): ${e.message}", e)
-        }
+        // Push safety: never delete push_subscriptions on account switch; only delete on explicit logout
+        // for matching user_id + device_id.
+        Log.i("PUSH_REG", "Account switch preserves push_subscriptions for previous user=$previousUserId")
     }
 
     suspend fun deletePushTokenOnLogout(
         userId: String? = null,
-        context: android.content.Context? = null
+        context: android.content.Context? = null,
+        deviceIdOverride: String? = null
     ) = withContext(Dispatchers.IO) {
         val appCtx = context?.applicationContext ?: appContextRef
         if (appCtx != null) {
@@ -6258,45 +6412,28 @@ object SupabaseClient {
             }
 
             ensureValidAccessToken(forceRefresh = false)
-            val token = fetchFcmTokenWithRetry(context = appCtx, maxAttempts = 1).getOrNull()?.trim()
             val cleanUid = userId?.trim()?.takeIf { it.isNotBlank() }
                 ?: currentAuthUserId()
                 ?: appCtx?.let { EncryptedPrefs(it).get("current_uid") }
             val safeUid = cleanUid?.let { if (isValidUuid(it)) it else ensureValidUuidString(it) }?.takeIf { isValidUuid(it) }
+            val deviceId = deviceIdOverride?.trim()?.takeIf { it.isNotBlank() }
+                ?: appCtx?.let { SecurityAuthApi.getOrCreateStableDeviceId(it) }.orEmpty()
 
-            val (deleted, err) = when {
-                !safeUid.isNullOrBlank() && !token.isNullOrBlank() -> {
-                    from("push_subscriptions").deleteWithError {
-                        filter {
-                            eq("user_id", safeUid)
-                            eq("fcm_token", token)
-                        }
-                    }
-                }
-                !safeUid.isNullOrBlank() -> {
-                    from("push_subscriptions").deleteWithError {
-                        filter { eq("user_id", safeUid) }
-                    }
-                }
-                !token.isNullOrBlank() -> {
-                    if (currentAuthUserId().isNullOrBlank()) {
-                        from("push_subscriptions").deleteWithError {
-                            filter { eq("fcm_token", token) }
-                        }
-                    } else {
-                        Log.w("PUSH_REG", "deletePushTokenOnLogout skipping token-only delete: active session present")
-                        return@withContext
-                    }
-                }
-                else -> {
-                    Log.w("PUSH_REG", "deletePushTokenOnLogout: neither user_id nor FCM token available")
-                    return@withContext
+            if (safeUid.isNullOrBlank() || deviceId.isBlank()) {
+                Log.w("PUSH_REG", "deletePushTokenOnLogout skipped: requires both user_id and device_id")
+                return@withContext
+            }
+
+            val (deleted, err) = from("push_subscriptions").deleteWithError {
+                filter {
+                    eq("user_id", safeUid)
+                    eq("device_id", deviceId)
                 }
             }
             if (deleted) {
-                Log.i("PUSH_REG", "Push subscription deleted on logout for user_id=$safeUid (tokenPresent=${!token.isNullOrBlank()})")
+                Log.i("PUSH_REG", "Push subscription deleted on logout for user_id=$safeUid device_id=$deviceId")
             } else {
-                Log.e("PUSH_REG", "deletePushTokenOnLogout FAILED for user_id=$safeUid: $err")
+                Log.e("PUSH_REG", "deletePushTokenOnLogout FAILED for user_id=$safeUid device_id=$deviceId: $err")
             }
         } catch (e: Exception) {
             Log.e("PUSH_REG", "deletePushTokenOnLogout exception (${e::class.java.name}): ${e.message}", e)
@@ -8210,7 +8347,7 @@ object SupabaseClient {
             val payload = JsonObject(jsonMap).toString()
             val url = when {
                 onConflict != null -> "$baseUrl/rest/v1/$table?on_conflict=$onConflict"
-                table == "push_subscriptions" -> "$baseUrl/rest/v1/push_subscriptions?on_conflict=fcm_token"
+                table == "push_subscriptions" -> "$baseUrl/rest/v1/push_subscriptions"
                 table == "post_likes" -> "$baseUrl/rest/v1/post_likes?on_conflict=post_id,user_id"
                 table == "comment_likes" -> "$baseUrl/rest/v1/comment_likes?on_conflict=user_id,comment_id"
                 table == "message_reactions" -> "$baseUrl/rest/v1/message_reactions?on_conflict=message_id,user_id"

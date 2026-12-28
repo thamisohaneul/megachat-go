@@ -823,6 +823,8 @@ fun ChatInfoActionsRow(
     onVoiceCall: () -> Unit,
     onVideoCall: () -> Unit,
     showCallButtons: Boolean = true,
+    onOrbit: (() -> Unit)? = null,
+    isDataSaverEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -833,14 +835,25 @@ fun ChatInfoActionsRow(
             .padding(horizontal = 8.dp)
             .testTag("chat_info_actions_row")
     ) {
-        ChatInfoActionButton(
-            label = "Chat",
-            icon = Icons.Filled.ChatBubble,
-            palette = palette,
-            onClick = onChat,
-            testTag = "chat_info_action_chat",
-            modifier = Modifier.weight(1f)
-        )
+        if (onOrbit != null) {
+            ChatInfoOrbitActionButton(
+                label = "Orbit",
+                palette = palette,
+                isDataSaverEnabled = isDataSaverEnabled,
+                onClick = onOrbit,
+                testTag = "chat_info_action_orbit",
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            ChatInfoActionButton(
+                label = "Chat",
+                icon = Icons.Filled.ChatBubble,
+                palette = palette,
+                onClick = onChat,
+                testTag = "chat_info_action_chat",
+                modifier = Modifier.weight(1f)
+            )
+        }
         ChatInfoActionButton(
             label = "Search",
             icon = Icons.Filled.Search,
@@ -867,6 +880,75 @@ fun ChatInfoActionsRow(
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Composable
+private fun ChatInfoOrbitActionButton(
+    label: String,
+    palette: ChatInfoPalette,
+    isDataSaverEnabled: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "orbitActionScale"
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .scale(scale)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClickLabel = "Start Private Orbit",
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
+            .padding(vertical = 4.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(Color(0xFF4C1D95), Color(0xFF7C3AED), Color(0xFF2563EB))
+                    )
+                )
+        ) {
+            com.example.orbit.components.AnimatedOrbitIcon(
+                size = 36.dp,
+                isDataSaverEnabled = isDataSaverEnabled,
+                planetColor = Color.White,
+                ringColor = Color(0xFFE9D5FF),
+                satelliteColor = Color.White,
+                glowColor = Color(0xFFC4B5FD)
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = palette.primaryText,
+            textAlign = TextAlign.Center,
+            maxLines = 1
+        )
     }
 }
 

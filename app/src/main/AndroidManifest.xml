@@ -23,6 +23,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -56,24 +57,6 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter android:autoVerify="false">
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data android:scheme="https" />
-                <data android:scheme="http" />
-                <data android:host="megachat.app" />
-                <data android:host="*.megachat.app" />
-                <data android:host="megachatgo.app" />
-                <data android:host="*.megachatgo.app" />
-                <data android:host="megachat.go" />
-                <data android:host="*.megachat.go" />
-                <data android:host="mc.lyno" />
-                <data android:host="megachat-go.vercel.app" />
-                <data android:host="megachatgo.vercel.app" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
@@ -91,31 +74,32 @@
                     android:scheme="megachat-go"
                     android:host="reset-password" />
             </intent-filter>
-
-            <!-- MegaChat Go Deep Links -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="megachat-go"
+                    android:host="orbit" />
+            </intent-filter>
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <!-- Profile: /@username -->
-                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/@" />
-                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/@" />
-                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/@" />
-                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/@" />
-                <!-- Post: /p/ID and /@username/p/ID -->
-                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/p/" />
-                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/p/" />
-                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/p/" />
-                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/p/" />
-                <!-- Short Share like Facebook: /s/ID and /share/ID -->
-                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/s/" />
-                <data android:scheme="https" android:host="megachat.app" android:pathPrefix="/share/" />
-                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/s/" />
-                <data android:scheme="https" android:host="megachatgo.app" android:pathPrefix="/share/" />
-                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/s/" />
-                <data android:scheme="https" android:host="megachat-go.vercel.app" android:pathPrefix="/share/" />
-                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/s/" />
-                <data android:scheme="https" android:host="megachatgo.vercel.app" android:pathPrefix="/share/" />
+                <data
+                    android:scheme="https"
+                    android:host="thamisohaneul.github.io"
+                    android:pathPrefix="/megachat-go/" />
+            </intent-filter>
+
+            <!-- MegaChat Go Verified App Links (megachat-go.vercel.app) -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="megachat-go.vercel.app" />
             </intent-filter>
         </activity>
         <activity

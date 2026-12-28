@@ -60,14 +60,10 @@ fun isInternalMegaChatUrl(rawUrl: String): Boolean {
     return clean.startsWith("/") ||
         clean.startsWith("megachat://") ||
         clean.startsWith("megachatgo://") ||
+        clean.startsWith("megachat-go://") ||
         clean.startsWith("#") ||
-        clean.contains("megachat.app") ||
-        clean.contains("megachatgo.app") ||
         clean.contains("megachat-go.vercel.app") ||
-        clean.contains("megachatgo.vercel.app") ||
-        clean.contains("megachat.go") ||
-        clean.contains("mc.megachat.go") ||
-        clean.contains("mc.lyno")
+        clean.contains("thamisohaneul.github.io/megachat-go/orbit")
 }
 
 fun handleMegaChatLinkClick(

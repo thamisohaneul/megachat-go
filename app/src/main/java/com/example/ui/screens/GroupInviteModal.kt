@@ -71,7 +71,7 @@ fun GroupInviteLinkAndQrModal(
     val inviteCode = remember(chat.id, chat.name, inviteSalt) {
         generateGroupInviteCode(chat.id, chat.name, inviteSalt)
     }
-    val fullInviteUrl = "https://megachat.go/join/$inviteCode"
+    val fullInviteUrl = "https://megachat-go.vercel.app/join/$inviteCode"
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Link, 1 = QR Code
     var showResetDialog by remember { mutableStateOf(false) }
@@ -718,7 +718,7 @@ fun JoinGroupByLinkDialog(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Paste a group invitation link or code from a friend (e.g. https://megachat.go/join/...)",
+                    text = "Paste a group invitation link or code from a friend (e.g. https://megachat-go.vercel.app/join/...)",
                     fontSize = 12.5.sp,
                     color = subtleColor,
                     textAlign = TextAlign.Center
@@ -731,7 +731,7 @@ fun JoinGroupByLinkDialog(
                         inputLink = it
                         errorMessage = null
                     },
-                    placeholder = { Text("https://megachat.go/join/...", color = subtleColor, fontSize = 13.sp) },
+                    placeholder = { Text("https://megachat-go.vercel.app/join/...", color = subtleColor, fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     isError = errorMessage != null,

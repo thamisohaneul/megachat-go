@@ -309,7 +309,8 @@ fun ChatRoomScreen(
     onOpenBenefits: () -> Unit = {},
     onSendViewOnceMessage: ((String, MessageMediaType, String, String, String) -> Unit)? = null,
     onScheduleMessage: ((String, MessageMediaType, String, String, String, String) -> Unit)? = null,
-    onOpenStreakSettings: (() -> Unit)? = null
+    onOpenStreakSettings: (() -> Unit)? = null,
+    onStartOrbitWithPeer: ((peerUserId: String, peerName: String, chatId: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -5085,7 +5086,8 @@ fun ChatRoomScreen(
         onOpenStreakSettings = onOpenStreakSettings,
         onStartVoiceCall = onStartVoiceCall,
         onStartVideoCall = onStartVideoCall,
-        onOpenPeepStory = onOpenPeepStory
+        onOpenPeepStory = onOpenPeepStory,
+        onStartOrbitWithPeer = onStartOrbitWithPeer
     )
 
     ChatRoomRemindersHost(
@@ -6563,7 +6565,8 @@ private fun ChatRoomPeepAndDisappearingOverlays(
     onOpenStreakSettings: (() -> Unit)?,
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
-    onOpenPeepStory: () -> Unit
+    onOpenPeepStory: () -> Unit,
+    onStartOrbitWithPeer: ((peerUserId: String, peerName: String, chatId: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val pendingScheduledCount = remember(messages) {
@@ -6724,6 +6727,12 @@ private fun ChatRoomPeepAndDisappearingOverlays(
                 isBlocked = isBlocked,
                 isBlockedByMe = isBlockedByMe,
                 onOpenStreakSettings = onOpenStreakSettings,
+                onStartOrbit = if (!chat.isGroup && onStartOrbitWithPeer != null && roomPeerUuid.isNotBlank()) {
+                    {
+                        onDismissPeepProfile()
+                        onStartOrbitWithPeer(roomPeerUuid, chat.name, chat.id)
+                    }
+                } else null,
                 onSearchInChat = {
                     onDismissPeepProfile()
                     onOpenInChatSearch()

@@ -1819,7 +1819,7 @@ fun StoryViewerOverlay(
                         IconButton(
                             onClick = {
                                 val shareToken = currentStory.shareLinkId.ifBlank { currentStory.id }
-                                val shareUrl = "https://megachat.app/story/$shareToken"
+                                val shareUrl = "https://megachat-go.vercel.app/story/$shareToken"
                                 runCatching {
                                     val clipboard = viewerContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                     clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Story link", shareUrl))

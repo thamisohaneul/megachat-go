@@ -10,6 +10,7 @@
   <link rel="icon" type="image/png" href="/icons/icon-192.png">
   <script>
     (function () {
+      var LANDING_URL = "https://thamisohaneul.github.io/megachat-go/";
       var DOWNLOAD_URL = "https://github.com/thamisohaneul/megachat-go-releases/releases/latest/download/megachat-go.apk";
       var ANDROID_PACKAGE = "com.aistudio.megachatgo.bwkxmp";
       var FALLBACK_DELAY_MS = 1500;
@@ -44,7 +45,7 @@
         "#Intent;scheme=megachatgo;package=" +
         ANDROID_PACKAGE +
         ";S.browser_fallback_url=" +
-        encodeURIComponent(DOWNLOAD_URL) +
+        encodeURIComponent(LANDING_URL) +
         ";end";
 
       var appOpened = false;
@@ -68,7 +69,7 @@
 
       fallbackTimer = setTimeout(function () {
         if (!appOpened && !document.hidden) {
-          window.location.replace(DOWNLOAD_URL);
+          window.location.replace(LANDING_URL);
         }
       }, FALLBACK_DELAY_MS);
 
