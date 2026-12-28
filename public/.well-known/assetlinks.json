@@ -3,8 +3,8 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "aistudio.megachatgo.bwkxmp",
-      "sha256_cert_fingerprints": ["00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"]
+      "package_name": "com.aistudio.megachatgo.bwkxmp",
+      "sha256_cert_fingerprints": ["C2:32:FF:D4:65:D3:F7:F5:87:10:A8:38:54:81:2C:DE:94:8F:D2:68:7D:62:55:B0:18:F2:34:85:E6:F4:81:CA"]
     }
   }
 ]
