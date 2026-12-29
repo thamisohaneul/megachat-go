@@ -3791,7 +3791,7 @@ fun EmailThreeStepOnboardingScreen(
                             dobState, // 15-08-2000
                             countryState, // Botswana
                             selectedGender, // Gender
-                            avatarUrlState.value, // immediately uploaded avatar URL
+                            selectedPhotoUriString, // original selected local photo URI to be uploaded after auth session creation
                             { generatedUsername ->
                                 isSubmittingSignup = false
                                 println(generatedUsername)

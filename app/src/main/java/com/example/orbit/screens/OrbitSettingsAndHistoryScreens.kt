@@ -4,6 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,11 +48,14 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -74,11 +81,19 @@ import com.example.orbit.OrbitCleanupActionState
 import com.example.orbit.OrbitController
 import com.example.orbit.OrbitHistoryRow
 import com.example.orbit.OrbitInviteCodeHelper
+import com.example.orbit.OrbitReactionRow
+import com.example.orbit.OrbitReactionType
+import com.example.orbit.OrbitReactorSummary
 import com.example.orbit.OrbitThemeCatalog
+import com.example.orbit.buildOrbitReactionTotals
+import com.example.orbit.buildOrbitTopReactors
 import com.example.orbit.components.AnimatedOrbitIcon
 import com.example.orbit.components.OrbitBackdrop
 import com.example.orbit.components.OrbitPlanetPreview
 import com.example.orbit.components.orbitPressScaleClickable
+import com.example.orbit.components.rememberOrbitAnimationsEnabled
+import com.example.orbit.formatOrbitCommaCount
+import com.example.orbit.formatOrbitCompactCount
 import com.example.orbit.formatOrbitDuration
 import com.example.orbit.formatOrbitMediaDisplayTitle
 import com.example.orbit.orbitQueueSourceDisplay
@@ -97,6 +112,7 @@ fun OrbitSettingsScreen(
     onBack: () -> Unit
 ) {
     val settings by controller.hostSettings.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val theme = remember(isDarkMode) { OrbitThemeCatalog.getTheme("nebula_purple", isDark = isDarkMode) }
 
     LaunchedEffect(Unit) { controller.loadHostSettings() }
@@ -244,6 +260,7 @@ fun OrbitSettingsScreen(
                         }
                         HorizontalDivider(color = theme.borderColor)
                         OrbitToggleRow("Orbit started", "Alert when followed hosts start Orbit", settings.notifyOrbitStarted, theme) {
+                            com.example.orbit.OrbitSettingsLocalCache.setOrbitStartedExplicitPref(context, settings.userId, it)
                             controller.saveHostSettings(settings.copy(notifyOrbitStarted = it))
                         }
                     }
@@ -510,13 +527,36 @@ fun OrbitSummaryScreen(
     val room = state.lastSummaryRoom
     val isHostEndedNoReplay = room != null && !room.isLive && !room.saveReplay && controller.isRoomHost(room, currentUserId)
     val theme = remember(room?.themeId, isDarkMode) { OrbitThemeCatalog.getTheme(room?.themeId ?: "nebula_purple", isDark = isDarkMode) }
+
+    LaunchedEffect(room?.id) {
+        room?.id?.takeIf { it.isNotBlank() }?.let { controller.refreshSummaryBreakdown(it) }
+    }
+
     val durationSec = remember(room) {
         val start = parseOrbitIsoMs(room?.startedAt ?: room?.createdAt)
         val end = parseOrbitIsoMs(room?.endedAt).takeIf { it > 0L } ?: System.currentTimeMillis()
         if (start > 0L && end >= start) (end - start) / 1000L else 0L
     }
-    val commentsCount = remember(state.lastSummaryEvents) { state.lastSummaryEvents.count { it.eventType.equals("comment", true) } }
-    val reactionsCount = remember(state.lastSummaryEvents) { state.lastSummaryEvents.count { it.eventType.equals("reaction", true) } }
+    val commentsList = remember(state.lastSummaryEvents) {
+        state.lastSummaryEvents.filter { it.eventType.equals("comment", true) && it.commentText.isNotBlank() }
+    }
+    val commentsCount = commentsList.size
+    val reactionsTotal = remember(state.lastSummaryReactions) {
+        state.lastSummaryReactions.sumOf { it.tapCount.coerceAtLeast(0) }
+    }
+    val reactionTotals = remember(state.lastSummaryReactions) {
+        buildOrbitReactionTotals(state.lastSummaryReactions)
+    }
+    val topReactors = remember(state.lastSummaryReactions, state.profileCache) {
+        buildOrbitTopReactors(state.lastSummaryReactions, state.profileCache)
+    }
+    val topComments = remember(commentsList, state.lastSummaryCommentLikes) {
+        val likeCounts = state.lastSummaryCommentLikes.groupingBy { it.commentEventId }.eachCount()
+        commentsList
+            .map { ev -> ev to (likeCounts[ev.id] ?: 0) }
+            .sortedWith(compareByDescending<Pair<com.example.orbit.OrbitEvent, Int>> { it.second }.thenByDescending { parseOrbitIsoMs(it.first.createdAt) })
+            .take(3)
+    }
 
     BackHandler(onBack = onDone)
 
@@ -540,25 +580,90 @@ fun OrbitSummaryScreen(
                 color = theme.mutedColor,
                 fontSize = 13.5.sp
             )
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OrbitStatCard("Duration", formatOrbitDuration(durationSec), theme, Modifier.weight(1f))
                 OrbitStatCard("People", state.lastSummaryParticipants.size.coerceAtLeast(1).toString(), theme, Modifier.weight(1f))
             }
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                OrbitStatCard("Media", state.lastSummaryQueue.size.toString(), theme, Modifier.weight(1f))
-                OrbitStatCard("Reactions", reactionsCount.toString(), theme, Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OrbitStatCard("Media Played", state.lastSummaryQueue.size.toString(), theme, Modifier.weight(1f))
+                OrbitStatCard("Comments", formatOrbitCompactCount(commentsCount), theme, Modifier.weight(1f))
+                OrbitStatCard("Reactions", formatOrbitCompactCount(reactionsTotal), theme, Modifier.weight(1f))
             }
-            Spacer(modifier = Modifier.height(16.dp))
-            Surface(shape = RoundedCornerShape(20.dp), color = theme.cardBg, border = BorderStroke(1.dp, theme.borderColor), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("HIGHLIGHTS", color = theme.mutedColor, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.1.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("$commentsCount live comments · $reactionsCount reactions shared in sync", color = theme.textColor, fontSize = 14.sp)
+
+            Spacer(modifier = Modifier.height(14.dp))
+            OrbitReactionsBreakdownCard(
+                totalsByKey = reactionTotals,
+                totalCount = reactionsTotal,
+                theme = theme,
+                animateBars = rememberOrbitAnimationsEnabled(isDataSaverEnabled),
+                modifier = Modifier.testTag("orbit_summary_reactions_breakdown_card")
+            )
+
+            if (topReactors.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OrbitTopReactorsCard(
+                    reactors = topReactors.take(5),
+                    theme = theme,
+                    modifier = Modifier.testTag("orbit_summary_top_reactors_card")
+                )
+            }
+
+            if (topComments.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = theme.cardBg,
+                    border = BorderStroke(1.dp, theme.borderColor),
+                    modifier = Modifier.fillMaxWidth().testTag("orbit_summary_top_comments_card")
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            "TOP COMMENTS",
+                            color = theme.mutedColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.1.sp
+                        )
+                        topComments.forEach { (comment, likeCount) ->
+                            val prof = state.profileCache[comment.actorId ?: comment.actorGuestId ?: ""]
+                            val author = prof?.displayName?.takeIf { it.isNotBlank() } ?: comment.actorName
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                OrbitSmallAvatar(
+                                    url = prof?.avatarUrl ?: comment.actorAvatar,
+                                    name = author,
+                                    sizeDp = 32,
+                                    accent = theme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(author, color = theme.textColor, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(comment.commentText, color = theme.mutedColor, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (likeCount > 0) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                        contentDescription = "Comment likes",
+                                        tint = if (likeCount > 0) theme.primary else theme.mutedColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = formatOrbitCompactCount(likeCount),
+                                        color = if (likeCount > 0) theme.primary else theme.mutedColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
+
             if (state.lastSummaryQueue.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Surface(shape = RoundedCornerShape(20.dp), color = theme.cardBg, border = BorderStroke(1.dp, theme.borderColor), modifier = Modifier.fillMaxWidth()) {
@@ -567,11 +672,11 @@ fun OrbitSummaryScreen(
                         state.lastSummaryQueue.take(5).forEach { q ->
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 val thumb = q.thumbnailUrl?.takeIf { it.isNotBlank() }
-                                    ?: if (q.source.equals("image", true)) q.url.takeIf { it.isNotBlank() } else null
+                                    ?: if (q.source.equals("image", true)) q.safeUrl.takeIf { it.isNotBlank() } else null
                                 if (!thumb.isNullOrBlank()) {
                                     AsyncImage(
                                         model = thumb,
-                                        contentDescription = q.title,
+                                        contentDescription = q.safeTitle,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.size(40.dp).clip(RoundedCornerShape(9.dp)).background(theme.card2Bg)
                                     )
@@ -585,9 +690,9 @@ fun OrbitSummaryScreen(
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(formatOrbitMediaDisplayTitle(q.title, q.source, q.url), color = theme.textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(formatOrbitMediaDisplayTitle(q.title, q.source, q.safeUrl), color = theme.textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val durLabel = q.durationSeconds?.takeIf { it > 0.0 }?.let { " · ${formatOrbitDuration(it.toLong())}" }.orEmpty()
-                                    Text("${orbitQueueSourceDisplay(q.source, q.url)}$durLabel", color = theme.mutedColor, fontSize = 11.5.sp)
+                                    Text("${orbitQueueSourceDisplay(q.source, q.safeUrl)}$durLabel", color = theme.mutedColor, fontSize = 11.5.sp)
                                 }
                             }
                         }
@@ -748,14 +853,195 @@ private fun OrbitStatCard(label: String, value: String, theme: com.example.orbit
         border = BorderStroke(1.dp, theme.borderColor),
         modifier = modifier
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
-            Text(value, color = theme.textColor, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 10.dp, vertical = 14.dp)) {
+            Text(value, color = theme.textColor, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             Spacer(modifier = Modifier.height(2.dp))
-            Text(label, color = theme.mutedColor, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, color = theme.mutedColor, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
+@Composable
+internal fun OrbitReactionsBreakdownCard(
+    totalsByKey: Map<String, Int>,
+    totalCount: Int,
+    theme: com.example.orbit.OrbitThemeSpec,
+    animateBars: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val maxSingle = remember(totalsByKey) {
+        (totalsByKey.values.maxOrNull() ?: 0).coerceAtLeast(1)
+    }
+    var revealProgress by remember(totalsByKey) { mutableStateOf(false) }
+    LaunchedEffect(totalsByKey) { revealProgress = true }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = theme.cardBg,
+        border = BorderStroke(1.dp, theme.borderColor),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    "PARTICIPANTS & REACTIONS",
+                    color = theme.mutedColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.1.sp
+                )
+                Text(
+                    "${formatOrbitCommaCount(totalCount)} total",
+                    color = theme.primary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
+            if (totalCount <= 0) {
+                Text(
+                    "No reactions yet",
+                    color = theme.mutedColor,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            } else {
+                OrbitReactionType.ALL.forEach { spec ->
+                    val count = totalsByKey[spec.key] ?: 0
+                    val targetFraction = (count.toFloat() / maxSingle.toFloat()).coerceIn(0f, 1f)
+                    val animatedFraction by animateFloatAsState(
+                        targetValue = if (revealProgress) targetFraction else 0f,
+                        animationSpec = if (animateBars) tween(480, easing = FastOutSlowInEasing) else tween(0),
+                        label = "summary_rx_bar_${spec.key}"
+                    )
+                    val barColor = Color(spec.barColorHex)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(spec.emoji, fontSize = 16.sp, modifier = Modifier.width(26.dp))
+                        Text(
+                            spec.label,
+                            color = theme.textColor,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.width(48.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(theme.card2Bg)
+                        ) {
+                            if (animatedFraction > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(animatedFraction.coerceAtLeast(0.03f))
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(barColor)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            formatOrbitCommaCount(count),
+                            color = if (count > 0) theme.textColor else theme.mutedColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OrbitTopReactorsCard(
+    reactors: List<OrbitReactorSummary>,
+    theme: com.example.orbit.OrbitThemeSpec,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = theme.cardBg,
+        border = BorderStroke(1.dp, theme.borderColor),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(16.dp)) {
+            Text(
+                "TOP REACTORS",
+                color = theme.mutedColor,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.1.sp
+            )
+            reactors.forEachIndexed { index, reactor ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "#${index + 1}",
+                        color = if (index == 0) theme.primary else theme.mutedColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.width(28.dp)
+                    )
+                    OrbitSmallAvatar(
+                        url = reactor.avatarUrl,
+                        name = reactor.displayName,
+                        sizeDp = 34,
+                        accent = theme.primary
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            reactor.displayName,
+                            color = theme.textColor,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${formatOrbitCommaCount(reactor.totalCount)} reactions",
+                            color = theme.mutedColor,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = theme.card2Bg,
+                        border = BorderStroke(1.dp, theme.borderColor)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(reactor.topReaction.emoji, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                formatOrbitCompactCount(reactor.countsByReaction[reactor.topReaction.key] ?: reactor.totalCount),
+                                color = theme.textColor,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrbitReplayScreen(
     controller: OrbitController,
@@ -770,14 +1056,20 @@ fun OrbitReplayScreen(
     val queue by controller.replayQueue.collectAsState()
     val events by controller.replayEvents.collectAsState()
     val likes by controller.replayLikes.collectAsState()
+    val reactions by controller.replayReactions.collectAsState()
     val roomState by controller.roomState.collectAsState()
     val deleteReplayState by controller.deleteReplayState.collectAsState()
     val theme = remember(room?.themeId, isDarkMode) { OrbitThemeCatalog.getTheme(room?.themeId ?: "nebula_purple", isDark = isDarkMode) }
     val isHost = room?.hostId == currentUserId && currentUserId.isNotBlank()
     var confirmDelete by remember { mutableStateOf(false) }
+    var showReactionBreakdownSheet by remember { mutableStateOf(false) }
 
     val comments = remember(events) { events.filter { it.eventType == "comment" } }
-    val reactionsCount = remember(events) { events.count { it.eventType == "reaction" } }
+    val reactionsTotal = remember(reactions) { reactions.sumOf { it.tapCount.coerceAtLeast(0) } }
+    val reactionTotals = remember(reactions) { buildOrbitReactionTotals(reactions) }
+    val topReactors = remember(reactions, roomState.profileCache) {
+        buildOrbitTopReactors(reactions, roomState.profileCache)
+    }
 
     BackHandler(onBack = onBack)
 
@@ -830,7 +1122,45 @@ fun OrbitReplayScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(r.title.ifBlank { "Orbit Replay" }, color = theme.textColor, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-                                Text("${participants.size} participants · $reactionsCount reactions · ${comments.size} comments", color = theme.mutedColor, fontSize = 12.5.sp)
+                                Text(
+                                    "${participants.size} participants · ${formatOrbitCompactCount(reactionsTotal)} reactions · ${comments.size} comments",
+                                    color = theme.mutedColor,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = theme.cardBg,
+                            border = BorderStroke(1.dp, theme.borderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("orbit_replay_reactions_summary_button")
+                                .orbitPressScaleClickable(onClickLabel = "View reactions breakdown") {
+                                    showReactionBreakdownSheet = true
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = if (reactionsTotal > 0) "❤️ ${formatOrbitCompactCount(reactionsTotal)} reactions" else "❤️ 0 reactions",
+                                    color = theme.textColor,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "View breakdown →",
+                                    color = theme.primary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -845,17 +1175,20 @@ fun OrbitReplayScreen(
                                 color = theme.cardBg,
                                 border = BorderStroke(1.dp, theme.borderColor),
                                 modifier = Modifier.fillMaxWidth().orbitPressScaleClickable {
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(q.url))) }
-                                        .onFailure { Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show() }
+                                    val safeUrl = q.safeUrl
+                                    if (safeUrl.isNotBlank()) {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl))) }
+                                            .onFailure { Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show() }
+                                    }
                                 }
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
                                     val thumb = q.thumbnailUrl?.takeIf { it.isNotBlank() }
-                                        ?: if (q.source.equals("image", true)) q.url.takeIf { it.isNotBlank() } else null
+                                        ?: if (q.source.equals("image", true)) q.safeUrl.takeIf { it.isNotBlank() } else null
                                     if (!thumb.isNullOrBlank()) {
                                         AsyncImage(
                                             model = thumb,
-                                            contentDescription = q.title,
+                                            contentDescription = q.safeTitle,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
                                                 .size(46.dp)
@@ -875,9 +1208,9 @@ fun OrbitReplayScreen(
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(formatOrbitMediaDisplayTitle(q.title, q.source, q.url), color = theme.textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(formatOrbitMediaDisplayTitle(q.title, q.source, q.safeUrl), color = theme.textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val durLabel = q.durationSeconds?.takeIf { it > 0.0 }?.let { " · ${formatOrbitDuration(it.toLong())}" }.orEmpty()
-                                        val srcLabel = orbitQueueSourceDisplay(q.source, q.url)
+                                        val srcLabel = orbitQueueSourceDisplay(q.source, q.safeUrl)
                                         Text(
                                             text = if (srcLabel == "Upload") "Upload$durLabel" else "$srcLabel$durLabel · Streams original link",
                                             color = theme.mutedColor,
@@ -906,23 +1239,60 @@ fun OrbitReplayScreen(
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable { controller.toggleReplayCommentLike(r.id, c.id) }.padding(6.dp)
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clickable { controller.toggleReplayCommentLike(r.id, c.id) }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
                                 ) {
                                     Icon(
                                         if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                                         contentDescription = "Like comment",
-                                        tint = if (liked) theme.danger else theme.mutedColor,
+                                        tint = if (liked) theme.primary else theme.mutedColor,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    if (count > 0) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(count.toString(), color = theme.mutedColor, fontSize = 12.sp)
-                                    }
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        formatOrbitCompactCount(count),
+                                        color = if (liked) theme.primary else theme.mutedColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (liked) FontWeight.Bold else FontWeight.Normal
+                                    )
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showReactionBreakdownSheet && room != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showReactionBreakdownSheet = false },
+            containerColor = theme.bgBottom,
+            contentColor = theme.textColor
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                OrbitReactionsBreakdownCard(
+                    totalsByKey = reactionTotals,
+                    totalCount = reactionsTotal,
+                    theme = theme,
+                    animateBars = rememberOrbitAnimationsEnabled(isDataSaverEnabled)
+                )
+                if (topReactors.isNotEmpty()) {
+                    OrbitTopReactorsCard(
+                        reactors = topReactors,
+                        theme = theme
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }

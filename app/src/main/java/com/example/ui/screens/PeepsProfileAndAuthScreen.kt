@@ -6000,6 +6000,28 @@ fun ProfilePostFormatStyleModal(
                                         onDismissRequest = { showFormatMoreMenu = false },
                                         modifier = Modifier.testTag("profile_post_menu_dropdown")
                                     ) {
+                                        val profileOrbitPlayHandler = com.example.orbit.components.LocalOrbitPlayPostHandler.current
+                                        if (profileOrbitPlayHandler != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.PlayArrow,
+                                                            contentDescription = null,
+                                                            tint = DeepPurplePrimary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text("Play in Orbit", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    showFormatMoreMenu = false
+                                                    profileOrbitPlayHandler(currentItem.id)
+                                                },
+                                                modifier = Modifier.testTag("profile_post_menu_play_in_orbit")
+                                            )
+                                        }
                                         DropdownMenuItem(
                                             text = {
                                                 Row(verticalAlignment = Alignment.CenterVertically) {

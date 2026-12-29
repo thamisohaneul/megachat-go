@@ -283,8 +283,14 @@ object MegaNotificationHelper {
         return false
     }
 
+    fun isOrbitLiveNotificationType(type: String?): Boolean {
+        val normType = type.orEmpty().trim().lowercase(Locale.US)
+        return normType == "orbit_live"
+    }
+
     fun isLiveNotificationType(type: String?): Boolean {
         val normType = type.orEmpty().trim().lowercase(Locale.US)
+        if (isOrbitLiveNotificationType(normType)) return false
         return normType == "live" || normType == "live_stream" || normType.contains("live")
     }
 
@@ -354,6 +360,7 @@ object MegaNotificationHelper {
             isCallRelatedNotificationType(normType, messageText = normText) ||
             normType.contains("call") || normType.contains("missed") ||
             normText.contains("missed") || normText.contains("call") ||
+            isOrbitLiveNotificationType(normType) ||
             isLiveNotificationType(normType)
         ) {
             return false
@@ -382,6 +389,7 @@ object MegaNotificationHelper {
 
         return when {
             normType == "verified" || normType == "verification" || normType == "verify_reminder" || normType == "warning" || normType == "banned" -> emptyList()
+            isOrbitLiveNotificationType(normType) -> listOf(action1?.trim()?.takeIf { it.isNotBlank() } ?: "Join Orbit")
             isMissedCallNotificationType(normType) || isCallRelatedNotificationType(normType) || isLiveNotificationType(normType) -> emptyList()
             normType.contains("wave") || normType.contains("channel") -> listOf("Like", "View wave")
             normType.contains("like") -> listOf("View post")
@@ -2324,6 +2332,17 @@ object MegaNotificationHelper {
                     )
                     .addAction(messageAction)
             }
+            isOrbitLiveNotificationType(type) -> {
+                val joinLabel = action1?.trim()?.takeIf { it.isNotBlank() } ?: "Join Orbit"
+                builder
+                    .setSmallIcon(R.drawable.ic_notification_orbit_planet)
+                    .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+                    .addAction(
+                        R.drawable.ic_notification_orbit_planet,
+                        joinLabel,
+                        contentPendingIntent
+                    )
+            }
             isLiveNotificationType(type) -> {
                 builder
                     .setSmallIcon(R.drawable.ic_call_video_status)
@@ -3031,6 +3050,7 @@ fun MegaHeadsUpNotificationOverlay(
         if (bannerState != null) {
             val isCallOrLiveBanner = MegaNotificationHelper.isCallRelatedNotificationType(bannerState.notificationType) ||
                 MegaNotificationHelper.isMissedCallNotificationType(bannerState.notificationType) ||
+                MegaNotificationHelper.isOrbitLiveNotificationType(bannerState.notificationType) ||
                 MegaNotificationHelper.isLiveNotificationType(bannerState.notificationType)
             val isChatNotif = bannerState.isChatNotification && !bannerState.chatId.isNullOrBlank() && !isCallOrLiveBanner
             val isFollowNotif = bannerState.isFollowNotification && !bannerState.followerUserId.isNullOrBlank()

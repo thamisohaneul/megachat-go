@@ -253,10 +253,15 @@ fun MegaAvatar(
     ownerId: String? = null,
     isConnectedPeep: Boolean = false,
     enforcePrivacy: Boolean = true,
+    hasOngoingOrbit: Boolean = false,
+    isDataSaverEnabled: Boolean = false,
+    showOrbitLiveBadge: Boolean = true,
+    orbitRingPulse: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val ringPadding = if (hasStoryRing) storyRingPadding else 0.dp
-    val ringBorder = if (hasStoryRing) storyRingWidth else 0.dp
+    val hasAnyOuterRing = hasStoryRing || hasOngoingOrbit
+    val ringPadding = if (hasAnyOuterRing) storyRingPadding else 0.dp
+    val ringBorder = if (hasAnyOuterRing) storyRingWidth else 0.dp
     val isDarkTheme = com.example.ui.theme.LocalIsDarkTheme.current
     val viewedRingColor = if (isDarkTheme) Color(0xFF444444) else Color(0xFFD1D5DB)
     val dynamicStoryRingBrush = remember {
@@ -272,6 +277,13 @@ fun MegaAvatar(
             )
         )
     }
+    val hasBothStoryAndOrbit = hasStoryRing && hasOngoingOrbit
+    val swapIsOrbit = com.example.orbit.components.rememberOrbitSwapPhaseIsOrbit(hasBothStoryAndOrbit)
+    val storyRingAlpha by animateFloatAsState(
+        targetValue = if (hasStoryRing && (!hasBothStoryAndOrbit || !swapIsOrbit)) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "megaAvatarStoryRingAlpha"
+    )
 
     // Subscribe to reactive privacy/exclusion/account-switch updates
     val privacyCacheEpoch = com.example.network.ProfilePicturePrivacyRegistry.cacheEpoch
@@ -280,24 +292,36 @@ fun MegaAvatar(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (hasStoryRing) {
-                        val ringModifier = if (isStoryViewed) {
-                            Modifier.border(ringBorder, viewedRingColor, CircleShape)
-                        } else {
-                            Modifier.border(ringBorder, dynamicStoryRingBrush, CircleShape)
-                        }
-                        ringModifier.padding(ringPadding)
-                    } else {
-                        Modifier
-                    }
-                )
-                .clip(CircleShape),
-            contentAlignment = Alignment.Center
+        com.example.orbit.components.OrbitLiveRingOverlay(
+            avatarSize = size,
+            hasOngoingOrbit = hasOngoingOrbit,
+            hasStoryRing = hasStoryRing,
+            isDataSaverEnabled = isDataSaverEnabled,
+            showLiveBadge = showOrbitLiveBadge,
+            pulseHighlight = orbitRingPulse,
+            modifier = Modifier.fillMaxSize()
         ) {
+            if (hasStoryRing && storyRingAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(storyRingAlpha)
+                        .then(
+                            if (isStoryViewed) {
+                                Modifier.border(ringBorder, viewedRingColor, CircleShape)
+                            } else {
+                                Modifier.border(ringBorder, dynamicStoryRingBrush, CircleShape)
+                            }
+                        )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(ringPadding)
+                    .clip(CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
             val rawSanitizedAvatarName = avatarResName.trim().takeIf {
                 it.isNotBlank() &&
                     !it.equals("null", ignoreCase = true) &&
@@ -478,6 +502,7 @@ fun MegaAvatar(
                         )
                     }
                 }
+            }
             }
         }
 
@@ -721,6 +746,10 @@ fun StoryCircleItem(
     avatarResNameOverride: String? = null,
     hasDeepPurpleRing: Boolean = !story.isViewed,
     labelOverride: String? = null,
+    hasOngoingOrbit: Boolean = false,
+    isDataSaverEnabled: Boolean = false,
+    showOrbitLiveBadge: Boolean = true,
+    orbitAnchorModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
     val isUnviewed = hasDeepPurpleRing
@@ -740,6 +769,13 @@ fun StoryCircleItem(
             )
         )
     }
+
+    val swapIsOrbit = com.example.orbit.components.rememberOrbitSwapPhaseIsOrbit(hasOngoingOrbit)
+    val storyBorderAlpha by animateFloatAsState(
+        targetValue = if (!hasOngoingOrbit || !swapIsOrbit) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "storyCircleBorderSwapAlpha"
+    )
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -772,38 +808,60 @@ fun StoryCircleItem(
             .testTag("story_item_${story.id}")
     ) {
         Box(
-            modifier = Modifier
+            modifier = orbitAnchorModifier
                 .size(71.dp)
-                .scale(pressScale)
-                .then(
-                    if (isUnviewed) {
-                        Modifier.border(3.5.dp, unseenBrush, CircleShape)
-                    } else {
-                        Modifier.border(3.5.dp, viewedBorderColor, CircleShape)
-                    }
-                )
-                .padding(3.5.dp) // Ring thickness
-                .background(MaterialTheme.colorScheme.background, CircleShape)
-                .padding(2.dp) // Background color circle gap (2.dp)
-                .clip(CircleShape)
-                .testTag(
-                    if (isUnviewed) {
-                        "story_unviewed_spectrum_border_${story.id}"
-                    } else {
-                        "story_viewed_grey_border_${story.id}"
-                    }
-                ),
+                .scale(pressScale),
             contentAlignment = Alignment.Center
         ) {
-            MegaAvatar(
-                avatarResName = avatarResNameOverride ?: story.avatarResName,
-                name = story.userName,
-                size = 60.dp,
-                isOnline = false, // NO green dots on story rings per instructions!
-                hasStoryRing = false,
-                onlineDotSize = 0.dp,
-                updatedAt = story.createdAt.takeIf { it.isNotBlank() }
-            )
+            com.example.orbit.components.OrbitLiveRingOverlay(
+                avatarSize = 71.dp,
+                hasOngoingOrbit = hasOngoingOrbit,
+                hasStoryRing = true,
+                isDataSaverEnabled = isDataSaverEnabled,
+                showLiveBadge = showOrbitLiveBadge,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                if (storyBorderAlpha > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(storyBorderAlpha)
+                            .then(
+                                if (isUnviewed) {
+                                    Modifier.border(3.5.dp, unseenBrush, CircleShape)
+                                } else {
+                                    Modifier.border(3.5.dp, viewedBorderColor, CircleShape)
+                                }
+                            )
+                            .testTag(
+                                if (isUnviewed) {
+                                    "story_unviewed_spectrum_border_${story.id}"
+                                } else {
+                                    "story_viewed_grey_border_${story.id}"
+                                }
+                            )
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(3.5.dp) // Ring thickness
+                        .background(MaterialTheme.colorScheme.background, CircleShape)
+                        .padding(2.dp) // Background color circle gap (2.dp)
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MegaAvatar(
+                        avatarResName = avatarResNameOverride ?: story.avatarResName,
+                        name = story.userName,
+                        size = 60.dp,
+                        isOnline = false, // NO green dots on story rings per instructions!
+                        hasStoryRing = false,
+                        onlineDotSize = 0.dp,
+                        updatedAt = story.createdAt.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(6.dp))
         Row(

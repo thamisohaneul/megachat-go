@@ -38,6 +38,7 @@ data class OrbitRoom(
     @SerialName("theme_id") val themeId: String = "nebula_purple",
     @SerialName("invite_expires_at") val inviteExpiresAt: String? = null,
     @SerialName("current_queue_id") val currentQueueId: String? = null,
+    @SerialName("current_media_index") val currentMediaIndex: Int = 0,
     @SerialName("playback_state") val playbackState: String = "paused", // "playing" | "paused"
     @SerialName("playback_position_seconds") val playbackPositionSeconds: Double = 0.0,
     @SerialName("playback_updated_at") val playbackUpdatedAt: String? = null,
@@ -95,9 +96,14 @@ data class OrbitParticipant(
 data class OrbitQueueItem(
     val id: String = "",
     @SerialName("room_id") val roomId: String = "",
-    val url: String = "",
-    val source: String = "web", // youtube | spotify | soundcloud | twitch | direct_video | direct_audio | image | web
-    val title: String = "",
+    val url: String? = null,
+    val source: String = "web", // megachat_post | youtube | dailymotion | archive | peertube | uploaded_audio | spotify | soundcloud | audius | shazam | apple_music | twitch | direct_video | direct_audio | image | web
+    val title: String? = null,
+    val artist: String? = null,
+    @SerialName("external_id") val externalId: String? = null,
+    @SerialName("post_id") val postId: String? = null,
+    @SerialName("post_author_username") val postAuthorUsername: String? = null,
+    @SerialName("post_media_type") val postMediaType: String? = null,
     @SerialName("thumbnail_url") val thumbnailUrl: String? = null,
     @SerialName("duration_seconds") val durationSeconds: Double? = null,
     val note: String? = null,
@@ -106,7 +112,13 @@ data class OrbitQueueItem(
     val position: Int = 0,
     val status: String = "queued", // "suggested" | "queued" | "playing" | "played" | "removed"
     @SerialName("created_at") val createdAt: String? = null
-)
+) {
+    val safeUrl: String get() = url.orEmpty()
+    val safeTitle: String get() = title.orEmpty()
+    val isMegaChatPost: Boolean get() = source.equals("megachat_post", ignoreCase = true) || !postId.isNullOrBlank()
+    val hasPublicSnapshot: Boolean
+        get() = !url.isNullOrBlank() || !thumbnailUrl.isNullOrBlank() || !title.isNullOrBlank()
+}
 
 @Serializable
 data class OrbitEvent(
@@ -144,6 +156,60 @@ data class OrbitCommentLike(
 )
 
 @Serializable
+data class OrbitReactionRow(
+    val id: String = "",
+    @SerialName("room_id") val roomId: String = "",
+    @SerialName("user_id") val userId: String? = null,
+    @SerialName("guest_id") val guestId: String? = null,
+    @SerialName("guest_name") val guestName: String? = null,
+    val reaction: String = "",
+    @SerialName("tap_count") val tapCount: Int = 0,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null
+)
+
+enum class OrbitReactionType(
+    val key: String,
+    val emoji: String,
+    val label: String,
+    val barColorHex: Long
+) {
+    LOVE("love", "❤️", "Love", 0xFFFB7185),
+    HAHA("haha", "😂", "Haha", 0xFFFACC15),
+    FIRE("fire", "🔥", "Fire", 0xFFF97316),
+    WOW("wow", "😮", "Wow", 0xFF38BDF8),
+    CLAP("clap", "👏", "Clap", 0xFFA78BFA),
+    LIKE("like", "👍", "Like", 0xFF60A5FA);
+
+    companion object {
+        val ALL: List<OrbitReactionType> = entries.toList()
+
+        fun fromKey(raw: String?): OrbitReactionType? {
+            val clean = raw?.trim()?.lowercase(Locale.US).orEmpty()
+            return entries.firstOrNull { it.key == clean }
+        }
+    }
+}
+
+data class OrbitFloatingReaction(
+    val id: Long,
+    val reactionKey: String,
+    val horizontalBias: Float,
+    val delayMs: Long = 0L
+)
+
+data class OrbitReactorSummary(
+    val actorKey: String,
+    val userId: String?,
+    val guestId: String?,
+    val displayName: String,
+    val avatarUrl: String,
+    val totalCount: Int,
+    val topReaction: OrbitReactionType,
+    val countsByReaction: Map<String, Int>
+)
+
+@Serializable
 data class OrbitHostSettings(
     @SerialName("user_id") val userId: String = "",
     @SerialName("default_allow_guests") val defaultAllowGuests: Boolean = true,
@@ -173,12 +239,152 @@ data class OrbitJoinResult(
 )
 
 data class OrbitMediaMetadata(
-    val url: String,
+    val url: String? = null,
     val source: String,
-    val title: String,
+    val title: String? = null,
+    val thumbnailUrl: String? = null,
+    val durationSeconds: Double? = null,
+    val artist: String? = null,
+    val externalId: String? = null,
+    val postId: String? = null,
+    val postAuthorUsername: String? = null,
+    val postMediaType: String? = null,
+    val isPrivatePost: Boolean = false
+)
+
+enum class OrbitMegaChatPostFilter(val label: String) {
+    ALL("All"),
+    MY_POSTS("My Posts"),
+    FOLLOWING("Following")
+}
+
+data class OrbitPostMediaSlide(
+    val url: String,
+    val isVideo: Boolean,
     val thumbnailUrl: String? = null,
     val durationSeconds: Double? = null
 )
+
+data class OrbitResolvedPost(
+    val id: String,
+    val authorId: String,
+    val authorUsername: String,
+    val authorDisplayName: String,
+    val authorAvatarUrl: String? = null,
+    val caption: String = "",
+    val createdAt: String = "",
+    val mediaType: String = "text", // "video" | "image" | "carousel" | "text"
+    val slides: List<OrbitPostMediaSlide> = emptyList(),
+    val thumbnailUrl: String? = null,
+    val durationSeconds: Double? = null,
+    val isPrivate: Boolean = false
+)
+
+sealed interface OrbitPostLookupResult {
+    data object Loading : OrbitPostLookupResult
+    data class Loaded(val post: OrbitResolvedPost) : OrbitPostLookupResult
+    data class PrivateBlocked(val message: String = "This post is private") : OrbitPostLookupResult
+    data class Unavailable(val message: String = "Post unavailable") : OrbitPostLookupResult
+    data class Error(val message: String) : OrbitPostLookupResult
+}
+
+enum class OrbitMusicCategory(val label: String) {
+    ALL("All"),
+    MUSIC("Music"),
+    MOVIES("Movies"),
+    LIVE("Live"),
+    SHORTS("Shorts")
+}
+
+enum class OrbitMusicSourceFilter(val label: String, val sourceKey: String) {
+    ALL("All", "all"),
+    YOUTUBE("YouTube", "youtube"),
+    DAILYMOTION("Dailymotion", "dailymotion"),
+    ARCHIVE("Archive", "archive"),
+    PEERTUBE("PeerTube", "peertube"),
+    SOUNDCLOUD("SoundCloud", "soundcloud"),
+    AUDIUS("Audius", "audius")
+}
+
+data class OrbitSearchResultItem(
+    val source: String,
+    val externalId: String,
+    val url: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String? = null,
+    val durationSeconds: Double? = null,
+    val isLive: Boolean = false,
+    val isShort: Boolean = false,
+    val isAudioOnly: Boolean = false,
+    val year: String? = null,
+    val licence: String? = null,
+    val playCount: Long? = null,
+    val embedUrl: String? = null,
+    val instanceHost: String? = null
+) {
+    val selectionKey: String get() = "${source.lowercase(Locale.US)}:$externalId"
+    fun toMetadata(): OrbitMediaMetadata = OrbitMediaMetadata(
+        url = url,
+        source = source,
+        title = title,
+        thumbnailUrl = thumbnailUrl,
+        durationSeconds = durationSeconds,
+        artist = artist.takeIf { it.isNotBlank() },
+        externalId = externalId.takeIf { it.isNotBlank() }
+    )
+}
+
+data class OrbitSearchSourceError(
+    val source: String,
+    val message: String
+)
+
+data class OrbitSearchResponse(
+    val items: List<OrbitSearchResultItem>,
+    val sourceErrors: List<OrbitSearchSourceError>
+)
+
+@Serializable
+data class OrbitLibraryItem(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val source: String = "",
+    @SerialName("external_id") val externalId: String = "",
+    val url: String = "",
+    val title: String = "",
+    val artist: String? = null,
+    @SerialName("thumbnail_url") val thumbnailUrl: String? = null,
+    @SerialName("duration_seconds") val durationSeconds: Double? = null,
+    @SerialName("created_at") val createdAt: String? = null
+) {
+    fun toMetadata(): OrbitMediaMetadata = OrbitMediaMetadata(
+        url = url,
+        source = source,
+        title = title,
+        thumbnailUrl = thumbnailUrl,
+        durationSeconds = durationSeconds,
+        artist = artist,
+        externalId = externalId.takeIf { it.isNotBlank() }
+    )
+}
+
+fun interleaveOrbitSearchResults(
+    bySource: Map<String, List<OrbitSearchResultItem>>,
+    order: List<String> = bySource.keys.toList()
+): List<OrbitSearchResultItem> {
+    val orderedKeys = order.filter { !bySource[it].isNullOrEmpty() }
+    if (orderedKeys.isEmpty()) return emptyList()
+    val maxLen = orderedKeys.maxOf { bySource[it]?.size ?: 0 }
+    val out = mutableListOf<OrbitSearchResultItem>()
+    for (idx in 0 until maxLen) {
+        for (k in orderedKeys) {
+            val list = bySource[k] ?: continue
+            if (idx < list.size) out += list[idx]
+        }
+    }
+    return out
+}
 
 data class OrbitSpeakingState(
     val isSpeaking: Boolean = false,
@@ -247,8 +453,33 @@ data class OrbitRoomUiState(
     val lastSummaryParticipants: List<OrbitParticipant> = emptyList(),
     val lastSummaryQueue: List<OrbitQueueItem> = emptyList(),
     val lastSummaryEvents: List<OrbitEvent> = emptyList(),
-    val lastSummaryInviteCode: String = ""
-)
+    val lastSummaryCommentLikes: List<OrbitCommentLike> = emptyList(),
+    val lastSummaryReactions: List<OrbitReactionRow> = emptyList(),
+    val lastSummaryInviteCode: String = "",
+    val reactionRows: List<OrbitReactionRow> = emptyList(),
+    val localOptimisticReactions: Map<String, Int> = emptyMap(),
+    val floatingReactions: List<OrbitFloatingReaction> = emptyList(),
+    val pendingReactionQueueCount: Int = 0,
+    val reactionSyncError: String? = null
+) {
+    val reactionCountsByType: Map<String, Int>
+        get() {
+            val totals = mutableMapOf<String, Int>()
+            OrbitReactionType.ALL.forEach { totals[it.key] = 0 }
+            reactionRows.forEach { row ->
+                val spec = OrbitReactionType.fromKey(row.reaction) ?: return@forEach
+                totals[spec.key] = (totals[spec.key] ?: 0) + row.tapCount.coerceAtLeast(0)
+            }
+            localOptimisticReactions.forEach { (key, pending) ->
+                val spec = OrbitReactionType.fromKey(key) ?: return@forEach
+                totals[spec.key] = (totals[spec.key] ?: 0) + pending.coerceAtLeast(0)
+            }
+            return totals
+        }
+
+    val totalReactionsCount: Int
+        get() = reactionCountsByType.values.sum()
+}
 
 data class OrbitCleanupActionState(
     val inProgressRoomId: String? = null,
@@ -339,14 +570,72 @@ object OrbitInviteCodeHelper {
         val u = rawUrl.trim().lowercase(Locale.US)
         return when {
             u.contains("youtube.com") || u.contains("youtu.be") -> "youtube"
-            u.contains("spotify.com") -> "spotify"
+            u.contains("dailymotion.com") || u.contains("dai.ly") -> "dailymotion"
+            u.contains("archive.org/details") || u.contains("archive.org/download") -> "archive"
             u.contains("soundcloud.com") -> "soundcloud"
+            u.contains("audius.co") -> "audius"
+            u.contains("spotify.com") -> "spotify"
+            u.contains("shazam.com") -> "shazam"
+            u.contains("music.apple.com") -> "apple_music"
             u.contains("twitch.tv") -> "twitch"
+            extractPeerTubeInfo(rawUrl) != null -> "peertube"
             u.endsWith(".mp4") || u.endsWith(".mov") || u.endsWith(".webm") || u.endsWith(".m3u8") -> "direct_video"
             u.endsWith(".mp3") || u.endsWith(".wav") || u.endsWith(".m4a") || u.endsWith(".aac") || u.endsWith(".ogg") -> "direct_audio"
             u.endsWith(".jpg") || u.endsWith(".jpeg") || u.endsWith(".png") || u.endsWith(".webp") || u.endsWith(".gif") -> "image"
             else -> "web"
         }
+    }
+
+    fun extractDailymotionId(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return null
+        return runCatching {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.lowercase(Locale.US).orEmpty()
+            val segs = uri.pathSegments
+            when {
+                host.contains("dai.ly") -> segs.firstOrNull()?.takeIf { it.isNotBlank() }
+                host.contains("dailymotion.com") -> {
+                    val idx = segs.indexOfFirst { it.equals("video", true) }
+                    if (idx >= 0 && idx + 1 < segs.size) segs[idx + 1].substringBefore("_").takeIf { it.isNotBlank() } else null
+                }
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    fun extractArchiveIdentifier(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return null
+        return runCatching {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.lowercase(Locale.US).orEmpty()
+            if (!host.contains("archive.org")) return@runCatching null
+            val segs = uri.pathSegments
+            val idx = segs.indexOfFirst { it.equals("details", true) || it.equals("download", true) }
+            if (idx >= 0 && idx + 1 < segs.size) segs[idx + 1].takeIf { it.isNotBlank() } else null
+        }.getOrNull()
+    }
+
+    fun extractPeerTubeInfo(rawUrl: String): Pair<String, String>? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return null
+        return runCatching {
+            val uri = Uri.parse(trimmed)
+            val host = uri.host?.lowercase(Locale.US).orEmpty()
+            if (host.isBlank() || !host.contains('.')) return@runCatching null
+            val segs = uri.pathSegments
+            when {
+                segs.size >= 2 && segs[0].equals("w", true) -> {
+                    host to segs[1].takeIf { it.length >= 6 }!!
+                }
+                segs.size >= 3 && segs[0].equals("videos", true) &&
+                    (segs[1].equals("watch", true) || segs[1].equals("embed", true)) -> {
+                    host to segs[2].takeIf { it.length >= 6 }!!
+                }
+                else -> null
+            }
+        }.getOrNull()
     }
 
     fun extractYouTubeId(rawUrl: String): String? {
@@ -446,6 +735,30 @@ object OrbitSettingsLocalCache {
         }.getOrNull()
     }
 
+    fun setOrbitStartedExplicitPref(context: Context, userId: String, enabled: Boolean) {
+        if (userId.isBlank()) return
+        runCatching {
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("notify_orbit_started_explicit_set_$userId", true)
+                .putBoolean("notify_orbit_started_enabled_$userId", enabled)
+                .apply()
+        }
+    }
+
+    fun isOrbitStartedNotificationDisabled(context: Context, userId: String): Boolean {
+        if (userId.isBlank()) return false
+        return runCatching {
+            val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val explicitlySet = prefs.getBoolean("notify_orbit_started_explicit_set_$userId", false)
+            if (explicitlySet) {
+                !prefs.getBoolean("notify_orbit_started_enabled_$userId", true)
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
     fun clear(context: Context, userId: String? = null) {
         runCatching {
             val editor = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
@@ -453,6 +766,8 @@ object OrbitSettingsLocalCache {
                 editor.clear()
             } else {
                 editor.remove("settings_$userId")
+                editor.remove("notify_orbit_started_explicit_set_$userId")
+                editor.remove("notify_orbit_started_enabled_$userId")
             }
             editor.commit()
         }
@@ -507,9 +822,17 @@ fun cleanDirectMediaFilename(url: String): String {
 }
 
 fun orbitSourceDisplayLabel(source: String): String = when (source.lowercase(Locale.US)) {
+    "megachat_post" -> "Post"
     "youtube" -> "YouTube"
+    "dailymotion" -> "Dailymotion"
+    "archive" -> "Archive"
+    "peertube" -> "PeerTube"
+    "uploaded_audio" -> "Audio"
+    "audius" -> "Audius"
     "spotify" -> "Spotify"
     "soundcloud" -> "SoundCloud"
+    "shazam" -> "Shazam"
+    "apple_music" -> "Apple Music"
     "twitch" -> "Twitch"
     "direct_video" -> "Video"
     "direct_audio" -> "Audio"
@@ -518,58 +841,71 @@ fun orbitSourceDisplayLabel(source: String): String = when (source.lowercase(Loc
     else -> "Web"
 }
 
-fun orbitQueueSourceDisplay(source: String, url: String): String {
-    val cleanUrl = url.lowercase(Locale.US)
+fun isOrbitPreviewOnlySource(source: String): Boolean =
+    source.lowercase(Locale.US) in setOf("spotify", "shazam", "apple_music")
+
+fun isOrbitMusicSource(source: String): Boolean =
+    source.lowercase(Locale.US) in setOf("uploaded_audio", "soundcloud", "audius", "direct_audio", "spotify", "shazam", "apple_music")
+
+fun orbitQueueSourceDisplay(source: String, url: String?): String {
+    val cleanUrl = url.orEmpty().lowercase(Locale.US)
     val isUploaded = cleanUrl.contains("/storage/v1/object/public/")
-    return if (isUploaded && (source.equals("direct_video", true) || source.equals("image", true))) {
-        "Upload"
-    } else {
-        orbitSourceDisplayLabel(source)
+    return when {
+        source.equals("megachat_post", true) -> "MegaChat Post"
+        source.equals("uploaded_audio", true) -> "Audio"
+        isUploaded && (source.equals("direct_video", true) || source.equals("image", true)) -> "Upload"
+        else -> orbitSourceDisplayLabel(source)
     }
 }
 
 /**
  * Display-side only cleaner for uploaded/direct media titles.
- * Never mutates orbit_queue rows. Preserves YouTube/Spotify/etc. titles untouched.
+ * Never mutates orbit_queue rows. Preserves YouTube/Dailymotion/Archive/PeerTube/Audius/etc. titles untouched.
  */
 fun formatOrbitMediaDisplayTitle(
-    rawTitle: String,
+    rawTitle: String?,
     source: String,
-    url: String
+    url: String?
 ): String {
     val src = source.lowercase(Locale.US)
-    val lowerUrl = url.lowercase(Locale.US)
+    val safeRaw = rawTitle.orEmpty().trim()
+    val safeUrl = url.orEmpty()
+    if (src == "megachat_post") {
+        val uuidLike = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
+            .matches(safeRaw)
+        return when {
+            safeRaw.isBlank() || uuidLike -> "MegaChat Post"
+            safeRaw.equals("megachatgo 0", ignoreCase = true) -> "MegaChat Post"
+            else -> safeRaw
+        }
+    }
+    val lowerUrl = safeUrl.lowercase(Locale.US)
     val isUploadedOrDirect = lowerUrl.contains("/storage/v1/object/public/") ||
-        src == "image" || src == "direct_video" || src == "direct_audio" || src == "upload"
+        src == "image" || src == "direct_video" || src == "direct_audio" || src == "uploaded_audio" || src == "upload"
 
     if (!isUploadedOrDirect) {
-        return rawTitle.trim().ifBlank { orbitSourceDisplayLabel(source) }
+        return safeRaw.ifBlank { orbitSourceDisplayLabel(source) }
     }
 
     val fallback = when (src) {
         "image" -> "Uploaded image"
         "direct_video" -> "Uploaded video"
-        "direct_audio" -> "Uploaded audio"
+        "direct_audio", "uploaded_audio" -> "Uploaded audio"
         else -> "Uploaded media"
     }
 
-    val candidate = rawTitle.trim().ifBlank {
-        runCatching { Uri.decode(Uri.parse(url).lastPathSegment.orEmpty()) }.getOrDefault("")
+    val candidate = safeRaw.ifBlank {
+        runCatching { Uri.decode(Uri.parse(safeUrl).lastPathSegment.orEmpty()) }.getOrDefault("")
     }
     if (candidate.isBlank()) return fallback
 
-    var cleaned = candidate
+    val cleaned = candidate
         .replace(Regex("…|\\.\\.\\."), " ")
-        // Strip file extensions
         .replace(Regex("\\.(jpg|jpeg|png|webp|gif|heic|heif|bmp|mp4|mov|m4v|webm|mkv|avi|mp3|wav|m4a|aac|ogg)$", RegexOption.IGNORE_CASE), "")
-        // Strip full UUIDs (dashed, underscored, or space-separated)
         .replace(Regex("\\b[0-9a-f]{8}[-_\\s][0-9a-f]{4}[-_\\s][0-9a-f]{4}[-_\\s][0-9a-f]{4}[-_\\s][0-9a-f]{6,12}\\b", RegexOption.IGNORE_CASE), " ")
-        // Strip ISO/date/time patterns
         .replace(Regex("\\b\\d{4}[-_]?\\d{2}[-_]?\\d{2}(?:[-_\\s]\\d{2}[-_:]?\\d{2}[-_:]?\\d{2})?\\b"), " ")
-        // Convert separators to spaces
         .replace(Regex("[_\\-]+"), " ")
-        // Strip common camera/device prefixes at start
-        .replace(Regex("^(?:img|vid|pxl|dsc|dji|mvimg|screenshot|screen|dcim|wa|snap|photo|video|image)\\s+", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("^(?:img|vid|pxl|dsc|dji|mvimg|screenshot|screen|dcim|wa|snap|photo|video|image|aud)\\s+", RegexOption.IGNORE_CASE), "")
         .replace(Regex("\\s+"), " ")
         .trim()
 
@@ -580,7 +916,6 @@ fun formatOrbitMediaDisplayTitle(
         val digitCount = lower.count { it.isDigit() }
         val isPureLongDigits = lower.all { it.isDigit() } && lower.length >= 4
         val isLongTimestampOrHash = isHexChars && lower.length >= 6 && digitCount >= 1
-        // Drop 4-char UUID hex chunks like 178b, 4be5, 8a0c when another hex chunk/digit token is nearby
         val prevIsHexLike = index > 0 && rawTokens[index - 1].lowercase(Locale.US).let { p ->
             p.all { it in '0'..'9' || it in 'a'..'f' } && p.any { it.isDigit() } && p.length >= 4
         }
@@ -595,7 +930,6 @@ fun formatOrbitMediaDisplayTitle(
     }
 
     val meaningful = filteredTokens.joinToString(" ") { token ->
-        // Preserve brand/camelCase casing like MegaChatGo; title-case plain lowercase words
         if (token.any { it.isUpperCase() }) {
             token
         } else {
@@ -611,14 +945,25 @@ fun formatOrbitMediaDisplayTitle(
     }
 }
 
-fun formatOrbitSyncActionLabel(source: String, isPlaying: Boolean): String = when (source.lowercase(Locale.US)) {
+fun formatOrbitSyncActionLabel(source: String, isPlaying: Boolean, canControl: Boolean = false): String = when (source.lowercase(Locale.US)) {
     "image" -> "Showing"
-    "spotify", "soundcloud", "direct_audio" -> if (isPlaying) "Listening" else "Paused"
+    "spotify", "shazam", "apple_music" -> "Preview only"
+    "uploaded_audio", "soundcloud", "audius", "direct_audio" -> when {
+        !isPlaying -> "Paused"
+        canControl -> "Listening"
+        else -> "Listening live"
+    }
+    "youtube", "dailymotion", "archive", "peertube", "direct_video" -> when {
+        !isPlaying -> "Paused"
+        canControl -> "Watching"
+        else -> "Watching live"
+    }
     else -> if (isPlaying) "Playing" else "Paused"
 }
 
 fun formatOrbitSyncRowText(source: String, isPlaying: Boolean, canControl: Boolean): String {
-    val action = formatOrbitSyncActionLabel(source, isPlaying)
+    if (isOrbitPreviewOnlySource(source)) return "Preview only • Open in ${orbitSourceDisplayLabel(source)}"
+    val action = formatOrbitSyncActionLabel(source, isPlaying, canControl)
     val prefix = if (canControl) "Sync controller" else "Synced with host"
     return "$prefix • $action"
 }
@@ -628,3 +973,256 @@ fun buildOrbitCommentPayload(text: String, name: String, avatarUrl: String): Jso
     put("name", name)
     if (avatarUrl.isNotBlank()) put("avatar_url", avatarUrl)
 }
+
+fun formatOrbitCompactCount(count: Int): String {
+    val safe = count.coerceAtLeast(0)
+    return when {
+        safe < 1000 -> safe.toString()
+        safe < 1_000_000 -> {
+            val tenths = (safe / 100)
+            val whole = tenths / 10
+            val frac = tenths % 10
+            if (frac == 0) "${whole}k" else "${whole}.${frac}k"
+        }
+        else -> {
+            val tenths = (safe / 100_000)
+            val whole = tenths / 10
+            val frac = tenths % 10
+            if (frac == 0) "${whole}M" else "${whole}.${frac}M"
+        }
+    }
+}
+
+fun formatOrbitCommaCount(count: Int): String =
+    java.text.NumberFormat.getIntegerInstance(Locale.US).format(count.coerceAtLeast(0))
+
+fun buildOrbitReactionTotals(rows: List<OrbitReactionRow>): Map<String, Int> {
+    val map = linkedMapOf<String, Int>()
+    OrbitReactionType.ALL.forEach { map[it.key] = 0 }
+    rows.forEach { row ->
+        val spec = OrbitReactionType.fromKey(row.reaction) ?: return@forEach
+        map[spec.key] = (map[spec.key] ?: 0) + row.tapCount.coerceAtLeast(0)
+    }
+    return map
+}
+
+fun buildOrbitTopReactors(
+    rows: List<OrbitReactionRow>,
+    profiles: Map<String, OrbitParticipantProfileLite>
+): List<OrbitReactorSummary> {
+    val grouped = linkedMapOf<String, MutableList<OrbitReactionRow>>()
+    rows.forEach { row ->
+        val count = row.tapCount.coerceAtLeast(0)
+        if (count <= 0) return@forEach
+        if (OrbitReactionType.fromKey(row.reaction) == null) return@forEach
+        val key = when {
+            !row.userId.isNullOrBlank() -> "u:${row.userId}"
+            !row.guestId.isNullOrBlank() -> "g:${row.guestId}"
+            !row.guestName.isNullOrBlank() -> "gn:${row.guestName.trim().lowercase(Locale.US)}"
+            else -> "row:${row.id}"
+        }
+        grouped.getOrPut(key) { mutableListOf() }.add(row)
+    }
+    return grouped.entries.mapNotNull { (actorKey, actorRows) ->
+        val first = actorRows.firstOrNull() ?: return@mapNotNull null
+        val uid = first.userId?.takeIf { it.isNotBlank() }
+        val gid = first.guestId?.takeIf { it.isNotBlank() }
+        val prof = uid?.let { profiles[it] }
+        val guestDisplay = actorRows.firstNotNullOfOrNull { it.guestName?.trim()?.takeIf { n -> n.isNotBlank() } }
+        val displayName = prof?.displayName?.takeIf { it.isNotBlank() }
+            ?: guestDisplay
+            ?: if (uid != null) "Member" else "Guest"
+        val avatarUrl = prof?.avatarUrl.orEmpty()
+        val byReaction = linkedMapOf<String, Int>()
+        actorRows.forEach { r ->
+            val spec = OrbitReactionType.fromKey(r.reaction) ?: return@forEach
+            byReaction[spec.key] = (byReaction[spec.key] ?: 0) + r.tapCount.coerceAtLeast(0)
+        }
+        val total = byReaction.values.sum()
+        if (total <= 0) return@mapNotNull null
+        val topKey = OrbitReactionType.ALL.maxByOrNull { byReaction[it.key] ?: 0 } ?: OrbitReactionType.LOVE
+        OrbitReactorSummary(
+            actorKey = actorKey,
+            userId = uid,
+            guestId = gid,
+            displayName = displayName,
+            avatarUrl = avatarUrl,
+            totalCount = total,
+            topReaction = topKey,
+            countsByReaction = byReaction
+        )
+    }.sortedByDescending { it.totalCount }
+}
+
+data class OrbitLivePrivateEntry(
+    val room: OrbitRoom,
+    val inviteCode: String = "",
+    val peerUserId: String = "",
+    val peerName: String = "",
+    val peerHandle: String = "",
+    val peerAvatarUrl: String = "",
+    val participantCount: Int = 1,
+    val startedAtMs: Long = 0L,
+    val isUserHost: Boolean = false,
+    val selfStatus: String = "invited"
+)
+
+fun normalizeOrbitPeerId(raw: String?): String =
+    raw?.trim()?.removePrefix("peep_")?.lowercase(Locale.US).orEmpty()
+
+fun extractOrbitChatPeerId(chatId: String?, myUserId: String?): String {
+    val cleanChat = chatId?.trim().orEmpty()
+    if (cleanChat.isBlank()) return ""
+    val myNorm = normalizeOrbitPeerId(myUserId)
+    val uuidRegex = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RegexOption.IGNORE_CASE)
+    val matches = uuidRegex.findAll(cleanChat).map { it.value.lowercase(Locale.US) }.toList()
+    if (matches.isNotEmpty()) {
+        val other = matches.firstOrNull { it != myNorm }
+        if (!other.isNullOrBlank()) return other
+        if (matches.size == 1 && matches[0] == myNorm) return myNorm
+    }
+    return cleanChat.removePrefix("chat_").removePrefix("peep_").lowercase(Locale.US)
+}
+
+fun groupOngoingPrivateOrbitsByPeer(
+    entries: List<OrbitLivePrivateEntry>
+): Map<String, List<OrbitLivePrivateEntry>> {
+    if (entries.isEmpty()) return emptyMap()
+    return entries
+        .filter { it.room.isPrivate && it.room.isLive && it.peerUserId.isNotBlank() }
+        .groupBy { normalizeOrbitPeerId(it.peerUserId) }
+        .mapValues { (_, list) ->
+            list.sortedByDescending { it.startedAtMs }
+        }
+}
+
+fun filterVisibleOngoingPrivateOrbitsForUser(
+    myUserId: String,
+    rooms: List<OrbitRoom>,
+    invitesByRoom: Map<String, List<OrbitInvite>>,
+    participantsByRoom: Map<String, List<OrbitParticipant>>,
+    profilesById: Map<String, OrbitParticipantProfileLite> = emptyMap(),
+    nowMs: Long = System.currentTimeMillis()
+): List<OrbitLivePrivateEntry> {
+    val myNorm = normalizeOrbitPeerId(myUserId)
+    if (myNorm.isBlank()) return emptyList()
+    return rooms.mapNotNull { room ->
+        if (!room.isPrivate || !room.isLive) return@mapNotNull null
+        val roomExpMs = parseOrbitIsoMs(room.inviteExpiresAt)
+        if (roomExpMs > 0L && nowMs > roomExpMs) return@mapNotNull null
+
+        val parts = participantsByRoom[room.id].orEmpty()
+        val selfPart = parts.firstOrNull { normalizeOrbitPeerId(it.userId) == myNorm }
+        val selfStatusLower = selfPart?.status?.lowercase(Locale.US).orEmpty()
+        if (selfStatusLower == "kicked" || selfStatusLower == "declined") return@mapNotNull null
+
+        val validInvites = invitesByRoom[room.id].orEmpty().filter { inv ->
+            if (inv.isRevoked) return@filter false
+            val expMs = parseOrbitIsoMs(inv.expiresAt)
+            expMs <= 0L || nowMs <= expMs
+        }
+        val bestInvite = validInvites.firstOrNull() ?: return@mapNotNull null
+
+        val isHost = normalizeOrbitPeerId(room.hostId) == myNorm
+        val isInvited = validInvites.any { normalizeOrbitPeerId(it.invitedUserId) == myNorm }
+        val isActiveOrLeftParticipant = selfPart != null && selfStatusLower in setOf("joined", "waiting", "left")
+        if (!isHost && !isInvited && !isActiveOrLeftParticipant) return@mapNotNull null
+
+        val resolvedPeerId = if (isHost) {
+            val otherParts = parts.filter { p ->
+                val uid = normalizeOrbitPeerId(p.userId)
+                uid.isNotBlank() && uid != myNorm
+            }
+            val kickedOtherIds = otherParts
+                .filter { it.status.equals("kicked", true) || it.status.equals("declined", true) }
+                .map { normalizeOrbitPeerId(it.userId) }
+                .toSet()
+            val candidateFromJoined = otherParts.firstOrNull {
+                it.status.equals("joined", true) || it.status.equals("waiting", true)
+            }?.userId?.let(::normalizeOrbitPeerId)
+            val candidateFromInvite = validInvites.firstNotNullOfOrNull { inv ->
+                normalizeOrbitPeerId(inv.invitedUserId).takeIf { it.isNotBlank() && it != myNorm }
+            }
+            val candidateFromLeft = otherParts.firstOrNull {
+                it.status.equals("left", true)
+            }?.userId?.let(::normalizeOrbitPeerId)
+            val chosen = candidateFromJoined ?: candidateFromInvite ?: candidateFromLeft.orEmpty()
+            if (chosen.isBlank() || (candidateFromJoined == null && chosen in kickedOtherIds)) {
+                return@mapNotNull null
+            }
+            chosen
+        } else {
+            normalizeOrbitPeerId(room.hostId)
+        }
+
+        if (resolvedPeerId.isBlank() || resolvedPeerId == myNorm) return@mapNotNull null
+        val peerProf = profilesById[resolvedPeerId]
+            ?: profilesById.entries.firstOrNull { normalizeOrbitPeerId(it.key) == resolvedPeerId }?.value
+        val activeJoinedCount = parts.count { it.status.equals("joined", true) }.coerceAtLeast(1)
+        val startedMs = parseOrbitIsoMs(room.startedAt ?: room.createdAt)
+        OrbitLivePrivateEntry(
+            room = room,
+            inviteCode = bestInvite.code,
+            peerUserId = resolvedPeerId,
+            peerName = peerProf?.displayName.orEmpty(),
+            peerHandle = peerProf?.handle.orEmpty(),
+            peerAvatarUrl = peerProf?.avatarUrl.orEmpty(),
+            participantCount = activeJoinedCount,
+            startedAtMs = startedMs,
+            isUserHost = isHost,
+            selfStatus = selfStatusLower.ifBlank { if (isHost) "host" else "invited" }
+        )
+    }.sortedByDescending { it.startedAtMs }
+}
+
+fun formatOrbitElapsedDuration(startedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+    if (startedAtMs <= 0L) return "Live now"
+    val diffSec = ((nowMs - startedAtMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Just started"
+        diffSec < 3600L -> "${diffSec / 60L}m live"
+        else -> {
+            val h = diffSec / 3600L
+            val m = (diffSec % 3600L) / 60L
+            if (m == 0L) "${h}h live" else "${h}h ${m}m live"
+        }
+    }
+}
+
+object OrbitPrivateRingPrefs {
+    private const val PREF_NAME = "megachat_orbit_private_ring_prefs"
+
+    fun hasSeenLearningBubble(context: Context, userId: String): Boolean {
+        val clean = normalizeOrbitPeerId(userId)
+        if (clean.isBlank()) return true
+        return runCatching {
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .getBoolean("seen_orbit_ring_bubble_$clean", false)
+        }.getOrDefault(false)
+    }
+
+    fun markLearningBubbleSeen(context: Context, userId: String) {
+        val clean = normalizeOrbitPeerId(userId)
+        if (clean.isBlank()) return
+        runCatching {
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("seen_orbit_ring_bubble_$clean", true)
+                .apply()
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun resetForTest(context: Context, userId: String) {
+        val clean = normalizeOrbitPeerId(userId)
+        if (clean.isBlank()) return
+        runCatching {
+            context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove("seen_orbit_ring_bubble_$clean")
+                .commit()
+        }
+    }
+}
+
+

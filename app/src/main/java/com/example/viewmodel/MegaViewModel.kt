@@ -9553,13 +9553,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val recipientHandle = record["recipient_handle"]?.jsonPrimitive?.contentOrNull ?: ""
                 val isFollowReqNotif = !isVerifiedNotif && isFollowRequestNotificationRaw(type, body)
                 val isFollowNotif = !isVerifiedNotif && !isFollowReqNotif && isFollowNotificationRaw(type, body)
-                val isLiveNotif = !isVerifiedNotif && (
+                val isOrbitLiveNotif = !isVerifiedNotif && (
+                    type.equals("orbit_live", ignoreCase = true) ||
+                        type.equals("ORBIT_LIVE", ignoreCase = true) ||
+                        linkUrl.contains("/orbit", ignoreCase = true)
+                    )
+                val isLiveNotif = !isVerifiedNotif && !isOrbitLiveNotif && (
                     type.equals("live", ignoreCase = true) ||
                         type.equals("live_stream", ignoreCase = true) ||
                         type.equals("LIVE_NOTIFICATION", ignoreCase = true) ||
                         linkUrl.startsWith("/live", ignoreCase = true)
                     )
-                val isWaveNotif = !isVerifiedNotif && !isLiveNotif && !isWaveMention && (
+                val isWaveNotif = !isVerifiedNotif && !isOrbitLiveNotif && !isLiveNotif && !isWaveMention && (
                     type.equals("wave", ignoreCase = true) ||
                         type.equals("WAVE_NOTIFICATION", ignoreCase = true) ||
                         type.contains("wave", ignoreCase = true) ||
@@ -9570,6 +9575,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     isVerifiedNotif -> ActivityNotificationType.VERIFIED
                     isFollowReqNotif -> ActivityNotificationType.FOLLOW_REQUEST
                     isFollowNotif -> ActivityNotificationType.NEW_FOLLOWER
+                    isOrbitLiveNotif -> ActivityNotificationType.ORBIT_LIVE
                     isLiveNotif -> ActivityNotificationType.LIVE_NOTIFICATION
                     isWaveMention -> ActivityNotificationType.WAVE_MENTION
                     isWaveNotif -> ActivityNotificationType.WAVE_NOTIFICATION
@@ -9630,7 +9636,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     updated
                 }
 
-                if (isLiveNotif && (senderAvatar.isBlank() || senderAvatar == "MC") && senderId.isNotBlank()) {
+                if ((isLiveNotif || isOrbitLiveNotif) && (senderAvatar.isBlank() || senderAvatar == "MC") && senderId.isNotBlank()) {
                     viewModelScope.launch(Dispatchers.IO) {
                         val hostProf = runCatching { SupabaseClient.fetchProfileById(senderId) }.getOrNull()
                         val resolvedUrl = hostProf?.avatar_url?.trim().orEmpty()
@@ -9753,7 +9759,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             body.contains("highlighted a comment", ignoreCase = true) ||
                             json["title"]?.jsonPrimitive?.contentOrNull.orEmpty().contains("highlighted a comment", ignoreCase = true)
                         )
-                    val isLiveNotif = !isVerifiedNotif && (
+                    val isOrbitLiveNotif = !isVerifiedNotif && (
+                        typeRaw.equals("orbit_live", ignoreCase = true) ||
+                            typeRaw.equals("ORBIT_LIVE", ignoreCase = true) ||
+                            linkUrl.contains("/orbit", ignoreCase = true)
+                        )
+                    val isLiveNotif = !isVerifiedNotif && !isOrbitLiveNotif && (
                         typeRaw.equals("live", ignoreCase = true) ||
                             typeRaw.equals("live_stream", ignoreCase = true) ||
                             typeRaw.equals("LIVE_NOTIFICATION", ignoreCase = true) ||
@@ -9764,7 +9775,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             typeRaw.equals("WAVE_MENTION", ignoreCase = true) ||
                             (typeRaw.contains("mention", ignoreCase = true) && (linkUrl.contains("wave/", ignoreCase = true) || typeRaw.contains("wave", ignoreCase = true)))
                         )
-                    val isWaveNotif = !isVerifiedNotif && !isLiveNotif && !isWaveMention && (
+                    val isWaveNotif = !isVerifiedNotif && !isOrbitLiveNotif && !isLiveNotif && !isWaveMention && (
                         typeRaw.equals("wave", ignoreCase = true) ||
                             typeRaw.equals("WAVE_NOTIFICATION", ignoreCase = true) ||
                             typeRaw.contains("wave", ignoreCase = true) ||
@@ -9776,6 +9787,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         isFollowReqNotif -> ActivityNotificationType.FOLLOW_REQUEST
                         isFollowNotif -> ActivityNotificationType.NEW_FOLLOWER
                         isHighlightNotif -> ActivityNotificationType.COMMENT_HIGHLIGHT
+                        isOrbitLiveNotif -> ActivityNotificationType.ORBIT_LIVE
                         isLiveNotif -> ActivityNotificationType.LIVE_NOTIFICATION
                         isWaveMention -> ActivityNotificationType.WAVE_MENTION
                         isWaveNotif -> ActivityNotificationType.WAVE_NOTIFICATION
@@ -9845,7 +9857,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         else -> resolveActorAvatarForNotif(rawSenderAvatar, senderId, rawActorHandle, resolvedHighlightActor)
                     }
-                    if (isLiveNotif && resolvedAvatar.isBlank() && senderId.isNotBlank()) {
+                    if ((isLiveNotif || isOrbitLiveNotif) && resolvedAvatar.isBlank() && senderId.isNotBlank()) {
                         resolvedAvatar = runCatching { SupabaseClient.fetchProfileById(senderId)?.avatar_url }.getOrNull().orEmpty()
                     }
 
@@ -9957,7 +9969,12 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         row.body.contains("highlighted a comment", ignoreCase = true) ||
                         row.title.contains("highlighted a comment", ignoreCase = true)
                     )
-                val isLiveNotif = !isVerifiedRow && (
+                val isOrbitLiveNotif = !isVerifiedRow && (
+                    row.type.equals("orbit_live", ignoreCase = true) ||
+                        row.type.equals("ORBIT_LIVE", ignoreCase = true) ||
+                        row.link_url.orEmpty().contains("/orbit", ignoreCase = true)
+                    )
+                val isLiveNotif = !isVerifiedRow && !isOrbitLiveNotif && (
                     row.type.equals("live", ignoreCase = true) ||
                         row.type.equals("live_stream", ignoreCase = true) ||
                         row.type.equals("LIVE_NOTIFICATION", ignoreCase = true) ||
@@ -9968,7 +9985,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                         row.type.equals("WAVE_MENTION", ignoreCase = true) ||
                         (row.type.contains("mention", ignoreCase = true) && (row.link_url.orEmpty().contains("wave/", ignoreCase = true) || row.type.contains("wave", ignoreCase = true)))
                     )
-                val isWaveNotif = !isVerifiedRow && !isLiveNotif && !isWaveMention && (
+                val isWaveNotif = !isVerifiedRow && !isOrbitLiveNotif && !isLiveNotif && !isWaveMention && (
                     row.type.equals("wave", ignoreCase = true) ||
                         row.type.equals("WAVE_NOTIFICATION", ignoreCase = true) ||
                         row.type.contains("wave", ignoreCase = true) ||
@@ -9980,6 +9997,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     isFollowReqNotif -> ActivityNotificationType.FOLLOW_REQUEST
                     isFollowNotif -> ActivityNotificationType.NEW_FOLLOWER
                     isHighlightNotif -> ActivityNotificationType.COMMENT_HIGHLIGHT
+                    isOrbitLiveNotif -> ActivityNotificationType.ORBIT_LIVE
                     isLiveNotif -> ActivityNotificationType.LIVE_NOTIFICATION
                     isWaveMention -> ActivityNotificationType.WAVE_MENTION
                     isWaveNotif -> ActivityNotificationType.WAVE_NOTIFICATION
@@ -23987,6 +24005,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         if (intent == null) return false
         val liveAction = intent.getStringExtra("live_action")?.trim().orEmpty()
         val pushType = intent.getStringExtra("type")?.trim().orEmpty()
+        val clickAction = intent.getStringExtra("click_action")?.trim().orEmpty()
+        if (pushType.equals("orbit_live", ignoreCase = true) || clickAction.equals("OPEN_ORBIT", ignoreCase = true)) {
+            return false
+        }
         val rawLink = intent.getStringExtra("deep_link")?.trim().orEmpty()
             .ifBlank { intent.getStringExtra("link_url")?.trim().orEmpty() }
             .ifBlank { intent.data?.toString().orEmpty() }

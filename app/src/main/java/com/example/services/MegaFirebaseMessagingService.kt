@@ -98,6 +98,57 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
             ?.trim()
             .orEmpty()
         val lowerType = type.trim().lowercase()
+        if (lowerType == "orbit_live") {
+            val myUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
+                .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
+            if (com.example.orbit.OrbitSettingsLocalCache.isOrbitStartedNotificationDisabled(applicationContext, myUid)) {
+                Log.i("ORBIT_PUSH", "Suppressing orbit_live local notification because Orbit started toggle is OFF")
+                return
+            }
+            val orbitId = (fcmData["orbit_id"] ?: fcmData["orbitId"] ?: fcmData["room_id"] ?: fcmData["target_id"]).orEmpty().trim()
+            val orbitCode = (fcmData["code"] ?: fcmData["invite_code"]).orEmpty().trim()
+            val orbitTag = fcmData["tag"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (orbitId.isNotBlank()) "orbit_$orbitId" else if (orbitCode.isNotBlank()) "orbit_$orbitCode" else "orbit_live"
+            val orbitTitle = (fcmData["title"] ?: fcmData["notification_title"]).orEmpty().trim()
+                .ifBlank { "Open Orbit is live" }
+            val orbitBody = (fcmData["body"] ?: fcmData["message"] ?: fcmData["text"]).orEmpty().trim()
+                .ifBlank { "Tap to join now" }
+            val orbitActionLabel = fcmData["action_1"]?.trim()?.takeIf { it.isNotBlank() } ?: "Join Orbit"
+            val orbitDeepLink = (fcmData["deep_link"] ?: fcmData["deepLink"] ?: fcmData["link_url"]).orEmpty().trim()
+            val orbitUrl = (fcmData["url"] ?: "").trim()
+            val orbitHostId = (fcmData["host_id"] ?: fcmData["hostId"] ?: fcmData["sender_id"] ?: fcmData["senderId"]).orEmpty().trim()
+            var orbitAvatar = cleanAvatarValue(fcmData["sender_avatar"])
+                ?: cleanAvatarValue(fcmData["senderAvatar"])
+                ?: cleanAvatarValue(fcmData["sender_avatar_url"])
+                ?: cleanAvatarValue(fcmData["host_avatar"])
+                ?: cleanAvatarValue(fcmData["hostAvatar"])
+                ?: cleanAvatarValue(fcmData["avatar_url"])
+                ?: cleanAvatarValue(fcmData["avatarUrl"])
+                ?: cleanAvatarValue(fcmData["image"])
+                ?: ""
+            if (orbitAvatar.isBlank() && orbitHostId.isNotBlank() && com.example.network.SupabaseClient.isValidUuid(orbitHostId)) {
+                val hostProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        runCatching { com.example.network.SupabaseClient.fetchProfileById(orbitHostId) }.getOrNull()
+                    }
+                }
+                orbitAvatar = cleanAvatarValue(hostProfile?.avatar_url).orEmpty()
+            }
+            com.example.ui.components.MegaCallNotificationHelper.showOrbitLiveNotification(
+                context = applicationContext,
+                orbitId = orbitId,
+                code = orbitCode,
+                hostId = orbitHostId,
+                title = orbitTitle,
+                body = orbitBody,
+                avatarUrl = orbitAvatar,
+                actionLabel = orbitActionLabel,
+                deepLink = orbitDeepLink,
+                url = orbitUrl,
+                tag = orbitTag
+            )
+            return
+        }
         if (com.example.maintenance.MaintenanceManager.isBroadcastPushType(lowerType)) {
             com.example.ui.components.BroadcastNotificationHelper.handleBroadcastPush(
                 context = applicationContext,
@@ -599,9 +650,11 @@ class MegaFirebaseMessagingService : FirebaseMessagingService() {
         val liveId = remoteMessage.data["live_id"]
             ?: remoteMessage.data["liveId"]
             ?: (if (type.equals("live", true) || type.equals("live_stream", true)) targetId else "")
-        if (type.equals("live", ignoreCase = true) ||
-            type.equals("live_stream", ignoreCase = true) ||
-            (liveId.isNotBlank() && type.contains("live", ignoreCase = true))
+        if (lowerType != "orbit_live" && (
+                type.equals("live", ignoreCase = true) ||
+                type.equals("live_stream", ignoreCase = true) ||
+                (liveId.isNotBlank() && type.contains("live", ignoreCase = true))
+            )
         ) {
             val hostId = remoteMessage.data["host_id"]
                 ?: remoteMessage.data["hostId"]

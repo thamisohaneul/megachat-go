@@ -10,12 +10,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.Locale
@@ -46,6 +51,25 @@ class OrbitController(
     private val _isLoadingLiveOpenOrbits = MutableStateFlow(false)
     val isLoadingLiveOpenOrbits: StateFlow<Boolean> = _isLoadingLiveOpenOrbits.asStateFlow()
 
+    private val _ongoingPrivateOrbits = MutableStateFlow<List<OrbitLivePrivateEntry>>(emptyList())
+    val ongoingPrivateOrbits: StateFlow<List<OrbitLivePrivateEntry>> = _ongoingPrivateOrbits.asStateFlow()
+
+    val ongoingPrivateOrbitsByPeerId: StateFlow<Map<String, List<OrbitLivePrivateEntry>>> = _ongoingPrivateOrbits
+        .map { groupOngoingPrivateOrbitsByPeer(it) }
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    private val _isLoadingOngoingPrivateOrbits = MutableStateFlow(false)
+    val isLoadingOngoingPrivateOrbits: StateFlow<Boolean> = _isLoadingOngoingPrivateOrbits.asStateFlow()
+
+    private val _ongoingPrivateOrbitsError = MutableStateFlow<String?>(null)
+    val ongoingPrivateOrbitsError: StateFlow<String?> = _ongoingPrivateOrbitsError.asStateFlow()
+
+    private val _hasSeenOrbitRingBubble = MutableStateFlow(false)
+    val hasSeenOrbitRingBubble: StateFlow<Boolean> = _hasSeenOrbitRingBubble.asStateFlow()
+
+    private val _isAppForegrounded = MutableStateFlow(true)
+    val isAppForegrounded: StateFlow<Boolean> = _isAppForegrounded.asStateFlow()
+
     private val _pendingJoinCode = MutableStateFlow("")
     val pendingJoinCode: StateFlow<String> = _pendingJoinCode.asStateFlow()
 
@@ -73,6 +97,9 @@ class OrbitController(
     private val _replayLikes = MutableStateFlow<List<OrbitCommentLike>>(emptyList())
     val replayLikes: StateFlow<List<OrbitCommentLike>> = _replayLikes.asStateFlow()
 
+    private val _replayReactions = MutableStateFlow<List<OrbitReactionRow>>(emptyList())
+    val replayReactions: StateFlow<List<OrbitReactionRow>> = _replayReactions.asStateFlow()
+
     // In-app Gallery Picker persistent selection & upload queue state
     private val _pendingPickerSelection = MutableStateFlow<List<OrbitLocalMediaItem>>(emptyList())
     val pendingPickerSelection: StateFlow<List<OrbitLocalMediaItem>> = _pendingPickerSelection.asStateFlow()
@@ -98,6 +125,218 @@ class OrbitController(
     private val _toastEvent = MutableStateFlow<OrbitToastEvent?>(null)
     val toastEvent: StateFlow<OrbitToastEvent?> = _toastEvent.asStateFlow()
 
+    // Music / Watch Together discovery & library state
+    private val _userLibrary = MutableStateFlow<List<OrbitLibraryItem>>(emptyList())
+    val userLibrary: StateFlow<List<OrbitLibraryItem>> = _userLibrary.asStateFlow()
+
+    private val _recentMedia = MutableStateFlow<List<OrbitSearchResultItem>>(emptyList())
+    val recentMedia: StateFlow<List<OrbitSearchResultItem>> = _recentMedia.asStateFlow()
+
+    private val _trendingMedia = MutableStateFlow<List<OrbitSearchResultItem>>(emptyList())
+    val trendingMedia: StateFlow<List<OrbitSearchResultItem>> = _trendingMedia.asStateFlow()
+
+    private val _isLoadingDiscovery = MutableStateFlow(false)
+    val isLoadingDiscovery: StateFlow<Boolean> = _isLoadingDiscovery.asStateFlow()
+
+    // In-app Audio upload state (orbit-media bucket, 25 MB max)
+    private val _isUploadingAudio = MutableStateFlow(false)
+    val isUploadingAudio: StateFlow<Boolean> = _isUploadingAudio.asStateFlow()
+
+    private val _audioUploadProgress = MutableStateFlow(0f)
+    val audioUploadProgress: StateFlow<Float> = _audioUploadProgress.asStateFlow()
+
+    private val _audioUploadError = MutableStateFlow<String?>(null)
+    val audioUploadError: StateFlow<String?> = _audioUploadError.asStateFlow()
+
+    private val _audioUploadItem = MutableStateFlow<OrbitLocalAudioItem?>(null)
+    val audioUploadItem: StateFlow<OrbitLocalAudioItem?> = _audioUploadItem.asStateFlow()
+
+    // Mic ducking signal derived from real LiveKit speaking states
+    val isAnySpeakerActive: StateFlow<Boolean> = liveKit.speakingStates
+        .map { states -> states.values.any { it.isSpeaking } }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5000L), false)
+
+    // MegaChat Posts in Orbit state
+    private val _pendingInitialPost = MutableStateFlow<OrbitResolvedPost?>(null)
+    val pendingInitialPost: StateFlow<OrbitResolvedPost?> = _pendingInitialPost.asStateFlow()
+
+    private val _resolvedPostsCache = MutableStateFlow<Map<String, OrbitPostLookupResult>>(emptyMap())
+    val resolvedPostsCache: StateFlow<Map<String, OrbitPostLookupResult>> = _resolvedPostsCache.asStateFlow()
+
+    fun setPendingInitialPost(post: OrbitResolvedPost?) {
+        _pendingInitialPost.value = post
+    }
+
+    fun clearPendingInitialPost() {
+        _pendingInitialPost.value = null
+    }
+
+    fun ensurePostResolved(item: OrbitQueueItem, forceRefresh: Boolean = false) {
+        val pid = item.postId?.trim().orEmpty()
+        if (pid.isBlank()) return
+        val cacheKey = "$pid::${currentUserId.ifBlank { "guest" }}"
+        val existing = _resolvedPostsCache.value[cacheKey]
+        if (!forceRefresh && (existing is OrbitPostLookupResult.Loaded || existing is OrbitPostLookupResult.Loading)) {
+            return
+        }
+        _resolvedPostsCache.update { it + (cacheKey to OrbitPostLookupResult.Loading) }
+        scope.launch {
+            val result = OrbitMegaChatPostApi.fetchPostById(
+                postId = pid,
+                currentUserId = currentUserId,
+                queueHasPublicSnapshot = item.hasPublicSnapshot
+            )
+            _resolvedPostsCache.update { it + (cacheKey to result) }
+        }
+    }
+
+    fun lookupPostCache(item: OrbitQueueItem): OrbitPostLookupResult? {
+        val pid = item.postId?.trim().orEmpty()
+        if (pid.isBlank()) return null
+        val cacheKey = "$pid::${currentUserId.ifBlank { "guest" }}"
+        return _resolvedPostsCache.value[cacheKey]
+    }
+
+    fun syncCurrentMediaIndex(index: Int) {
+        val room = _roomState.value.room ?: return
+        if (!canControlMedia()) return
+        val safeIdx = index.coerceAtLeast(0)
+        if (room.currentMediaIndex == safeIdx) return
+        _roomState.update { prev ->
+            prev.copy(room = prev.room?.copy(currentMediaIndex = safeIdx))
+        }
+        scope.launch {
+            OrbitApi.updateRoomMediaIndex(room.id, safeIdx)
+        }
+    }
+
+    /**
+     * Starts a new Open (or Private) Orbit immediately with a MegaChat post as current media
+     * (`current_queue_id` set and `current_media_index = 0`) with zero extra manual step.
+     */
+    fun startOrbitWithPost(
+        post: OrbitResolvedPost,
+        type: String,
+        invitedPeerId: String? = null,
+        invitedPeerName: String? = null,
+        invitedPeerChatId: String? = null,
+        onEntered: (OrbitRoom) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val meta = OrbitMegaChatPostApi.toOrbitMediaMetadata(post)
+        val isPrivate = type.equals("private", ignoreCase = true)
+        val roomTitle = when {
+            isPrivate && !invitedPeerName.isNullOrBlank() -> "Orbit with $invitedPeerName"
+            !post.isPrivate && !meta.title.isNullOrBlank() -> meta.title.take(48)
+            else -> "${currentUserName.ifBlank { "Host" }}'s ${if (isPrivate) "Private" else "Open"} Orbit"
+        }
+        val mode = when (post.mediaType) {
+            "video" -> "watch"
+            else -> "look"
+        }
+        createAndEnterOrbit(
+            type = if (isPrivate) "private" else "open",
+            mode = mode,
+            title = roomTitle,
+            themeId = "nebula_purple",
+            allowGuests = if (isPrivate) false else hostSettings.value.defaultAllowGuests,
+            joinRequests = if (isPrivate) false else hostSettings.value.defaultJoinRequests,
+            allowComments = hostSettings.value.defaultAllowComments,
+            allowReactions = hostSettings.value.defaultAllowReactions,
+            guestsCanSuggest = hostSettings.value.defaultGuestsCanSuggest,
+            saveReplay = hostSettings.value.defaultSaveReplay,
+            expiryHours = if (isPrivate) 24 else hostSettings.value.defaultLinkExpiryHours,
+            initialMedia = meta,
+            initialMediaNote = "",
+            invitedPeerId = if (isPrivate) invitedPeerId else null,
+            invitedPeerChatId = if (isPrivate) invitedPeerChatId else null,
+            sendInviteInChat = isPrivate && !invitedPeerChatId.isNullOrBlank(),
+            onEntered = { room ->
+                clearPendingInitialPost()
+                onEntered(room)
+            },
+            onError = onError
+        )
+    }
+
+    /**
+     * Adds a MegaChat post as the active playing item in one of the current user's live hosted Orbits
+     * and enters that room immediately.
+     */
+    fun addPostToLiveOrbitAndEnter(
+        roomId: String,
+        post: OrbitResolvedPost,
+        onEntered: (OrbitRoom) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val uid = currentUserId
+        if (uid.isBlank()) {
+            onError("Please sign in to add a post to your Orbit.")
+            return
+        }
+        scope.launch {
+            val inv = OrbitApi.fetchActiveInviteForRoom(roomId).getOrNull()
+            if (inv == null) {
+                onError("Could not find an active invite for that Orbit.")
+                return@launch
+            }
+            val meta = OrbitMegaChatPostApi.toOrbitMediaMetadata(post)
+            val inserted = OrbitApi.insertQueueItem(
+                roomId = roomId,
+                url = meta.url,
+                source = meta.source,
+                title = meta.title,
+                thumbnailUrl = meta.thumbnailUrl,
+                durationSeconds = meta.durationSeconds,
+                note = null,
+                addedBy = uid,
+                addedByGuestId = null,
+                position = 0,
+                status = "playing",
+                artist = meta.artist,
+                externalId = meta.externalId,
+                postId = meta.postId,
+                postAuthorUsername = meta.postAuthorUsername,
+                postMediaType = meta.postMediaType,
+                isPrivatePost = meta.isPrivatePost
+            ).getOrElse { err ->
+                onError(err.message ?: "Could not add post to Orbit")
+                return@launch
+            }
+            OrbitApi.updateRoom(
+                roomId,
+                buildJsonObject {
+                    put("current_queue_id", inserted.id)
+                    put("current_media_index", 0)
+                    put("playback_state", if (post.mediaType == "video") "playing" else "paused")
+                    put("playback_position_seconds", 0.0)
+                    put("playback_updated_at", Instant.now().toString())
+                }
+            )
+            val joinRes = OrbitApi.invokeOrbitJoin(code = inv.code, guestId = null, guestName = null)
+            val joinedRoom = joinRes.room ?: OrbitApi.fetchRoom(roomId).getOrNull()
+            if (joinedRoom == null) {
+                onError(joinRes.errorMessage ?: "Could not enter that Orbit")
+                return@launch
+            }
+            activeRoomCode = inv.code
+            applyJoinedRoom(
+                room = joinedRoom,
+                invite = inv,
+                self = joinRes.participant,
+                lkUrl = joinRes.livekitUrl,
+                lkToken = joinRes.livekitToken,
+                lkRoomName = joinRes.livekitRoomName
+            )
+            hydrateRoomData(joinedRoom.id)
+            subscribeRealtime(joinedRoom.id)
+            emitToast(if (meta.isPrivatePost) "Post added to Orbit" else "Now playing post in Orbit")
+            onEntered(joinedRoom)
+        }
+    }
+
+    private var activeAudioUploadJob: Job? = null
+    private var lastAutoAdvancedQueueId: String? = null
     private var activeUploadJob: Job? = null
     private var lastUploadPlayNow: Boolean = true
     private var lastUploadNote: String = ""
@@ -105,6 +344,10 @@ class OrbitController(
 
     private var realtimeChannels: List<SupabaseClient.SupabaseChannel> = emptyList()
     private var subscribedRoomId: String? = null
+    private var ongoingPrivateChannels: List<SupabaseClient.SupabaseChannel> = emptyList()
+    private var subscribedOngoingPrivateUserId: String? = null
+    private var ongoingPrivateRefreshDebounceJob: Job? = null
+    private var ongoingPrivateExpiryJob: Job? = null
     private var themeUpdateJob: Job? = null
     private var previousThemeBeforeOptimistic: String? = null
     private var alertDismissJob: Job? = null
@@ -115,6 +358,120 @@ class OrbitController(
     private var currentUserName: String = ""
     private var currentUserAvatar: String = ""
     private var lastKnownCanSpeak: Boolean = false
+    private val orbitPushSentRoomIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    // Live Reactions state: 600ms batching, offline queue, deduped remote bursts, double-tap comment like lock
+    private val reactionPendingBatch = mutableMapOf<String, Int>()
+    private val reactionInFlightAmounts = mutableMapOf<String, Int>()
+    private val knownRemoteActorReactionCounts = mutableMapOf<String, Int>()
+    private val recentBroadcastCredits = mutableMapOf<String, Int>()
+    private val reactionActorProfilesRequested = mutableSetOf<String>()
+    private val commentLikeInFlight = mutableSetOf<String>()
+    private var reactionFlushJob: Job? = null
+    private var reactionBroadcastChannel: SupabaseClient.SupabaseChannel? = null
+    private var reactionFloatSeq: Long = 0L
+    private var reactionRoomId: String? = null
+
+    /**
+     * Fire-and-forget call to `send-orbit-push` strictly for Open Orbits that are `status=live`.
+     * Never blocks entering Orbit, never shows push errors to the host, and deduplicates locally once per room.
+     */
+    private fun maybeSendOpenOrbitPushFireAndForget(room: OrbitRoom) {
+        val roomId = room.id.trim()
+        if (roomId.isBlank()) return
+        if (room.isPrivate || !room.type.equals("open", ignoreCase = true)) return
+        if (!room.status.equals("live", ignoreCase = true)) return
+        if (!orbitPushSentRoomIds.add(roomId)) return
+        scope.launch {
+            OrbitApi.invokeSendOrbitPush(roomId).onSuccess {
+                Log.i(TAG, "send-orbit-push invoked successfully for open orbit=$roomId")
+            }.onFailure { err ->
+                Log.w(TAG, "send-orbit-push failed for orbit=$roomId: ${err.message}")
+            }
+        }
+    }
+
+    /**
+     * Safely resolves an `orbit_live` notification tap:
+     * - If already inside that exact Orbit, invokes [onAlreadyInRoom] and does nothing duplicate.
+     * - If the Orbit has ended, loads summary state and invokes [onOpenEndedSummary] without crashing.
+     * - Otherwise extracts/fetches the invite code and invokes [onNavigateJoin].
+     */
+    fun resolveOrbitNotificationTap(
+        orbitId: String,
+        rawCode: String,
+        rawDeepLink: String,
+        rawUrl: String,
+        onAlreadyInRoom: () -> Unit,
+        onNavigateJoin: (String) -> Unit,
+        onOpenEndedSummary: (OrbitRoom) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanId = orbitId.trim()
+        val extractedCode = listOf(rawDeepLink, rawCode, rawUrl)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .firstNotNullOfOrNull { candidate ->
+                val extracted = OrbitInviteCodeHelper.extractCode(candidate).trim()
+                extracted.takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("orbit", ignoreCase = true) &&
+                        !it.startsWith("http", ignoreCase = true)
+                }
+            }.orEmpty()
+
+        val activeRoom = _roomState.value.room
+        if (activeRoom != null && activeRoom.isLive) {
+            val sameById = cleanId.isNotBlank() && activeRoom.id.equals(cleanId, ignoreCase = true)
+            val sameByCode = extractedCode.isNotBlank() && activeRoomCode.equals(extractedCode, ignoreCase = true)
+            if (sameById || sameByCode) {
+                onAlreadyInRoom()
+                return
+            }
+        }
+
+        scope.launch {
+            var resolvedRoom: OrbitRoom? = if (cleanId.isNotBlank()) {
+                OrbitApi.fetchRoom(cleanId).getOrNull()
+            } else null
+
+            var resolvedCode = extractedCode
+            if (resolvedRoom == null && resolvedCode.isNotBlank()) {
+                val inv = OrbitApi.fetchInviteByCode(resolvedCode).getOrNull()
+                if (inv != null) {
+                    resolvedRoom = OrbitApi.fetchRoom(inv.roomId).getOrNull()
+                }
+            }
+
+            if (resolvedRoom != null && resolvedRoom.status.equals("ended", ignoreCase = true)) {
+                val endedQueue = OrbitApi.fetchQueue(resolvedRoom.id).getOrDefault(emptyList())
+                _roomState.update {
+                    it.copy(
+                        lastSummaryRoom = resolvedRoom,
+                        lastSummaryQueue = endedQueue,
+                        errorCode = null,
+                        errorMessage = null
+                    )
+                }
+                onOpenEndedSummary(resolvedRoom)
+                return@launch
+            }
+
+            if (resolvedCode.isBlank() && resolvedRoom != null) {
+                resolvedCode = OrbitApi.fetchActiveInviteForRoom(resolvedRoom.id).getOrNull()?.code.orEmpty()
+            } else if (resolvedCode.isBlank() && cleanId.isNotBlank()) {
+                resolvedCode = OrbitApi.fetchActiveInviteForRoom(cleanId).getOrNull()?.code.orEmpty()
+            }
+
+            if (resolvedCode.isNotBlank()) {
+                onNavigateJoin(resolvedCode)
+            } else if (cleanId.isNotBlank()) {
+                onError("This Orbit is no longer available")
+            } else {
+                onNavigateJoin("")
+            }
+        }
+    }
 
     companion object {
         private const val TAG = "MEGA_ORBIT_CTRL"
@@ -144,10 +501,32 @@ class OrbitController(
             } else if (changed) {
                 _hostSettings.value = OrbitHostSettings(userId = currentUserId)
             }
+            _hasSeenOrbitRingBubble.value = OrbitPrivateRingPrefs.hasSeenLearningBubble(context, currentUserId)
+            if (changed || subscribedOngoingPrivateUserId != currentUserId) {
+                subscribeOngoingPrivateOrbits(currentUserId)
+                refreshOngoingPrivateOrbits(showLoading = _ongoingPrivateOrbits.value.isEmpty())
+            }
         } else {
             hostSettingsVersion++
             _hostSettings.value = OrbitHostSettings()
+            _hasSeenOrbitRingBubble.value = true
+            _ongoingPrivateOrbits.value = emptyList()
+            _ongoingPrivateOrbitsError.value = null
+            _isLoadingOngoingPrivateOrbits.value = false
+            unsubscribeOngoingPrivateOrbits()
         }
+    }
+
+    fun markAppForegrounded(foreground: Boolean) {
+        _isAppForegrounded.value = foreground
+    }
+
+    fun markOrbitRingBubbleSeen() {
+        val uid = currentUserId
+        if (uid.isNotBlank()) {
+            OrbitPrivateRingPrefs.markLearningBubbleSeen(context, uid)
+        }
+        _hasSeenOrbitRingBubble.value = true
     }
 
     fun viewerUserIdOrEmpty(): String = currentUserId
@@ -283,6 +662,148 @@ class OrbitController(
         }
     }
 
+    fun refreshOngoingPrivateOrbits(showLoading: Boolean = true) {
+        val uid = currentUserId
+        if (uid.isBlank()) {
+            _ongoingPrivateOrbits.value = emptyList()
+            _ongoingPrivateOrbitsError.value = null
+            _isLoadingOngoingPrivateOrbits.value = false
+            ongoingPrivateExpiryJob?.cancel()
+            ongoingPrivateExpiryJob = null
+            return
+        }
+        if (showLoading) {
+            _isLoadingOngoingPrivateOrbits.value = true
+        }
+        scope.launch {
+            OrbitApi.fetchMyOngoingPrivateOrbits(uid).onSuccess { list ->
+                if (currentUserId != uid) return@onSuccess
+                _ongoingPrivateOrbits.value = list
+                _ongoingPrivateOrbitsError.value = null
+                scheduleOngoingPrivateExpirySweep(list)
+            }.onFailure { err ->
+                if (currentUserId != uid) return@onFailure
+                Log.w(TAG, "fetchMyOngoingPrivateOrbits failed: ${err.message}")
+                _ongoingPrivateOrbitsError.value = err.message ?: "Could not load ongoing private Orbits"
+            }
+            _isLoadingOngoingPrivateOrbits.value = false
+        }
+    }
+
+    private fun scheduleOngoingPrivateOrbitsRefreshDebounced() {
+        ongoingPrivateRefreshDebounceJob?.cancel()
+        ongoingPrivateRefreshDebounceJob = scope.launch {
+            delay(250L)
+            refreshOngoingPrivateOrbits(showLoading = false)
+        }
+    }
+
+    private fun scheduleOngoingPrivateExpirySweep(entries: List<OrbitLivePrivateEntry>) {
+        ongoingPrivateExpiryJob?.cancel()
+        val nowMs = System.currentTimeMillis()
+        val earliestExpMs = entries
+            .mapNotNull { entry ->
+                parseOrbitIsoMs(entry.room.inviteExpiresAt).takeIf { it > 0L }
+            }
+            .minOrNull() ?: return
+        val waitMs = (earliestExpMs - nowMs + 1000L).coerceAtLeast(1000L)
+        if (waitMs > 24L * 3600L * 1000L) return
+        ongoingPrivateExpiryJob = scope.launch {
+            delay(waitMs)
+            refreshOngoingPrivateOrbits(showLoading = false)
+        }
+    }
+
+    private fun subscribeOngoingPrivateOrbits(userId: String) {
+        if (subscribedOngoingPrivateUserId == userId && ongoingPrivateChannels.isNotEmpty()) return
+        unsubscribeOngoingPrivateOrbits()
+        if (userId.isBlank()) return
+        subscribedOngoingPrivateUserId = userId
+        ongoingPrivateChannels = OrbitApi.subscribeOngoingPrivateOrbitsRealtime(
+            myUserId = userId,
+            onChanged = { scheduleOngoingPrivateOrbitsRefreshDebounced() }
+        )
+    }
+
+    private fun unsubscribeOngoingPrivateOrbits() {
+        ongoingPrivateRefreshDebounceJob?.cancel()
+        ongoingPrivateRefreshDebounceJob = null
+        ongoingPrivateExpiryJob?.cancel()
+        ongoingPrivateExpiryJob = null
+        ongoingPrivateChannels.forEach { ch -> runCatching { ch.unsubscribe() } }
+        ongoingPrivateChannels = emptyList()
+        subscribedOngoingPrivateUserId = null
+    }
+
+    fun removeOngoingPrivateRoomLocally(roomId: String) {
+        if (roomId.isBlank()) return
+        _ongoingPrivateOrbits.update { list -> list.filterNot { it.room.id == roomId } }
+    }
+
+    fun enterOrJoinLivePrivateOrbit(
+        entry: OrbitLivePrivateEntry,
+        onJoined: (OrbitRoom) -> Unit,
+        onWaiting: () -> Unit = { emitToast("Waiting for host approval...") },
+        onEnded: () -> Unit = {},
+        onError: (String) -> Unit = { msg -> emitToast(msg) }
+    ) {
+        val activeRoom = _roomState.value.room
+        if (activeRoom != null && activeRoom.id == entry.room.id && activeRoom.isLive) {
+            markOrbitRingBubbleSeen()
+            onJoined(activeRoom)
+            return
+        }
+        if (currentUserId.isBlank()) {
+            onError("Sign in to join Private Orbit.")
+            return
+        }
+        scope.launch {
+            val latestRoom = OrbitApi.fetchRoom(entry.room.id).getOrNull()
+            val expMs = parseOrbitIsoMs(latestRoom?.inviteExpiresAt)
+            val isExpired = expMs > 0L && System.currentTimeMillis() > expMs
+            if (latestRoom == null || !latestRoom.isLive || isExpired) {
+                removeOngoingPrivateRoomLocally(entry.room.id)
+                emitToast("This Orbit has ended")
+                onEnded()
+                return@launch
+            }
+            val activeInvite = OrbitApi.fetchActiveInviteForRoom(entry.room.id).getOrNull()
+            val resolvedCode = activeInvite?.takeIf { !it.isRevoked && !it.isExpired }?.code
+                ?: entry.inviteCode.takeIf { it.isNotBlank() && activeInvite == null }
+            if (resolvedCode.isNullOrBlank()) {
+                removeOngoingPrivateRoomLocally(entry.room.id)
+                emitToast("This Orbit has ended")
+                onEnded()
+                return@launch
+            }
+            joinByCode(
+                rawCodeOrLink = resolvedCode,
+                guestNameInput = "",
+                isLoggedIn = true,
+                onJoined = { room ->
+                    markOrbitRingBubbleSeen()
+                    refreshOngoingPrivateOrbits(showLoading = false)
+                    onJoined(room)
+                },
+                onWaiting = onWaiting,
+                onError = { errCode, msg, _ ->
+                    if (errCode.equals("orbit_ended", true) ||
+                        errCode.equals("invite_expired", true) ||
+                        errCode.equals("invite_revoked", true) ||
+                        errCode.equals("kicked", true) ||
+                        errCode.equals("declined", true)
+                    ) {
+                        removeOngoingPrivateRoomLocally(entry.room.id)
+                        emitToast("This Orbit has ended")
+                        onEnded()
+                    } else {
+                        onError(msg)
+                    }
+                }
+            )
+        }
+    }
+
     fun createAndEnterOrbit(
         type: String,
         mode: String,
@@ -343,6 +864,9 @@ class OrbitController(
                 onError(msg)
                 return@launch
             }
+            if (!isPrivate && room.isLive) {
+                maybeSendOpenOrbitPushFireAndForget(room)
+            }
             val code = if (isPrivate) OrbitInviteCodeHelper.generatePrivateCode() else OrbitInviteCodeHelper.generateOpenCode()
             val invite = OrbitApi.createInvite(
                 roomId = room.id,
@@ -351,7 +875,12 @@ class OrbitController(
                 expiresAt = resolvedExpiryIso
             ).getOrNull()
 
-            if (initialMedia != null && initialMedia.url.isNotBlank()) {
+            val canInsertInitial = initialMedia != null && (
+                !initialMedia.url.isNullOrBlank() ||
+                    !initialMedia.postId.isNullOrBlank() ||
+                    initialMedia.source.equals("megachat_post", ignoreCase = true)
+            )
+            if (canInsertInitial && initialMedia != null) {
                 OrbitApi.insertQueueItem(
                     roomId = room.id,
                     url = initialMedia.url,
@@ -363,13 +892,20 @@ class OrbitController(
                     addedBy = hostId,
                     addedByGuestId = null,
                     position = 0,
-                    status = "playing"
+                    status = "playing",
+                    artist = initialMedia.artist,
+                    externalId = initialMedia.externalId,
+                    postId = initialMedia.postId,
+                    postAuthorUsername = initialMedia.postAuthorUsername,
+                    postMediaType = initialMedia.postMediaType,
+                    isPrivatePost = initialMedia.isPrivatePost
                 ).onSuccess { qItem ->
                     OrbitApi.updateRoom(
                         room.id,
                         buildJsonObject {
                             put("current_queue_id", qItem.id)
-                            put("playback_state", "paused")
+                            put("current_media_index", 0)
+                            put("playback_state", if (initialMedia.source.equals("megachat_post", true) && initialMedia.postMediaType == "video") "playing" else "paused")
                             put("playback_position_seconds", 0.0)
                             put("playback_updated_at", Instant.now().toString())
                         }
@@ -425,6 +961,9 @@ class OrbitController(
                     explicitRoomId = room.id,
                     clearPickerSelectionOnStart = true
                 )
+            }
+            if (isPrivate) {
+                refreshOngoingPrivateOrbits(showLoading = false)
             }
             onEntered(room)
         }
@@ -531,6 +1070,28 @@ class OrbitController(
         }
     }
 
+    private fun resetReactionTrackingForRoom(roomId: String) {
+        if (reactionRoomId == roomId) return
+        reactionFlushJob?.cancel()
+        reactionFlushJob = null
+        reactionPendingBatch.clear()
+        reactionInFlightAmounts.clear()
+        knownRemoteActorReactionCounts.clear()
+        recentBroadcastCredits.clear()
+        reactionActorProfilesRequested.clear()
+        commentLikeInFlight.clear()
+        reactionRoomId = roomId
+        _roomState.update {
+            it.copy(
+                reactionRows = emptyList(),
+                localOptimisticReactions = emptyMap(),
+                floatingReactions = emptyList(),
+                pendingReactionQueueCount = 0,
+                reactionSyncError = null
+            )
+        }
+    }
+
     private fun applyJoinedRoom(
         room: OrbitRoom,
         invite: OrbitInvite?,
@@ -539,6 +1100,7 @@ class OrbitController(
         lkToken: String?,
         lkRoomName: String?
     ) {
+        resetReactionTrackingForRoom(room.id)
         val canSpeakNow = self?.isHost == true || room.isPrivate || (self?.canSpeak == true)
         lastKnownCanSpeak = canSpeakNow
         _roomState.update {
@@ -575,11 +1137,14 @@ class OrbitController(
         val queue = OrbitApi.fetchQueue(roomId).getOrNull().orEmpty()
         val events = OrbitApi.fetchEvents(roomId, limit = 80).getOrNull().orEmpty()
         val likes = OrbitApi.fetchOrbitCommentLikes(roomId).getOrNull().orEmpty()
+        val reactions = OrbitApi.fetchOrbitReactions(roomId).getOrNull()
         val userIds = buildList {
             r?.hostId?.let { add(it) }
             parts.mapNotNullTo(this) { it.userId }
             events.mapNotNullTo(this) { it.actorId }
             queue.mapNotNullTo(this) { it.addedBy }
+            likes.mapNotNullTo(this) { it.userId }
+            reactions?.mapNotNullTo(this) { it.userId }
         }
         val profiles = OrbitApi.fetchProfilesLite(userIds)
         val guestId = OrbitGuestPrefs.getOrCreateGuestId(context)
@@ -599,6 +1164,9 @@ class OrbitController(
                 commentLikes = likes,
                 profileCache = prev.profileCache + profiles
             )
+        }
+        if (reactions != null) {
+            applyServerReactionRows(roomId = roomId, rows = reactions, spawnRemoteFloats = false)
         }
         handleSelfParticipantTransitions(selfPart, r ?: _roomState.value.room)
     }
@@ -713,7 +1281,18 @@ class OrbitController(
                 scope.launch {
                     val oldSuggested = _roomState.value.queue.count { it.status == "suggested" }
                     val queue = OrbitApi.fetchQueue(roomId).getOrNull() ?: return@launch
-                    _roomState.update { it.copy(queue = queue) }
+                    val missingAuthorIds = queue.mapNotNull { it.addedBy }
+                        .filter { it.isNotBlank() && it !in _roomState.value.profileCache }
+                        .distinct()
+                    val newProfiles = if (missingAuthorIds.isNotEmpty()) {
+                        OrbitApi.fetchProfilesLite(missingAuthorIds)
+                    } else emptyMap()
+                    _roomState.update {
+                        it.copy(
+                            queue = queue,
+                            profileCache = if (newProfiles.isNotEmpty()) it.profileCache + newProfiles else it.profileCache
+                        )
+                    }
                     val amHost = _roomState.value.room?.hostId == currentUserId && currentUserId.isNotBlank()
                     val newSuggested = queue.count { it.status == "suggested" }
                     if (amHost && newSuggested > oldSuggested && _hostSettings.value.notifySuggestedMedia) {
@@ -727,6 +1306,20 @@ class OrbitController(
                     val existingIds = _roomState.value.events.map { it.id }.toSet()
                     val freshNew = latest.filter { it.id !in existingIds }
                     if (freshNew.isNotEmpty()) {
+                        val myGuestId = OrbitGuestPrefs.getOrCreateGuestId(context)
+                        freshNew.forEach { ev ->
+                            val origType = ev.payload["original_event_type"]?.jsonPrimitive?.contentOrNull
+                            val isDeclined = ev.eventType == "suggestion_declined" || origType == "suggestion_declined"
+                            if (isDeclined) {
+                                val targetUserId = ev.payload["target_user_id"]?.jsonPrimitive?.contentOrNull
+                                val targetGuestId = ev.payload["target_guest_id"]?.jsonPrimitive?.contentOrNull
+                                val matchesMe = (currentUserId.isNotBlank() && targetUserId == currentUserId) ||
+                                    (currentUserId.isBlank() && !targetGuestId.isNullOrBlank() && targetGuestId == myGuestId)
+                                if (matchesMe) {
+                                    emitToast("Host declined your suggestion")
+                                }
+                            }
+                        }
                         val newComments = freshNew.count { it.eventType == "comment" }
                         val profiles = OrbitApi.fetchProfilesLite(freshNew.mapNotNull { it.actorId })
                         _roomState.update { prev ->
@@ -744,22 +1337,62 @@ class OrbitController(
             onOrbitCommentLikesChanged = { _ ->
                 scope.launch {
                     val likes = OrbitApi.fetchOrbitCommentLikes(roomId).getOrNull() ?: return@launch
-                    _roomState.update { it.copy(commentLikes = likes) }
+                    val missingIds = likes.mapNotNull { it.userId }
+                        .filter { it.isNotBlank() && it !in _roomState.value.profileCache }
+                        .distinct()
+                    val profiles = if (missingIds.isNotEmpty()) OrbitApi.fetchProfilesLite(missingIds) else emptyMap()
+                    _roomState.update {
+                        it.copy(
+                            commentLikes = likes,
+                            profileCache = if (profiles.isNotEmpty()) it.profileCache + profiles else it.profileCache
+                        )
+                    }
+                }
+            },
+            onOrbitReactionsChanged = { _ ->
+                scope.launch {
+                    val rows = OrbitApi.fetchOrbitReactions(roomId).getOrNull() ?: return@launch
+                    applyServerReactionRows(roomId = roomId, rows = rows, spawnRemoteFloats = true)
+                    if (reactionPendingBatch.values.sum() > 0 && _roomState.value.reactionSyncError != null) {
+                        flushPendingReactions()
+                    }
+                }
+            },
+            onReactionBroadcast = { senderKey, rxKey, delta, _ ->
+                scope.launch {
+                    if (senderKey != selfReactionActorKey()) {
+                        val spec = OrbitReactionType.fromKey(rxKey) ?: return@launch
+                        val cKey = "$senderKey:${spec.key}"
+                        recentBroadcastCredits[cKey] = (recentBroadcastCredits[cKey] ?: 0) + delta
+                        spawnFloatingReactions(spec.key, delta.coerceIn(1, 8))
+                    }
                 }
             }
         )
+        reactionBroadcastChannel = realtimeChannels.lastOrNull()
     }
 
     fun onAppResumed() {
+        _isAppForegrounded.value = true
+        if (currentUserId.isNotBlank()) {
+            subscribeOngoingPrivateOrbits(currentUserId)
+            refreshOngoingPrivateOrbits(showLoading = false)
+        }
         val rid = _roomState.value.room?.id ?: return
         if (_roomState.value.room?.isLive != true) return
         subscribeRealtime(rid)
-        scope.launch { hydrateRoomData(rid) }
+        scope.launch {
+            hydrateRoomData(rid)
+            if (reactionPendingBatch.values.sum() > 0) {
+                flushPendingReactions()
+            }
+        }
     }
 
     fun unsubscribeRealtime() {
         realtimeChannels.forEach { ch -> runCatching { ch.unsubscribe() } }
         realtimeChannels = emptyList()
+        reactionBroadcastChannel = null
         subscribedRoomId = null
     }
 
@@ -865,74 +1498,315 @@ class OrbitController(
     }
 
     // STRICTLY uses orbit_comment_likes ONLY (never comment_likes!)
+    // Double-tap guarded via commentLikeInFlight per commentEventId.
     fun toggleCommentLike(commentEventId: String) {
         val room = _roomState.value.room ?: return
         val uid = currentUserId.takeIf { it.isNotBlank() }
         if (uid == null) {
-            // Guest local toggle with honest toast
-            _roomState.update { prev ->
-                val next = if (commentEventId in prev.guestLocalLikedCommentIds) {
-                    prev.guestLocalLikedCommentIds - commentEventId
-                } else {
-                    prev.guestLocalLikedCommentIds + commentEventId
-                }
-                prev.copy(guestLocalLikedCommentIds = next)
-            }
-            onToast("Liked locally — sign in to save likes")
+            onToast("Sign in to like comments")
             return
         }
+        if (!commentLikeInFlight.add(commentEventId)) return
         val alreadyLiked = _roomState.value.commentLikes.any {
             it.commentEventId == commentEventId && it.userId == uid
         }
         scope.launch {
-            if (alreadyLiked) {
-                OrbitApi.deleteOrbitCommentLike(room.id, commentEventId, uid, null).onSuccess {
-                    _roomState.update { prev ->
-                        prev.copy(commentLikes = prev.commentLikes.filterNot {
-                            it.commentEventId == commentEventId && it.userId == uid
-                        })
+            try {
+                if (alreadyLiked) {
+                    OrbitApi.deleteOrbitCommentLike(room.id, commentEventId, uid, null).onSuccess {
+                        _roomState.update { prev ->
+                            prev.copy(commentLikes = prev.commentLikes.filterNot {
+                                it.commentEventId == commentEventId && it.userId == uid
+                            })
+                        }
+                    }.onFailure { err ->
+                        onToast("Could not unlike: ${err.message}")
                     }
-                }.onFailure { err ->
-                    onToast("Could not unlike: ${err.message}")
-                }
-            } else {
-                OrbitApi.insertOrbitCommentLike(room.id, commentEventId, uid, null).onSuccess { added ->
-                    _roomState.update { prev ->
-                        prev.copy(commentLikes = prev.commentLikes + added)
+                } else {
+                    OrbitApi.insertOrbitCommentLike(room.id, commentEventId, uid, null).onSuccess { added ->
+                        _roomState.update { prev ->
+                            if (prev.commentLikes.any { it.commentEventId == commentEventId && it.userId == uid }) prev
+                            else prev.copy(commentLikes = prev.commentLikes + added)
+                        }
+                    }.onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (!msg.contains("23505") && !msg.contains("duplicate", ignoreCase = true)) {
+                            onToast("Could not like: $msg")
+                        } else {
+                            OrbitApi.fetchOrbitCommentLikes(room.id).onSuccess { freshLikes ->
+                                _roomState.update { it.copy(commentLikes = freshLikes) }
+                            }
+                        }
                     }
-                }.onFailure { err ->
-                    onToast("Could not like: ${err.message}")
                 }
+            } finally {
+                commentLikeInFlight.remove(commentEventId)
             }
         }
     }
 
-    fun sendReaction(reactionKey: String) {
+    private fun selfReactionActorKey(): String =
+        if (currentUserId.isNotBlank()) "u:$currentUserId" else "g:${OrbitGuestPrefs.getOrCreateGuestId(context)}"
+
+    private fun isRowFromSelf(row: OrbitReactionRow): Boolean {
+        return if (currentUserId.isNotBlank()) {
+            row.userId == currentUserId
+        } else {
+            val myGuestId = OrbitGuestPrefs.getOrCreateGuestId(context)
+            row.userId.isNullOrBlank() && row.guestId == myGuestId
+        }
+    }
+
+    private fun syncOptimisticReactionState() {
+        val combined = mutableMapOf<String, Int>()
+        OrbitReactionType.ALL.forEach { spec ->
+            val sum = (reactionPendingBatch[spec.key] ?: 0) + (reactionInFlightAmounts[spec.key] ?: 0)
+            if (sum > 0) combined[spec.key] = sum
+        }
+        val queuedTotal = reactionPendingBatch.values.sum()
+        _roomState.update {
+            it.copy(
+                localOptimisticReactions = combined,
+                pendingReactionQueueCount = queuedTotal
+            )
+        }
+    }
+
+    private fun spawnFloatingReactions(reactionKey: String, count: Int) {
+        val spec = OrbitReactionType.fromKey(reactionKey) ?: return
+        val spawnCount = count.coerceIn(1, 8)
+        val newItems = (0 until spawnCount).map { idx ->
+            val seq = ++reactionFloatSeq
+            val bias = ((seq * 37L) % 100L) / 100f
+            OrbitFloatingReaction(
+                id = seq,
+                reactionKey = spec.key,
+                horizontalBias = bias,
+                delayMs = idx * 85L
+            )
+        }
+        _roomState.update { prev ->
+            val combined = (prev.floatingReactions + newItems).takeLast(42)
+            prev.copy(floatingReactions = combined)
+        }
+        scope.launch {
+            delay(2500L + (spawnCount * 85L))
+            val expiredIds = newItems.map { it.id }.toSet()
+            _roomState.update { prev ->
+                prev.copy(floatingReactions = prev.floatingReactions.filterNot { it.id in expiredIds })
+            }
+        }
+    }
+
+    private suspend fun applyServerReactionRows(
+        roomId: String,
+        rows: List<OrbitReactionRow>,
+        spawnRemoteFloats: Boolean
+    ) {
+        val missingUserIds = rows.mapNotNull { it.userId?.takeIf { u -> u.isNotBlank() } }
+            .distinct()
+            .filter { it !in _roomState.value.profileCache && reactionActorProfilesRequested.add(it) }
+        val newProfiles = if (missingUserIds.isNotEmpty()) {
+            OrbitApi.fetchProfilesLite(missingUserIds)
+        } else emptyMap()
+
+        if (spawnRemoteFloats) {
+            rows.forEach { row ->
+                val spec = OrbitReactionType.fromKey(row.reaction) ?: return@forEach
+                if (isRowFromSelf(row)) return@forEach
+                val actorKey = if (!row.userId.isNullOrBlank()) "u:${row.userId}" else "g:${row.guestId.orEmpty()}"
+                val cacheKey = "$roomId:$actorKey:${spec.key}"
+                val prevTapCount = knownRemoteActorReactionCounts[cacheKey] ?: 0
+                val nextTapCount = row.tapCount.coerceAtLeast(0)
+                knownRemoteActorReactionCounts[cacheKey] = nextTapCount
+                val delta = (nextTapCount - prevTapCount).coerceAtLeast(0)
+                if (delta > 0) {
+                    val creditKey = "$actorKey:${spec.key}"
+                    val credited = recentBroadcastCredits[creditKey] ?: 0
+                    val remainingToFloat = (delta - credited).coerceAtLeast(0)
+                    recentBroadcastCredits[creditKey] = (credited - delta).coerceAtLeast(0)
+                    if (remainingToFloat > 0) {
+                        spawnFloatingReactions(spec.key, remainingToFloat.coerceIn(1, 8))
+                    }
+                }
+            }
+        } else {
+            rows.forEach { row ->
+                val spec = OrbitReactionType.fromKey(row.reaction) ?: return@forEach
+                if (!isRowFromSelf(row)) {
+                    val actorKey = if (!row.userId.isNullOrBlank()) "u:${row.userId}" else "g:${row.guestId.orEmpty()}"
+                    knownRemoteActorReactionCounts["$roomId:$actorKey:${spec.key}"] = row.tapCount.coerceAtLeast(0)
+                }
+            }
+        }
+
+        _roomState.update { prev ->
+            prev.copy(
+                reactionRows = rows,
+                profileCache = if (newProfiles.isNotEmpty()) prev.profileCache + newProfiles else prev.profileCache
+            )
+        }
+    }
+
+    fun sendReaction(reactionKey: String) = tapReaction(reactionKey)
+
+    fun tapReaction(reactionKey: String) {
         val room = _roomState.value.room ?: return
+        if (!room.isLive) return
         if (!room.allowReactions) {
             onToast("Reactions are turned off by the host")
             return
         }
+        val spec = OrbitReactionType.fromKey(reactionKey) ?: return
+        reactionPendingBatch[spec.key] = (reactionPendingBatch[spec.key] ?: 0) + 1
+        syncOptimisticReactionState()
+        spawnFloatingReactions(spec.key, 1)
+
+        if (reactionFlushJob?.isActive != true) {
+            reactionFlushJob = scope.launch {
+                delay(600L)
+                flushPendingReactions()
+            }
+        }
+    }
+
+    fun retryFailedReactions() {
+        if (reactionPendingBatch.values.sum() <= 0) {
+            _roomState.update { it.copy(reactionSyncError = null, pendingReactionQueueCount = 0) }
+            return
+        }
+        scope.launch {
+            flushPendingReactions()
+        }
+    }
+
+    private suspend fun flushPendingReactions() {
+        val room = _roomState.value.room ?: return
+        if (!room.isLive) return
+        val batchSnapshot = reactionPendingBatch
+            .filterValues { it > 0 }
+            .toMap()
+        if (batchSnapshot.isEmpty()) return
+
+        batchSnapshot.forEach { (key, amount) ->
+            reactionPendingBatch.remove(key)
+            reactionInFlightAmounts[key] = (reactionInFlightAmounts[key] ?: 0) + amount
+        }
+        syncOptimisticReactionState()
+
         val uid = currentUserId.takeIf { it.isNotBlank() }
         val guestId = if (uid == null) OrbitGuestPrefs.getOrCreateGuestId(context) else null
-        val displayName = if (uid != null) currentUserName else OrbitGuestPrefs.getGuestName(context).ifBlank { "Guest" }
-        scope.launch {
-            OrbitApi.insertEvent(
-                roomId = room.id,
-                actorId = uid,
-                actorGuestId = guestId,
-                eventType = "reaction",
-                payload = buildJsonObject {
-                    put("reaction", reactionKey)
-                    put("name", displayName)
-                }
-            ).onSuccess { ev ->
+        val guestName = if (uid == null) OrbitGuestPrefs.getGuestName(context).ifBlank { "Guest" } else null
+        val senderKey = selfReactionActorKey()
+
+        var lastError: String? = null
+        batchSnapshot.forEach { (key, amount) ->
+            // Fast best-effort broadcast so other participants see floating burst right away
+            runCatching {
+                reactionBroadcastChannel?.sendBroadcast(
+                    event = "orbit_reaction_burst",
+                    payload = buildJsonObject {
+                        put("sender_key", senderKey)
+                        put("reaction", key)
+                        put("delta", amount)
+                        put("batch_id", "${System.nanoTime()}")
+                    }
+                )
+            }
+
+            val res = if (uid != null) {
+                OrbitApi.incrementOrbitReactionRpc(
+                    roomId = room.id,
+                    reaction = key,
+                    amount = amount
+                )
+            } else if (!guestId.isNullOrBlank()) {
+                OrbitApi.invokeOrbitGuestReaction(
+                    roomId = room.id,
+                    reaction = key,
+                    amount = amount,
+                    guestId = guestId,
+                    guestName = guestName.orEmpty(),
+                    inviteCode = if (room.isPrivate) activeRoomCode.ifBlank { _roomState.value.invite?.code } else null
+                )
+            } else {
+                Result.failure(IllegalStateException("Sign in required to send reactions"))
+            }
+
+            reactionInFlightAmounts[key] = ((reactionInFlightAmounts[key] ?: 0) - amount).coerceAtLeast(0)
+            res.onSuccess { confirmedTapCount ->
                 _roomState.update { prev ->
-                    if (prev.events.any { it.id == ev.id }) prev
-                    else prev.copy(events = prev.events + ev)
+                    val existingIdx = prev.reactionRows.indexOfFirst { row ->
+                        row.reaction.equals(key, true) && isRowFromSelf(row)
+                    }
+                    val updatedRows = if (existingIdx >= 0) {
+                        prev.reactionRows.mapIndexed { idx, row ->
+                            if (idx == existingIdx) {
+                                row.copy(tapCount = maxOf(confirmedTapCount, row.tapCount + amount))
+                            } else row
+                        }
+                    } else {
+                        prev.reactionRows + OrbitReactionRow(
+                            id = "self_${room.id}_$key",
+                            roomId = room.id,
+                            userId = uid,
+                            guestId = guestId,
+                            guestName = guestName,
+                            reaction = key,
+                            tapCount = maxOf(confirmedTapCount, amount)
+                        )
+                    }
+                    prev.copy(reactionRows = updatedRows)
                 }
             }.onFailure { err ->
-                onToast("Reaction failed: ${err.message}")
+                reactionPendingBatch[key] = (reactionPendingBatch[key] ?: 0) + amount
+                lastError = err.message ?: "Could not save reactions"
+            }
+            syncOptimisticReactionState()
+        }
+
+        if (lastError != null) {
+            _roomState.update {
+                it.copy(
+                    reactionSyncError = lastError,
+                    pendingReactionQueueCount = reactionPendingBatch.values.sum()
+                )
+            }
+        } else if (reactionPendingBatch.values.sum() == 0) {
+            _roomState.update {
+                it.copy(
+                    reactionSyncError = null,
+                    pendingReactionQueueCount = 0
+                )
+            }
+        }
+        if (reactionPendingBatch.values.sum() > 0 && lastError == null) {
+            flushPendingReactions()
+        }
+    }
+
+    fun ensureReactionProfilesLoaded(rows: List<OrbitReactionRow>) {
+        val missing = rows.mapNotNull { it.userId?.takeIf { id -> id.isNotBlank() } }
+            .distinct()
+            .filter { it !in _roomState.value.profileCache }
+        if (missing.isEmpty()) return
+        scope.launch {
+            val loaded = OrbitApi.fetchProfilesLite(missing)
+            if (loaded.isNotEmpty()) {
+                _roomState.update { it.copy(profileCache = it.profileCache + loaded) }
+            }
+        }
+    }
+
+    fun ensureCommentLikeProfilesLoaded(likes: List<OrbitCommentLike>) {
+        val missing = likes.mapNotNull { it.userId?.takeIf { id -> id.isNotBlank() } }
+            .distinct()
+            .filter { it !in _roomState.value.profileCache }
+        if (missing.isEmpty()) return
+        scope.launch {
+            val loaded = OrbitApi.fetchProfilesLite(missing)
+            if (loaded.isNotEmpty()) {
+                _roomState.update { it.copy(profileCache = it.profileCache + loaded) }
             }
         }
     }
@@ -1047,6 +1921,38 @@ class OrbitController(
         }
     }
 
+    private suspend fun resolvePlayableMetadataIfNeeded(meta: OrbitMediaMetadata): OrbitMediaMetadata {
+        val src = meta.source.lowercase(Locale.US)
+        val safeUrl = meta.url.orEmpty()
+        return when (src) {
+            "megachat_post" -> meta
+            "archive" -> {
+                val id = meta.externalId?.takeIf { it.isNotBlank() }
+                    ?: OrbitInviteCodeHelper.extractArchiveIdentifier(safeUrl)
+                if (!id.isNullOrBlank() && !safeUrl.contains("/download/")) {
+                    val resolved = OrbitMediaSearchApi.resolveArchivePlayableMedia(id, preferAudio = false).getOrNull()
+                    if (resolved != null) {
+                        meta.copy(
+                            url = resolved.url,
+                            thumbnailUrl = meta.thumbnailUrl ?: resolved.thumbnailUrl,
+                            durationSeconds = meta.durationSeconds ?: resolved.durationSeconds,
+                            artist = meta.artist ?: resolved.artist,
+                            externalId = id
+                        )
+                    } else meta
+                } else meta
+            }
+            "audius" -> {
+                val id = meta.externalId?.takeIf { it.isNotBlank() }
+                if (!id.isNullOrBlank()) {
+                    val refreshed = OrbitMediaSearchApi.resolveAudiusStreamUrl(id)
+                    if (!refreshed.isNullOrBlank()) meta.copy(url = refreshed) else meta
+                } else meta
+            }
+            else -> meta
+        }
+    }
+
     fun playNowMedia(meta: OrbitMediaMetadata, note: String) {
         val room = _roomState.value.room ?: return
         if (!canControlMedia()) {
@@ -1054,28 +1960,37 @@ class OrbitController(
             return
         }
         scope.launch {
+            val resolved = resolvePlayableMetadataIfNeeded(meta)
             val currentPlaying = _roomState.value.queue.firstOrNull { it.id == room.currentQueueId || it.status == "playing" }
             if (currentPlaying != null) {
                 OrbitApi.updateQueueItem(currentPlaying.id, buildJsonObject { put("status", "played") })
             }
             val inserted = OrbitApi.insertQueueItem(
                 roomId = room.id,
-                url = meta.url,
-                source = meta.source,
-                title = meta.title,
-                thumbnailUrl = meta.thumbnailUrl,
-                durationSeconds = meta.durationSeconds,
+                url = resolved.url,
+                source = resolved.source,
+                title = resolved.title,
+                thumbnailUrl = resolved.thumbnailUrl,
+                durationSeconds = resolved.durationSeconds,
                 note = note,
                 addedBy = currentUserId.takeIf { it.isNotBlank() },
                 addedByGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
                 position = 0,
-                status = "playing"
+                status = "playing",
+                artist = resolved.artist,
+                externalId = resolved.externalId,
+                postId = resolved.postId,
+                postAuthorUsername = resolved.postAuthorUsername,
+                postMediaType = resolved.postMediaType,
+                isPrivatePost = resolved.isPrivatePost
             ).getOrNull() ?: return@launch
+            lastAutoAdvancedQueueId = null
             val now = Instant.now().toString()
             OrbitApi.updateRoom(
                 room.id,
                 buildJsonObject {
                     put("current_queue_id", inserted.id)
+                    put("current_media_index", 0)
                     put("playback_state", "playing")
                     put("playback_position_seconds", 0.0)
                     put("playback_updated_at", now)
@@ -1086,10 +2001,18 @@ class OrbitController(
                 actorId = currentUserId.takeIf { it.isNotBlank() },
                 actorGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
                 eventType = "change_media",
-                payload = buildJsonObject { put("title", meta.title); put("url", meta.url) }
+                payload = buildJsonObject {
+                    if (!resolved.isPrivatePost) {
+                        put("title", resolved.title.orEmpty())
+                        if (!resolved.url.isNullOrBlank()) put("url", resolved.url)
+                    } else {
+                        put("title", "MegaChat Post")
+                    }
+                    put("source", resolved.source)
+                }
             )
             hydrateRoomData(room.id)
-            onToast("Now playing: ${meta.title}")
+            emitToast(if (resolved.isPrivatePost) "Now playing post" else "Now playing: ${resolved.title.orEmpty().ifBlank { orbitSourceDisplayLabel(resolved.source) }}")
         }
     }
 
@@ -1098,28 +2021,349 @@ class OrbitController(
         val controller = canControlMedia()
         val status = if (controller) "queued" else "suggested"
         if (!controller && !room.guestsCanSuggest) {
-            onToast("Host turned off media suggestions")
+            emitToast("Host turned off media suggestions")
             return
         }
         val maxPos = _roomState.value.queue.filter { it.status == "queued" }.maxOfOrNull { it.position } ?: 0
         scope.launch {
+            val resolved = resolvePlayableMetadataIfNeeded(meta)
             OrbitApi.insertQueueItem(
                 roomId = room.id,
-                url = meta.url,
-                source = meta.source,
-                title = meta.title,
-                thumbnailUrl = meta.thumbnailUrl,
-                durationSeconds = meta.durationSeconds,
+                url = resolved.url,
+                source = resolved.source,
+                title = resolved.title,
+                thumbnailUrl = resolved.thumbnailUrl,
+                durationSeconds = resolved.durationSeconds,
                 note = note,
                 addedBy = currentUserId.takeIf { it.isNotBlank() },
                 addedByGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
                 position = maxPos + 1,
-                status = status
+                status = status,
+                artist = resolved.artist,
+                externalId = resolved.externalId,
+                postId = resolved.postId,
+                postAuthorUsername = resolved.postAuthorUsername,
+                postMediaType = resolved.postMediaType,
+                isPrivatePost = resolved.isPrivatePost
             ).onSuccess {
                 hydrateRoomData(room.id)
-                onToast(if (controller) "Added to queue" else "Sent suggestion to host")
+                emitToast(if (controller) "Added to queue" else "Suggestion sent to host")
             }.onFailure { err ->
-                onToast("Could not add media: ${err.message}")
+                emitToast("Could not add media: ${err.message}")
+            }
+        }
+    }
+
+    fun addMultipleMediaToQueueOrSuggest(
+        items: List<OrbitMediaMetadata>,
+        note: String = "",
+        playFirstIfHost: Boolean = false
+    ) {
+        val room = _roomState.value.room ?: return
+        val capped = items.take(10)
+        if (capped.isEmpty()) return
+        val controller = canControlMedia()
+        if (!controller && !room.guestsCanSuggest) {
+            emitToast("Host turned off media suggestions")
+            return
+        }
+        scope.launch {
+            var nextPos = _roomState.value.queue.filter { it.status == "queued" }.maxOfOrNull { it.position } ?: 0
+            var addedCount = 0
+            var firstPlayed = false
+            for ((idx, rawMeta) in capped.withIndex()) {
+                val resolved = resolvePlayableMetadataIfNeeded(rawMeta)
+                val shouldPlayNow = controller && playFirstIfHost && idx == 0 && !firstPlayed
+                if (shouldPlayNow) {
+                    _roomState.value.queue.filter { it.status == "playing" || it.id == room.currentQueueId }
+                        .forEach { old -> OrbitApi.updateQueueItem(old.id, buildJsonObject { put("status", "played") }) }
+                }
+                val pos = if (shouldPlayNow) 0 else {
+                    nextPos += 1
+                    nextPos
+                }
+                val status = when {
+                    shouldPlayNow -> "playing"
+                    controller -> "queued"
+                    else -> "suggested"
+                }
+                OrbitApi.insertQueueItem(
+                    roomId = room.id,
+                    url = resolved.url,
+                    source = resolved.source,
+                    title = resolved.title,
+                    thumbnailUrl = resolved.thumbnailUrl,
+                    durationSeconds = resolved.durationSeconds,
+                    note = note,
+                    addedBy = currentUserId.takeIf { it.isNotBlank() },
+                    addedByGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
+                    position = pos,
+                    status = status,
+                    artist = resolved.artist,
+                    externalId = resolved.externalId,
+                    postId = resolved.postId,
+                    postAuthorUsername = resolved.postAuthorUsername,
+                    postMediaType = resolved.postMediaType,
+                    isPrivatePost = resolved.isPrivatePost
+                ).onSuccess { inserted ->
+                    addedCount++
+                    if (shouldPlayNow) {
+                        firstPlayed = true
+                        lastAutoAdvancedQueueId = null
+                        OrbitApi.updateRoom(
+                            room.id,
+                            buildJsonObject {
+                                put("current_queue_id", inserted.id)
+                                put("current_media_index", 0)
+                                put("playback_state", "playing")
+                                put("playback_position_seconds", 0.0)
+                                put("playback_updated_at", Instant.now().toString())
+                            }
+                        )
+                    }
+                }
+            }
+            hydrateRoomData(room.id)
+            if (addedCount > 0) {
+                emitToast(
+                    when {
+                        controller && firstPlayed -> "Playing first • ${addedCount - 1} queued"
+                        controller -> "Added $addedCount item${if (addedCount == 1) "" else "s"} to queue"
+                        else -> "Sent $addedCount suggestion${if (addedCount == 1) "" else "s"} to host"
+                    }
+                )
+            } else {
+                emitToast("Could not add selected items")
+            }
+        }
+    }
+
+    // ---- Music / Watch Discovery & My Library ----
+    fun loadMusicDiscoveryData() {
+        if (_isLoadingDiscovery.value) return
+        _isLoadingDiscovery.value = true
+        scope.launch {
+            val uid = currentUserId
+            val libRes = if (uid.isNotBlank()) OrbitApi.fetchUserLibrary(uid).getOrDefault(emptyList()) else emptyList()
+            val recentRes = if (uid.isNotBlank()) OrbitApi.fetchRecentQueuedMedia(uid, 20).getOrDefault(emptyList()) else emptyList()
+            val trendingRes = OrbitApi.fetchTrendingOrbitMedia(20).getOrDefault(emptyList())
+            _userLibrary.value = libRes
+            _recentMedia.value = recentRes
+            _trendingMedia.value = trendingRes
+            _isLoadingDiscovery.value = false
+        }
+    }
+
+    fun saveToLibrary(meta: OrbitMediaMetadata) {
+        val uid = currentUserId
+        if (uid.isBlank()) {
+            emitToast("Sign in to save to My Library")
+            return
+        }
+        scope.launch {
+            OrbitApi.saveToUserLibrary(uid, meta).onSuccess { saved ->
+                _userLibrary.update { cur ->
+                    (listOf(saved) + cur.filterNot { it.id == saved.id || (it.source == saved.source && it.externalId == saved.externalId) })
+                }
+                emitToast("Saved to My Library")
+            }.onFailure { err ->
+                emitToast("Could not save: ${err.message}")
+            }
+        }
+    }
+
+    fun deleteFromLibrary(libraryId: String) {
+        val uid = currentUserId
+        if (uid.isBlank()) return
+        scope.launch {
+            OrbitApi.deleteFromUserLibrary(uid, libraryId).onSuccess {
+                _userLibrary.update { cur -> cur.filterNot { it.id == libraryId } }
+                emitToast("Removed from My Library")
+            }.onFailure { err ->
+                emitToast("Could not remove: ${err.message}")
+            }
+        }
+    }
+
+    // ---- In-App Audio Upload Pipeline (orbit-media bucket, 25 MB limit) ----
+    fun uploadAndCommitAudio(
+        item: OrbitLocalAudioItem,
+        playNow: Boolean,
+        note: String = "",
+        onDone: ((Boolean) -> Unit)? = null
+    ) {
+        val room = _roomState.value.room ?: run {
+            emitToast("Join an Orbit room first")
+            onDone?.invoke(false)
+            return
+        }
+        if (currentUserId.isBlank()) {
+            emitToast("Sign in to upload audio")
+            onDone?.invoke(false)
+            return
+        }
+        val controller = canControlMedia()
+        if (!controller && !room.guestsCanSuggest) {
+            emitToast("Host turned off media suggestions")
+            onDone?.invoke(false)
+            return
+        }
+        if (!item.isSupportedFormat) {
+            val msg = "Unsupported format (.${item.extension}). Choose mp3, m4a, wav, or ogg."
+            _audioUploadError.value = msg
+            emitToast(msg)
+            onDone?.invoke(false)
+            return
+        }
+        if (item.isOversized) {
+            val msg = "Audio exceeds 25 MB limit (${OrbitMediaStoreHelper.formatBytesShort(item.sizeBytes)})."
+            _audioUploadError.value = msg
+            emitToast(msg)
+            onDone?.invoke(false)
+            return
+        }
+        if (_isUploadingAudio.value) {
+            emitToast("An audio upload is already running")
+            return
+        }
+
+        _audioUploadItem.value = item
+        _audioUploadError.value = null
+        _audioUploadProgress.value = 0.04f
+        _isUploadingAudio.value = true
+
+        activeAudioUploadJob = scope.launch {
+            try {
+                val uploaded = OrbitMediaUploader.uploadOrbitAudioItem(
+                    context = context,
+                    roomId = room.id,
+                    item = item,
+                    onProgress = { pct -> _audioUploadProgress.value = pct.coerceIn(0f, 1f) }
+                ).getOrElse { err ->
+                    val msg = err.message ?: "Audio upload failed"
+                    _audioUploadError.value = msg
+                    emitToast(msg)
+                    onDone?.invoke(false)
+                    return@launch
+                }
+
+                val shouldPlayNow = playNow && controller
+                if (shouldPlayNow) {
+                    _roomState.value.queue.filter { it.status == "playing" || it.id == room.currentQueueId }
+                        .forEach { old -> OrbitApi.updateQueueItem(old.id, buildJsonObject { put("status", "played") }) }
+                }
+                val maxPos = _roomState.value.queue.filter { it.status == "queued" }.maxOfOrNull { it.position } ?: 0
+                val status = when {
+                    shouldPlayNow -> "playing"
+                    controller -> "queued"
+                    else -> "suggested"
+                }
+                val inserted = OrbitApi.insertQueueItem(
+                    roomId = room.id,
+                    url = uploaded.url,
+                    source = "uploaded_audio",
+                    title = uploaded.title,
+                    thumbnailUrl = uploaded.thumbnailUrl,
+                    durationSeconds = uploaded.durationSeconds,
+                    note = note.trim(),
+                    addedBy = currentUserId,
+                    addedByGuestId = null,
+                    position = if (shouldPlayNow) 0 else maxPos + 1,
+                    status = status,
+                    artist = uploaded.artist,
+                    externalId = uploaded.externalId
+                ).getOrElse { err ->
+                    val msg = "Uploaded, but queue failed: ${err.message}"
+                    _audioUploadError.value = msg
+                    emitToast(msg)
+                    onDone?.invoke(false)
+                    return@launch
+                }
+
+                if (shouldPlayNow) {
+                    lastAutoAdvancedQueueId = null
+                    OrbitApi.updateRoom(
+                        room.id,
+                        buildJsonObject {
+                            put("current_queue_id", inserted.id)
+                            put("current_media_index", 0)
+                            put("playback_state", "playing")
+                            put("playback_position_seconds", 0.0)
+                            put("playback_updated_at", Instant.now().toString())
+                        }
+                    )
+                    OrbitApi.insertEvent(
+                        roomId = room.id,
+                        actorId = currentUserId,
+                        actorGuestId = null,
+                        eventType = "change_media",
+                        payload = buildJsonObject {
+                            put("title", uploaded.title)
+                            put("url", uploaded.url)
+                            put("source", "uploaded_audio")
+                        }
+                    )
+                }
+                hydrateRoomData(room.id)
+                _audioUploadItem.value = null
+                _audioUploadError.value = null
+                _audioUploadProgress.value = 0f
+                emitToast(
+                    when {
+                        shouldPlayNow -> "Now playing: ${uploaded.title}"
+                        controller -> "Added audio to queue"
+                        else -> "Suggestion sent to host"
+                    }
+                )
+                onDone?.invoke(true)
+            } catch (_: CancellationException) {
+                _audioUploadError.value = "Upload cancelled"
+                emitToast("Audio upload cancelled")
+                onDone?.invoke(false)
+            } finally {
+                _isUploadingAudio.value = false
+                activeAudioUploadJob = null
+            }
+        }
+    }
+
+    fun cancelAudioUpload() {
+        activeAudioUploadJob?.cancel()
+        activeAudioUploadJob = null
+        _isUploadingAudio.value = false
+        _audioUploadProgress.value = 0f
+    }
+
+    fun clearAudioUploadState() {
+        if (!_isUploadingAudio.value) {
+            _audioUploadItem.value = null
+            _audioUploadError.value = null
+            _audioUploadProgress.value = 0f
+        }
+    }
+
+    fun autoAdvanceOnMediaEnded(endedQueueItemId: String) {
+        val room = _roomState.value.room ?: return
+        if (!canControlMedia()) return
+        if (endedQueueItemId.isBlank() || endedQueueItemId == lastAutoAdvancedQueueId) return
+        lastAutoAdvancedQueueId = endedQueueItemId
+        scope.launch {
+            OrbitApi.updateQueueItem(endedQueueItemId, buildJsonObject { put("status", "played") })
+            val next = _roomState.value.queue
+                .filter { it.status == "queued" && it.id != endedQueueItemId }
+                .minByOrNull { it.position }
+            if (next != null) {
+                playQueueItem(next)
+            } else {
+                OrbitApi.updateRoom(
+                    room.id,
+                    buildJsonObject {
+                        put("playback_state", "paused")
+                        put("playback_position_seconds", 0.0)
+                        put("playback_updated_at", Instant.now().toString())
+                    }
+                )
+                hydrateRoomData(room.id)
             }
         }
     }
@@ -1349,6 +2593,7 @@ class OrbitController(
                                 roomId,
                                 buildJsonObject {
                                     put("current_queue_id", inserted.id)
+                                    put("current_media_index", 0)
                                     put("playback_state", "playing")
                                     put("playback_position_seconds", 0.0)
                                     put("playback_updated_at", now)
@@ -1447,6 +2692,7 @@ class OrbitController(
                 room.id,
                 buildJsonObject {
                     put("current_queue_id", item.id)
+                    put("current_media_index", 0)
                     put("playback_state", "playing")
                     put("playback_position_seconds", 0.0)
                     put("playback_updated_at", now)
@@ -1457,7 +2703,9 @@ class OrbitController(
                 actorId = currentUserId.takeIf { it.isNotBlank() },
                 actorGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
                 eventType = "change_media",
-                payload = buildJsonObject { put("title", item.title) }
+                payload = buildJsonObject {
+                    put("title", if (item.isMegaChatPost && !item.hasPublicSnapshot) "MegaChat Post" else item.safeTitle)
+                }
             )
             hydrateRoomData(room.id)
         }
@@ -1490,16 +2738,82 @@ class OrbitController(
         playQueueItem(prev)
     }
 
-    fun approveSuggestedItem(item: OrbitQueueItem) {
+    fun approveSuggestedItem(item: OrbitQueueItem) = acceptSuggestion(item, playNow = false)
+
+    fun acceptSuggestion(item: OrbitQueueItem, playNow: Boolean) {
+        val room = _roomState.value.room ?: return
+        if (!canControlMedia()) {
+            emitToast("Only the host can manage suggestions")
+            return
+        }
+        if (playNow) {
+            playQueueItem(item)
+            emitToast("Now playing suggestion")
+            return
+        }
         val maxPos = _roomState.value.queue.filter { it.status == "queued" }.maxOfOrNull { it.position } ?: 0
         scope.launch {
             OrbitApi.updateQueueItem(item.id, buildJsonObject { put("status", "queued"); put("position", maxPos + 1) })
-            _roomState.value.room?.id?.let { hydrateRoomData(it) }
-            onToast("Approved to queue")
+            hydrateRoomData(room.id)
+            emitToast("Added suggestion to queue")
+        }
+    }
+
+    fun declineSuggestion(item: OrbitQueueItem) {
+        val room = _roomState.value.room ?: return
+        if (!canControlMedia()) return
+        scope.launch {
+            OrbitApi.updateQueueItem(item.id, buildJsonObject { put("status", "removed") })
+            _roomState.update { prev -> prev.copy(queue = prev.queue.filterNot { it.id == item.id }) }
+            OrbitApi.insertEvent(
+                roomId = room.id,
+                actorId = currentUserId.takeIf { it.isNotBlank() },
+                actorGuestId = null,
+                eventType = "suggestion_declined",
+                payload = buildJsonObject {
+                    put("queue_item_id", item.id)
+                    put("title", if (item.isMegaChatPost && !item.hasPublicSnapshot) "MegaChat Post" else item.safeTitle)
+                    if (!item.addedBy.isNullOrBlank()) put("target_user_id", item.addedBy)
+                    if (!item.addedByGuestId.isNullOrBlank()) put("target_guest_id", item.addedByGuestId)
+                }
+            )
+            emitToast("Suggestion declined")
+        }
+    }
+
+    fun clearAllSuggestions() {
+        val room = _roomState.value.room ?: return
+        if (!canControlMedia()) return
+        val suggested = _roomState.value.queue.filter { it.status == "suggested" }
+        if (suggested.isEmpty()) return
+        scope.launch {
+            suggested.forEach { item ->
+                OrbitApi.updateQueueItem(item.id, buildJsonObject { put("status", "removed") })
+                if (!item.addedBy.isNullOrBlank() || !item.addedByGuestId.isNullOrBlank()) {
+                    OrbitApi.insertEvent(
+                        roomId = room.id,
+                        actorId = currentUserId.takeIf { it.isNotBlank() },
+                        actorGuestId = null,
+                        eventType = "suggestion_declined",
+                        payload = buildJsonObject {
+                            put("queue_item_id", item.id)
+                            put("title", if (item.isMegaChatPost && !item.hasPublicSnapshot) "MegaChat Post" else item.safeTitle)
+                            if (!item.addedBy.isNullOrBlank()) put("target_user_id", item.addedBy)
+                            if (!item.addedByGuestId.isNullOrBlank()) put("target_guest_id", item.addedByGuestId)
+                        }
+                    )
+                }
+            }
+            _roomState.update { prev -> prev.copy(queue = prev.queue.filterNot { it.status == "suggested" }) }
+            emitToast("Cleared all suggestions")
         }
     }
 
     fun removeOrDeclineQueueItem(item: OrbitQueueItem) {
+        if (item.status == "suggested" && canControlMedia()) {
+            declineSuggestion(item)
+            return
+        }
         scope.launch {
             OrbitApi.updateQueueItem(item.id, buildJsonObject { put("status", "removed") })
             _roomState.update { prev -> prev.copy(queue = prev.queue.filterNot { it.id == item.id }) }
@@ -1593,6 +2907,9 @@ class OrbitController(
                 payload = buildJsonObject { put("participant_id", p.id) }
             )
             hydrateRoomData(room.id)
+            if (room.isPrivate) {
+                refreshOngoingPrivateOrbits(showLoading = false)
+            }
             emitToast("Participant removed")
         }
     }
@@ -1655,6 +2972,9 @@ class OrbitController(
                     )
                 }
                 emitToast("Invite link expiry set to $expiryLabel")
+                if (room.isPrivate) {
+                    refreshOngoingPrivateOrbits(showLoading = false)
+                }
             }.onFailure { err ->
                 _roomState.update { it.copy(room = updatedRoom.copy(inviteExpiresAt = newExp)) }
                 emitToast("Could not update invite link: ${err.message ?: "error"}")
@@ -1673,6 +2993,9 @@ class OrbitController(
                 activeRoomCode = created.code
                 _roomState.update { it.copy(invite = created) }
                 emitToast("Invite link revoked & regenerated")
+                if (room.isPrivate) {
+                    refreshOngoingPrivateOrbits(showLoading = false)
+                }
             }.onFailure { err ->
                 emitToast("Could not regenerate link: ${err.message}")
             }
@@ -1683,8 +3006,15 @@ class OrbitController(
         val room = _roomState.value.room
         val self = _roomState.value.selfParticipant
         if (room != null) {
-            captureSummaryAndDisconnect(room)
+            reactionFlushJob?.cancel()
+            reactionFlushJob = null
             scope.launch {
+                flushPendingReactions()
+                val latestReactions = OrbitApi.fetchOrbitReactions(room.id).getOrNull()
+                if (latestReactions != null) {
+                    applyServerReactionRows(roomId = room.id, rows = latestReactions, spawnRemoteFloats = false)
+                }
+                captureSummaryAndDisconnect(room)
                 if (self != null && !self.status.equals("kicked", true)) {
                     OrbitApi.updateParticipant(self.id, buildJsonObject {
                         put("status", "left")
@@ -1698,6 +3028,9 @@ class OrbitController(
                         eventType = "left"
                     )
                 }
+                if (room.isPrivate) {
+                    refreshOngoingPrivateOrbits(showLoading = false)
+                }
             }
         } else {
             liveKit.disconnect()
@@ -1710,6 +3043,8 @@ class OrbitController(
         if (!isHost()) return
         val now = Instant.now().toString()
         val endedRoom = room.copy(status = "ended", endedAt = now, playbackState = "paused")
+        reactionFlushJob?.cancel()
+        reactionFlushJob = null
         _summaryCleanupState.update { state ->
             state.copy(
                 inProgressRoomId = if (state.inProgressRoomId == room.id) null else state.inProgressRoomId,
@@ -1719,6 +3054,7 @@ class OrbitController(
             )
         }
         scope.launch {
+            flushPendingReactions()
             OrbitApi.updateRoom(room.id, buildJsonObject {
                 put("status", "ended")
                 put("ended_at", now)
@@ -1730,9 +3066,15 @@ class OrbitController(
                 actorGuestId = null,
                 eventType = "ended"
             )
+            val latestReactions = OrbitApi.fetchOrbitReactions(room.id).getOrNull()
+            if (latestReactions != null) {
+                applyServerReactionRows(roomId = room.id, rows = latestReactions, spawnRemoteFloats = false)
+            }
             // Never delete uploaded media immediately when ending Orbit (even when save_replay = false).
             // Cron deletes un-saved uploaded media after 24h, or host can clean up manually in Summary.
-            captureSummaryAndDisconnect(endedRoom)
+                captureSummaryAndDisconnect(endedRoom)
+            removeOngoingPrivateRoomLocally(room.id)
+            refreshOngoingPrivateOrbits(showLoading = false)
             if (!room.saveReplay) {
                 onToast("Orbit ended, media cleanup scheduled")
             }
@@ -1749,11 +3091,40 @@ class OrbitController(
                 lastSummaryParticipants = cur.participants,
                 lastSummaryQueue = cur.queue,
                 lastSummaryEvents = cur.events,
+                lastSummaryCommentLikes = cur.commentLikes,
+                lastSummaryReactions = cur.reactionRows,
                 lastSummaryInviteCode = cur.invite?.code.orEmpty(),
                 room = null,
                 isLiveKitConnected = false,
                 isMicEnabledLocal = false
             )
+        }
+    }
+
+    fun refreshSummaryBreakdown(roomId: String) {
+        if (roomId.isBlank()) return
+        scope.launch {
+            val reactions = OrbitApi.fetchOrbitReactions(roomId).getOrNull()
+            val likes = OrbitApi.fetchOrbitCommentLikes(roomId).getOrNull()
+            val events = OrbitApi.fetchEvents(roomId, limit = 200).getOrNull()
+            val parts = OrbitApi.fetchParticipants(roomId).getOrNull()
+            val missingIds = buildList {
+                reactions?.mapNotNullTo(this) { it.userId }
+                likes?.mapNotNullTo(this) { it.userId }
+                events?.mapNotNullTo(this) { it.actorId }
+                parts?.mapNotNullTo(this) { it.userId }
+            }.distinct().filter { it.isNotBlank() && it !in _roomState.value.profileCache }
+            val loadedProfiles = if (missingIds.isNotEmpty()) OrbitApi.fetchProfilesLite(missingIds) else emptyMap()
+            _roomState.update { cur ->
+                if (cur.lastSummaryRoom?.id != roomId) cur
+                else cur.copy(
+                    lastSummaryReactions = reactions ?: cur.lastSummaryReactions,
+                    lastSummaryCommentLikes = likes ?: cur.lastSummaryCommentLikes,
+                    lastSummaryEvents = events ?: cur.lastSummaryEvents,
+                    lastSummaryParticipants = parts ?: cur.lastSummaryParticipants,
+                    profileCache = if (loadedProfiles.isNotEmpty()) cur.profileCache + loadedProfiles else cur.profileCache
+                )
+            }
         }
     }
 
@@ -1786,14 +3157,20 @@ class OrbitController(
             val queue = OrbitApi.fetchQueue(roomId).getOrNull().orEmpty()
             val events = OrbitApi.fetchEvents(roomId, limit = 200).getOrNull().orEmpty()
             val likes = OrbitApi.fetchOrbitCommentLikes(roomId).getOrNull().orEmpty()
+            val reactions = OrbitApi.fetchOrbitReactions(roomId).getOrNull().orEmpty()
             val profiles = OrbitApi.fetchProfilesLite(
-                parts.mapNotNull { it.userId } + events.mapNotNull { it.actorId } + listOf(room.hostId)
+                parts.mapNotNull { it.userId } +
+                    events.mapNotNull { it.actorId } +
+                    likes.mapNotNull { it.userId } +
+                    reactions.mapNotNull { it.userId } +
+                    listOf(room.hostId)
             )
             _replayRoom.value = room
             _replayParticipants.value = parts
             _replayQueue.value = queue
             _replayEvents.value = events
             _replayLikes.value = likes
+            _replayReactions.value = reactions
             _roomState.update { prev -> prev.copy(profileCache = prev.profileCache + profiles) }
             onReady()
         }
@@ -1962,16 +3339,25 @@ class OrbitController(
             onToast("Sign in to like comments")
             return
         }
+        val lockKey = "replay_$commentEventId"
+        if (!commentLikeInFlight.add(lockKey)) return
         val liked = _replayLikes.value.any { it.commentEventId == commentEventId && it.userId == uid }
         scope.launch {
-            if (liked) {
-                OrbitApi.deleteOrbitCommentLike(roomId, commentEventId, uid, null).onSuccess {
-                    _replayLikes.update { list -> list.filterNot { it.commentEventId == commentEventId && it.userId == uid } }
+            try {
+                if (liked) {
+                    OrbitApi.deleteOrbitCommentLike(roomId, commentEventId, uid, null).onSuccess {
+                        _replayLikes.update { list -> list.filterNot { it.commentEventId == commentEventId && it.userId == uid } }
+                    }
+                } else {
+                    OrbitApi.insertOrbitCommentLike(roomId, commentEventId, uid, null).onSuccess { added ->
+                        _replayLikes.update { list ->
+                            if (list.any { it.commentEventId == commentEventId && it.userId == uid }) list
+                            else list + added
+                        }
+                    }
                 }
-            } else {
-                OrbitApi.insertOrbitCommentLike(roomId, commentEventId, uid, null).onSuccess { added ->
-                    _replayLikes.update { list -> list + added }
-                }
+            } finally {
+                commentLikeInFlight.remove(lockKey)
             }
         }
     }
@@ -1986,6 +3372,7 @@ class OrbitController(
 
     fun dispose() {
         unsubscribeRealtime()
+        unsubscribeOngoingPrivateOrbits()
         liveKit.disconnect()
     }
 }

@@ -94,6 +94,7 @@ object MegaCallNotificationHelper {
     val ringingCallIdsSet: MutableSet<String> get() = ringingCallIds
 
     private val recentLivePushTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val recentOrbitPushTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val shownMissedCallTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val activeIncomingCallTags = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -674,6 +675,106 @@ object MegaCallNotificationHelper {
             NotificationManagerCompat.from(appContext).notify(notifId, builder.build())
         }.onFailure { e ->
             Log.w("CallNotif", "Live stream notification failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Shows exactly ONE `orbit_live` notification deduplicated by tag `orbit_<orbit_id>`.
+     * Always uses `action_1` (default "Join Orbit"), never "Watch Now", and uses consistent sender avatar large icon.
+     */
+    fun showOrbitLiveNotification(
+        context: Context,
+        orbitId: String,
+        code: String,
+        hostId: String,
+        title: String,
+        body: String,
+        avatarUrl: String,
+        actionLabel: String,
+        deepLink: String,
+        url: String,
+        tag: String
+    ) {
+        val appContext = context.applicationContext
+        val cleanOrbitId = orbitId.trim()
+        val resolvedTag = tag.trim().ifBlank {
+            if (cleanOrbitId.isNotBlank()) "orbit_$cleanOrbitId"
+            else if (code.isNotBlank()) "orbit_${code.trim()}"
+            else "orbit_live"
+        }
+        val now = System.currentTimeMillis()
+        synchronized(recentOrbitPushTimestamps) {
+            val prev = recentOrbitPushTimestamps[resolvedTag]
+            if (prev != null && (now - prev) < 60_000L) {
+                Log.d("ORBIT_PUSH", "Suppressing duplicate orbit_live notification tag=$resolvedTag")
+                return
+            }
+            recentOrbitPushTimestamps[resolvedTag] = now
+            // Keep bounded map size
+            if (recentOrbitPushTimestamps.size > 100) {
+                val cutoff = now - 300_000L
+                recentOrbitPushTimestamps.entries.removeIf { it.value < cutoff }
+            }
+        }
+
+        MegaNotificationHelper.ensureChannels(appContext)
+        if (!hasPostNotificationPermission(appContext)) return
+
+        val cleanTitle = title.trim().ifBlank { "Open Orbit is live" }
+        val cleanBody = body.trim().ifBlank { "Tap to join now" }
+        val cleanAction = actionLabel.trim().ifBlank { "Join Orbit" }
+        val notifId = resolvedTag.hashCode()
+
+        val joinIntent = MainActivity.createJoinOrbitIntent(
+            context = appContext,
+            orbitId = cleanOrbitId,
+            code = code.trim(),
+            deepLink = deepLink.trim(),
+            url = url.trim(),
+            notificationTag = resolvedTag,
+            notificationId = notifId
+        )
+        val contentPending = PendingIntent.getActivity(
+            appContext,
+            notifId,
+            joinIntent,
+            immutableFlags()
+        )
+
+        val avatarBitmap = MegaNotificationHelper.createMessengerAvatarWithBadgeBitmap(
+            context = appContext,
+            senderName = cleanTitle,
+            senderAvatar = avatarUrl.trim(),
+            sizePx = 192,
+            peerUserId = hostId,
+            allowUnloadedPrivacy = true
+        )
+
+        val builder = NotificationCompat.Builder(appContext, MegaNotificationHelper.CHANNEL_FCM_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification_orbit_planet)
+            .setLargeIcon(avatarBitmap)
+            .setColor(MegaNotificationHelper.DEEP_PURPLE_COLOR)
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(contentPending)
+            .addAction(
+                R.drawable.ic_notification_orbit_planet,
+                cleanAction,
+                contentPending
+            )
+
+        runCatching {
+            NotificationManagerCompat.from(appContext).notify(resolvedTag, notifId, builder.build())
+            Log.i("ORBIT_PUSH", "Displayed orbit_live notification tag=$resolvedTag id=$notifId action=$cleanAction")
+        }.onFailure { e ->
+            Log.w("ORBIT_PUSH", "Orbit notification failed: ${e.message}")
         }
     }
 }

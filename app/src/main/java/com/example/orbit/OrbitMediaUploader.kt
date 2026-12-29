@@ -29,6 +29,8 @@ import java.util.Locale
 const val ORBIT_MAX_GALLERY_SELECTION = 10
 const val ORBIT_MAX_IMAGE_UPLOAD_BYTES: Long = 25L * 1024L * 1024L // 25 MB
 const val ORBIT_MAX_VIDEO_UPLOAD_BYTES: Long = 100L * 1024L * 1024L // 100 MB
+const val ORBIT_MAX_AUDIO_UPLOAD_BYTES: Long = 25L * 1024L * 1024L // 25 MB (enforced by app)
+val ORBIT_ALLOWED_AUDIO_EXTENSIONS = setOf("mp3", "m4a", "wav", "ogg")
 
 enum class OrbitMediaPermissionState {
     FULL,
@@ -84,8 +86,28 @@ data class OrbitUploadedResult(
     val bucketUsed: String,
     val source: String,
     val title: String,
-    val durationSeconds: Double?
+    val durationSeconds: Double?,
+    val artist: String? = null,
+    val externalId: String? = null
 )
+
+data class OrbitLocalAudioItem(
+    val id: String,
+    val uri: Uri,
+    val displayName: String,
+    val title: String,
+    val artist: String,
+    val mimeType: String,
+    val extension: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val dateAddedSec: Long
+) {
+    val durationSeconds: Double? get() = if (durationMs > 0L) durationMs / 1000.0 else null
+    val isSupportedFormat: Boolean get() = extension.lowercase(Locale.US) in ORBIT_ALLOWED_AUDIO_EXTENSIONS
+    val isOversized: Boolean get() = sizeBytes > ORBIT_MAX_AUDIO_UPLOAD_BYTES
+    val canUpload: Boolean get() = isSupportedFormat && !isOversized
+}
 
 object OrbitMediaStoreHelper {
     private const val TAG = "OrbitMediaStore"
@@ -311,6 +333,176 @@ object OrbitMediaStoreHelper {
         val mb = bytes.toDouble() / (1024.0 * 1024.0)
         return if (mb >= 1.0) String.format(Locale.US, "%.1f MB", mb)
         else String.format(Locale.US, "%.0f KB", (bytes.toDouble() / 1024.0).coerceAtLeast(1.0))
+    }
+}
+
+object OrbitAudioStoreHelper {
+    private const val TAG = "OrbitAudioStore"
+
+    fun requiredAudioPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_AUDIO)
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    fun hasAudioPermission(context: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) == PackageManager.PERMISSION_GRANTED
+        }
+        else -> {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    suspend fun queryAudioItems(
+        context: Context,
+        searchQuery: String,
+        limit: Int = 120
+    ): List<OrbitLocalAudioItem> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<OrbitLocalAudioItem>()
+        val cleanQuery = searchQuery.trim().lowercase(Locale.US)
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED
+        )
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+                null,
+                "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
+                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+                val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+                while (cursor.moveToNext() && list.size < limit * 2) {
+                    val id = cursor.getLong(idCol)
+                    val displayName = cursor.getString(nameCol).orEmpty().ifBlank { "Track_$id.mp3" }
+                    val ext = resolveExtension(displayName, cursor.getString(mimeCol).orEmpty())
+                    val rawTitle = cursor.getString(titleCol).orEmpty().trim()
+                    val title = rawTitle.takeIf { it.isNotBlank() && !it.equals("<unknown>", true) }
+                        ?: OrbitMediaStoreHelper.cleanMediaFilename(displayName, "Audio Track")
+                    val rawArtist = cursor.getString(artistCol).orEmpty().trim()
+                    val artist = rawArtist.takeIf { it.isNotBlank() && !it.equals("<unknown>", true) }.orEmpty()
+                    val mime = cursor.getString(mimeCol).orEmpty().ifBlank { audioMimeForExtension(ext) }
+                    val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                    val dur = cursor.getLong(durCol).coerceAtLeast(0L)
+                    val dateAdded = cursor.getLong(dateCol).coerceAtLeast(0L)
+                    if (dur in 1..2000L && size < 20_000L) continue
+                    val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                    list += OrbitLocalAudioItem(
+                        id = "aud_$id",
+                        uri = uri,
+                        displayName = displayName,
+                        title = title,
+                        artist = artist,
+                        mimeType = mime,
+                        extension = ext,
+                        sizeBytes = size,
+                        durationMs = dur,
+                        dateAddedSec = dateAdded
+                    )
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "queryAudioItems failed: ${err.message}")
+        }
+
+        val filtered = if (cleanQuery.isBlank()) list else {
+            list.filter {
+                it.title.lowercase(Locale.US).contains(cleanQuery) ||
+                    it.artist.lowercase(Locale.US).contains(cleanQuery) ||
+                    it.displayName.lowercase(Locale.US).contains(cleanQuery)
+            }
+        }
+        filtered.take(limit)
+    }
+
+    fun inspectPickedAudioUri(context: Context, uri: Uri): OrbitLocalAudioItem? {
+        var displayName = "audio.mp3"
+        var size = 0L
+        var mime = context.contentResolver.getType(uri).orEmpty()
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(
+                    android.provider.OpenableColumns.DISPLAY_NAME,
+                    android.provider.OpenableColumns.SIZE
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    val sIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (nIdx >= 0) displayName = cursor.getString(nIdx).orEmpty().ifBlank { displayName }
+                    if (sIdx >= 0) size = cursor.getLong(sIdx).coerceAtLeast(0L)
+                }
+            }
+        }
+        val ext = resolveExtension(displayName, mime)
+        var title = OrbitMediaStoreHelper.cleanMediaFilename(displayName, "Audio Track")
+        var artist = ""
+        var durationMs = 0L
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.trim()?.takeIf { it.isNotBlank() }?.let { title = it }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.trim()?.takeIf { it.isNotBlank() }?.let { artist = it }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.let { durationMs = it.coerceAtLeast(0L) }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        return OrbitLocalAudioItem(
+            id = "pick_${uri.toString().hashCode()}",
+            uri = uri,
+            displayName = displayName,
+            title = title,
+            artist = artist,
+            mimeType = mime.ifBlank { audioMimeForExtension(ext) },
+            extension = ext,
+            sizeBytes = size,
+            durationMs = durationMs,
+            dateAddedSec = System.currentTimeMillis() / 1000L
+        )
+    }
+
+    private fun resolveExtension(displayName: String, mime: String): String {
+        val fromName = displayName.substringAfterLast(".", "").lowercase(Locale.US)
+        if (fromName in ORBIT_ALLOWED_AUDIO_EXTENSIONS) return fromName
+        val m = mime.lowercase(Locale.US)
+        return when {
+            m.contains("mpeg") || m.contains("mp3") -> "mp3"
+            m.contains("mp4") || m.contains("m4a") || m.contains("aac") -> "m4a"
+            m.contains("wav") -> "wav"
+            m.contains("ogg") -> "ogg"
+            else -> fromName.ifBlank { "unknown" }
+        }
+    }
+
+    fun audioMimeForExtension(ext: String): String = when (ext.lowercase(Locale.US)) {
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "wav" -> "audio/wav"
+        "ogg" -> "audio/ogg"
+        else -> "audio/mpeg"
     }
 }
 
@@ -548,6 +740,131 @@ object OrbitMediaUploader {
             scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
             scaled.recycle()
             out.toByteArray()
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }.getOrNull()
+
+    /**
+     * Uploads one audio song directly into the existing `orbit-media` bucket under `{room_id}/audio/`.
+     * Strictly enforces app-side 25 MB limit and mp3/m4a/wav/ogg formats before uploading.
+     * Extracts embedded cover artwork if available and uploads it alongside the track.
+     */
+    suspend fun uploadOrbitAudioItem(
+        context: Context,
+        roomId: String,
+        item: OrbitLocalAudioItem,
+        onProgress: (Float) -> Unit
+    ): Result<OrbitUploadedResult> = withContext(Dispatchers.IO) {
+        if (roomId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Missing room_id for audio upload"))
+        }
+        if (!item.isSupportedFormat) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Unsupported audio format (.${item.extension}). Use mp3, m4a, wav, or ogg.")
+            )
+        }
+        if (item.isOversized) {
+            return@withContext Result.failure(
+                IllegalArgumentException("File exceeds 25 MB limit (${OrbitMediaStoreHelper.formatBytesShort(item.sizeBytes)}).")
+            )
+        }
+
+        SupabaseClient.initSessionContext(context)
+        val ts = System.currentTimeMillis()
+        val ext = item.extension.lowercase(Locale.US)
+        val safeBase = sanitizeFilename(item.displayName.substringBeforeLast("."))
+        val objectPath = "$roomId/audio/${ts}_${safeBase}.$ext"
+        val artPath = "$roomId/audio/${ts}_${safeBase}_art.jpg"
+
+        onProgress(0.08f)
+        currentCoroutineContext().ensureActive()
+
+        var tempFile: File? = null
+        try {
+            val cacheDir = File(context.cacheDir, "orbit_audio_tmp").apply { mkdirs() }
+            val tmp = File(cacheDir, "orb_aud_${ts}_${(1000..9999).random()}.$ext")
+            tempFile = tmp
+            val copied = context.contentResolver.openInputStream(item.uri)?.use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out, 64 * 1024) }
+                true
+            } ?: false
+            if (!copied || !tmp.exists() || tmp.length() <= 0L) {
+                return@withContext Result.failure(IllegalStateException("Could not read audio file from device"))
+            }
+            if (tmp.length() > ORBIT_MAX_AUDIO_UPLOAD_BYTES) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Audio exceeds 25 MB limit (${OrbitMediaStoreHelper.formatBytesShort(tmp.length())}).")
+                )
+            }
+
+            onProgress(0.32f)
+            currentCoroutineContext().ensureActive()
+
+            val artBytes = extractAudioArtworkBytes(context, item.uri)
+            val contentType = OrbitAudioStoreHelper.audioMimeForExtension(ext)
+            val ok = SupabaseClient.storage.from("orbit-media").uploadFile(
+                path = objectPath,
+                file = tmp,
+                upsert = true,
+                contentType = contentType
+            )
+            if (!ok) {
+                val detail = SupabaseClient.lastStorageError ?: "uploadFile failed"
+                Log.w(TAG, "Audio upload failed bucket=orbit-media path=$objectPath err=$detail")
+                return@withContext Result.failure(IllegalStateException("Audio upload failed (orbit-media): $detail"))
+            }
+            val publicUrl = SupabaseClient.storage.from("orbit-media").publicUrl(objectPath)
+            if (!MediaUploadOptimizer.isValidPublicSupabaseMediaUrl(publicUrl)) {
+                return@withContext Result.failure(IllegalStateException("Invalid uploaded audio URL"))
+            }
+            onProgress(0.84f)
+
+            var thumbUrl: String? = null
+            if (artBytes != null && artBytes.isNotEmpty()) {
+                val artOk = SupabaseClient.storage.from("orbit-media").upload(
+                    path = artPath,
+                    bytes = artBytes,
+                    upsert = true,
+                    contentType = "image/jpeg"
+                )
+                if (artOk) {
+                    val candidate = SupabaseClient.storage.from("orbit-media").publicUrl(artPath)
+                    if (MediaUploadOptimizer.isValidPublicSupabaseMediaUrl(candidate)) {
+                        thumbUrl = candidate
+                    }
+                }
+            }
+            onProgress(1f)
+            Log.d(TAG, "Uploaded audio to bucket=orbit-media path=$objectPath")
+            Result.success(
+                OrbitUploadedResult(
+                    url = publicUrl,
+                    thumbnailUrl = thumbUrl,
+                    bucketUsed = "orbit-media",
+                    source = "uploaded_audio",
+                    title = item.title.ifBlank { OrbitMediaStoreHelper.cleanMediaFilename(item.displayName, "Uploaded Audio") },
+                    durationSeconds = item.durationSeconds,
+                    artist = item.artist.takeIf { it.isNotBlank() },
+                    externalId = objectPath
+                )
+            )
+        } finally {
+            runCatching { tempFile?.delete() }
+        }
+    }
+
+    private fun extractAudioArtworkBytes(context: Context, uri: Uri): ByteArray? = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val embedded = retriever.embeddedPicture ?: return@runCatching null
+            if (embedded.size <= 300_000) return@runCatching embedded
+            MediaUploadOptimizer.compressImageBytes(
+                rawBytes = embedded,
+                kind = UploadImageKind.AVATAR,
+                exifRotationDegrees = 0f
+            )
         } finally {
             runCatching { retriever.release() }
         }

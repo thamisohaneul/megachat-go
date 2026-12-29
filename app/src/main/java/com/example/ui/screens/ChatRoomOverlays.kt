@@ -60,6 +60,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import com.example.orbit.components.orbitLiveRingAnchor
 import com.example.ui.components.ChatThemeScopeBottomSheet
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -6154,7 +6155,13 @@ fun FullScreenPeepProfileDetailScreen(
     onDeleteChat: (() -> Unit)? = null,
     onOpenStreakSettings: (() -> Unit)? = null,
     deletedAtMs: Long = 0L,
-    onStartOrbit: (() -> Unit)? = null
+    onStartOrbit: (() -> Unit)? = null,
+    ongoingPrivateOrbits: List<com.example.orbit.OrbitLivePrivateEntry> = emptyList(),
+    onGoToOngoingOrbit: ((List<com.example.orbit.OrbitLivePrivateEntry>) -> Unit)? = null,
+    hasSeenOrbitRingBubble: Boolean = true,
+    onMarkOrbitRingBubbleSeen: (() -> Unit)? = null,
+    isAppForegrounded: Boolean = true,
+    isInsideOrbitRoom: Boolean = false
 ) {
     BackHandler(onBack = onClose)
     var showOptionsMenu by remember { mutableStateOf(false) }
@@ -7315,7 +7322,9 @@ fun FullScreenPeepProfileDetailScreen(
             )
         }
         var showStoryOptionsSheet by remember { mutableStateOf(false) }
+        var showOrbitAndStoryChooserSheet by remember { mutableStateOf(false) }
         var showStreakDetailsSheet by remember { mutableStateOf(false) }
+        val chatInfoOrbitAnchorRegistry = remember { com.example.orbit.components.OrbitRingAnchorRegistry() }
         var activeProfilePicViewerItem by remember { mutableStateOf<com.example.ui.components.ViewableMediaItem?>(null) }
         var profilePicLikesCount by remember(resolvedPeerUuid) { mutableStateOf(0) }
         var profilePicLikedByMe by remember(resolvedPeerUuid) { mutableStateOf(false) }
@@ -7399,6 +7408,7 @@ fun FullScreenPeepProfileDetailScreen(
         }
         val hasActiveStory = !chat.isGroup && !isMegaAi && matchingStories.isNotEmpty()
         val isStoryViewed = matchingStories.isNotEmpty() && matchingStories.all { it.isViewed }
+        val hasOngoingOrbit = !chat.isGroup && !isMegaAi && !isSelfAccount && ongoingPrivateOrbits.isNotEmpty()
         val isAccountVerified = !chat.isGroup && (
             matchedPeep?.isVerified == true ||
                 freshPeerHeader?.isVerified == true ||
@@ -7462,6 +7472,12 @@ fun FullScreenPeepProfileDetailScreen(
             runGuarded {
                 if (chat.isGroup) {
                     openDirectProfilePictureViewer()
+                } else if (hasActiveStory && hasOngoingOrbit && onGoToOngoingOrbit != null) {
+                    onMarkOrbitRingBubbleSeen?.invoke()
+                    showOrbitAndStoryChooserSheet = true
+                } else if (hasOngoingOrbit && onGoToOngoingOrbit != null) {
+                    onMarkOrbitRingBubbleSeen?.invoke()
+                    onGoToOngoingOrbit(ongoingPrivateOrbits)
                 } else if (hasActiveStory) {
                     showStoryOptionsSheet = true
                 } else {
@@ -7522,8 +7538,22 @@ fun FullScreenPeepProfileDetailScreen(
                             updatedAt = freshPeerHeader?.updatedAt,
                             palette = palette,
                             onClick = handleAvatarTap,
+                            hasOngoingOrbit = hasOngoingOrbit,
+                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                            showOrbitLiveBadge = true,
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
+                                .orbitLiveRingAnchor(
+                                    registry = chatInfoOrbitAnchorRegistry,
+                                    anchorKey = "chat_info_${resolvedPeerUuid.ifBlank { chat.id }}",
+                                    active = hasOngoingOrbit && collapseFraction < 0.55f && !isMediaLocked,
+                                    peerUserId = resolvedPeerUuid,
+                                    displayName = editedPeepName,
+                                    hasStoryAndOrbit = hasActiveStory && hasOngoingOrbit,
+                                    surfacePriority = com.example.orbit.components.OrbitRingSurfacePriority.CHAT_INFO_AVATAR,
+                                    entries = ongoingPrivateOrbits,
+                                    isLocked = isMediaLocked
+                                )
                                 .graphicsLayer {
                                     scaleX = expandedAvatarScale
                                     scaleY = expandedAvatarScale
@@ -7588,12 +7618,29 @@ fun FullScreenPeepProfileDetailScreen(
 
                     // 4. 4 Equal Circular Actions: Chat, Search, Voice (phone icon), Video (camera)
                     // Replaces big purple Message button for 1:1 chats!
+                    val primaryOrbitEntry = ongoingPrivateOrbits.firstOrNull()
+                    val orbitActionLabel = when {
+                        !hasOngoingOrbit -> "Orbit"
+                        primaryOrbitEntry?.isUserHost == true || primaryOrbitEntry?.selfStatus == "left" -> "Rejoin Orbit"
+                        else -> "Join Orbit"
+                    }
                     com.example.ui.components.ChatInfoActionsRow(
                         palette = palette,
                         showCallButtons = !isMegaAi && !isSelfAccount,
-                        onOrbit = if (!isMegaAi && !isSelfAccount && !chat.isGroup && onStartOrbit != null) {
-                            { runGuarded { onStartOrbit() } }
+                        onOrbit = if (!isMegaAi && !isSelfAccount && !chat.isGroup && (onStartOrbit != null || (hasOngoingOrbit && onGoToOngoingOrbit != null))) {
+                            {
+                                runGuarded {
+                                    if (hasOngoingOrbit && onGoToOngoingOrbit != null) {
+                                        onMarkOrbitRingBubbleSeen?.invoke()
+                                        onGoToOngoingOrbit(ongoingPrivateOrbits)
+                                    } else {
+                                        onStartOrbit?.invoke()
+                                    }
+                                }
+                            }
                         } else null,
+                        orbitLabel = orbitActionLabel,
+                        hasLiveOrbit = hasOngoingOrbit,
                         isDataSaverEnabled = userProfile.isDataSaverEnabled,
                         onChat = {
                             runGuarded { onMessage() }
@@ -8515,9 +8562,61 @@ fun FullScreenPeepProfileDetailScreen(
                     onTitleClick = {
                         scope.launch { scrollState.animateScrollTo(0) }
                     },
+                    hasOngoingOrbit = hasOngoingOrbit,
+                    isDataSaverEnabled = userProfile.isDataSaverEnabled,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
+
+                val showChatInfoBubble = !hasSeenOrbitRingBubble &&
+                    isAppForegrounded &&
+                    !isInsideOrbitRoom &&
+                    hasOngoingOrbit &&
+                    !isMediaLocked &&
+                    !showStoryOptionsSheet &&
+                    !showOrbitAndStoryChooserSheet &&
+                    activeProfilePicViewerItem == null &&
+                    !showStreakDetailsSheet &&
+                    onGoToOngoingOrbit != null
+                if (showChatInfoBubble) {
+                    val chatInfoBubbleTarget = chatInfoOrbitAnchorRegistry.pickBestVisibleTarget(null)
+                    com.example.orbit.components.OrbitFirstTimeLearningBubbleHost(
+                        visible = true,
+                        target = chatInfoBubbleTarget,
+                        fallbackPeerName = editedPeepName,
+                        fallbackHasStoryAndOrbit = hasActiveStory && hasOngoingOrbit,
+                        isDarkMode = isDarkMode,
+                        isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                        containerWindowRect = null,
+                        bottomInsetForFallback = 24.dp,
+                        onDismissMarkSeen = { onMarkOrbitRingBubbleSeen?.invoke() },
+                        onTapTarget = {
+                            if (hasActiveStory && hasOngoingOrbit) {
+                                showOrbitAndStoryChooserSheet = true
+                            } else {
+                                onGoToOngoingOrbit?.invoke(ongoingPrivateOrbits)
+                            }
+                        }
+                    )
+                }
             }
+        }
+
+        // Story + Orbit 2-option chooser sheet when BOTH exist
+        if (showOrbitAndStoryChooserSheet && onGoToOngoingOrbit != null) {
+            com.example.orbit.components.OrbitStoryAndRoomChooserSheet(
+                peerName = editedPeepName,
+                isDarkMode = isDarkMode,
+                onViewStory = {
+                    val target = matchingStories.firstOrNull { !it.isViewed } ?: matchingStories.firstOrNull()
+                    if (target != null) {
+                        onViewStory?.invoke(target)
+                    }
+                },
+                onGoToOrbit = {
+                    onGoToOngoingOrbit(ongoingPrivateOrbits)
+                },
+                onDismiss = { showOrbitAndStoryChooserSheet = false }
+            )
         }
 
         // Story options bottom sheet (View story / View profile picture / Cancel)

@@ -122,6 +122,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonOff
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.outlined.Repeat
@@ -1244,6 +1245,32 @@ fun MegaPostCard(
                         modifier = Modifier.testTag("post_menu_dropdown_${post.id}")
                     ) {
                         val localizedPostStrings = com.example.data.LocalAppLanguage.current.localizedStrings
+                        val orbitPlayHandler = com.example.orbit.components.LocalOrbitPlayPostHandler.current
+                        if (orbitPlayHandler != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color(0xFF5B21B6),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Play in Orbit",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showPostMenu = false
+                                    orbitPlayHandler(post.effectiveOriginalId())
+                                },
+                                modifier = Modifier.testTag("post_menu_play_in_orbit_${post.id}")
+                            )
+                        }
                         if (onDeletePost != null) {
                             DropdownMenuItem(
                                 text = {
@@ -3568,6 +3595,32 @@ fun MegaPostDetailScreen(
                                 onDismissRequest = { showDetailMoreMenu = false },
                                 modifier = Modifier.testTag("post_detail_menu_dropdown")
                             ) {
+                                val detailOrbitPlayHandler = com.example.orbit.components.LocalOrbitPlayPostHandler.current
+                                if (detailOrbitPlayHandler != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = menuAccentPurple,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text(
+                                                    text = "Play in Orbit",
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            showDetailMoreMenu = false
+                                            detailOrbitPlayHandler(post.effectiveOriginalId())
+                                        },
+                                        modifier = Modifier.testTag("post_detail_menu_play_in_orbit")
+                                    )
+                                }
                                 if (onDeletePost != null && isSelfPost) {
                                     DropdownMenuItem(
                                         text = {
@@ -4946,6 +4999,7 @@ fun MegaNotificationsScreen(
     onOpenChat: ((String) -> Unit)? = null,
     onOpenPost: ((String) -> Unit)? = null,
     onOpenLiveNotification: ((ActivityNotificationItem) -> Unit)? = null,
+    onOpenOrbitNotification: ((ActivityNotificationItem) -> Unit)? = null,
     onJoinLiveStream: ((com.example.network.LiveStreamRow) -> Unit)? = null,
     localBroadcasts: List<com.example.maintenance.BroadcastRecord> = emptyList(),
     onMarkBroadcastRead: ((String) -> Unit)? = null,
@@ -4988,6 +5042,7 @@ fun MegaNotificationsScreen(
             val isNonPost = n.type == ActivityNotificationType.NEW_FOLLOWER ||
                 n.type == ActivityNotificationType.FOLLOW_REQUEST ||
                 n.type == ActivityNotificationType.WAVE_NOTIFICATION ||
+                n.type == ActivityNotificationType.ORBIT_LIVE ||
                 n.type == ActivityNotificationType.LIVE_NOTIFICATION ||
                 n.type == ActivityNotificationType.NEW_MESSAGE
             if (isNonPost || norm.isBlank()) null else norm
@@ -5339,11 +5394,15 @@ fun MegaNotificationsScreen(
                 continue
             }
             val rawLinkCheck = notif.commentId.trim()
-            val isLiveNotif = notif.type == ActivityNotificationType.LIVE_NOTIFICATION ||
-                rawLinkCheck.startsWith("/live", ignoreCase = true) ||
-                rawLinkCheck.startsWith("live/", ignoreCase = true) ||
-                notif.titleText.contains("went live", ignoreCase = true) ||
-                notif.titleText.contains("is live", ignoreCase = true)
+            val isOrbitLiveNotif = notif.type == ActivityNotificationType.ORBIT_LIVE ||
+                rawLinkCheck.contains("/orbit", ignoreCase = true)
+            val isLiveNotif = !isOrbitLiveNotif && (
+                notif.type == ActivityNotificationType.LIVE_NOTIFICATION ||
+                    rawLinkCheck.startsWith("/live", ignoreCase = true) ||
+                    rawLinkCheck.startsWith("live/", ignoreCase = true) ||
+                    notif.titleText.contains("went live", ignoreCase = true) ||
+                    notif.titleText.contains("is live", ignoreCase = true)
+                )
             val isWaveMentionNotif = notif.type == ActivityNotificationType.WAVE_MENTION
             val isWaveNotif = !isWaveMentionNotif && (
                 notif.type == ActivityNotificationType.WAVE_NOTIFICATION ||
@@ -5357,12 +5416,12 @@ fun MegaNotificationsScreen(
             val isCommentHighlight = notif.type == ActivityNotificationType.COMMENT_HIGHLIGHT ||
                 notif.titleText.contains("highlighted a comment", ignoreCase = true) ||
                 notif.previewText.contains("highlighted a comment", ignoreCase = true)
-            val isLike = !isCommentHighlight && !isLiveNotif && !isWaveMentionNotif && !isWaveNotif && !isFollowNotif && (
+            val isLike = !isCommentHighlight && !isOrbitLiveNotif && !isLiveNotif && !isWaveMentionNotif && !isWaveNotif && !isFollowNotif && (
                 notif.type.name.contains("LIKE", true) ||
                     notif.titleText.contains("like", true) ||
                     notif.previewText.contains("liked", true)
                 )
-            val isComment = !isCommentHighlight && !isLiveNotif && !isWaveMentionNotif && !isWaveNotif && !isFollowNotif && (
+            val isComment = !isCommentHighlight && !isOrbitLiveNotif && !isLiveNotif && !isWaveMentionNotif && !isWaveNotif && !isFollowNotif && (
                 notif.type == ActivityNotificationType.POST_COMMENT ||
                     notif.titleText.contains("comment", true) ||
                     notif.previewText.contains("comment", true)
@@ -5414,6 +5473,8 @@ fun MegaNotificationsScreen(
                         postImageResName = if (resolvedThumb.isNotBlank()) resolvedThumb else baseNotif.postImageResName
                     )
                 )
+            } else if (isOrbitLiveNotif) {
+                nonPostItems.add(baseNotif.copy(type = ActivityNotificationType.ORBIT_LIVE, postImageResName = ""))
             } else if (isLiveNotif) {
                 nonPostItems.add(baseNotif.copy(type = ActivityNotificationType.LIVE_NOTIFICATION, postImageResName = ""))
             } else if (isWaveMentionNotif) {
@@ -5954,8 +6015,16 @@ fun MegaNotificationsScreen(
                             // 1. Mark as read
                             onMarkNotificationRead(notif.id)
 
-                            // 1a. Live notification: validate active stream and open Live or toast "Live is no longer ongoing"
+                            // 1a. Orbit live notification: open Orbit join / ended summary / already inside safely
                             val link = notif.commentId.ifBlank { notif.postId }.trim()
+                            val isOrbitLiveClick = notif.type == ActivityNotificationType.ORBIT_LIVE ||
+                                link.contains("/orbit", ignoreCase = true)
+                            if (isOrbitLiveClick) {
+                                onOpenOrbitNotification?.invoke(notif)
+                                return@openNotif
+                            }
+
+                            // 1b. Live notification: validate active stream and open Live or toast "Live is no longer ongoing"
                             val isLiveNotifClick = notif.type == ActivityNotificationType.LIVE_NOTIFICATION ||
                                 link.startsWith("/live", ignoreCase = true) ||
                                 link.startsWith("live/", ignoreCase = true) ||
@@ -6285,6 +6354,7 @@ fun MegaNotificationsScreen(
                                 val badgeColor = when {
                                     isLikeRow -> Color(0xFFEF4444)
                                     notif.type == ActivityNotificationType.VERIFIED -> Color(0xFF4A0E8A)
+                                    notif.type == ActivityNotificationType.ORBIT_LIVE -> Color(0xFF7C3AED)
                                     notif.type == ActivityNotificationType.LIVE_NOTIFICATION -> Color(0xFFEF4444)
                                     notif.type == ActivityNotificationType.STORY_MENTION -> Color(0xFFF59E0B)
                                     notif.type == ActivityNotificationType.NEW_MESSAGE -> Color(0xFF2563EB)
@@ -6305,7 +6375,14 @@ fun MegaNotificationsScreen(
                                         .background(badgeColor),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (notif.type == ActivityNotificationType.STORY_MENTION) {
+                                    if (notif.type == ActivityNotificationType.ORBIT_LIVE) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_notification_orbit_planet),
+                                            contentDescription = "Orbit live",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    } else if (notif.type == ActivityNotificationType.STORY_MENTION) {
                                         Icon(
                                             painter = painterResource(id = R.drawable.ic_notification_bolt),
                                             contentDescription = null,
@@ -6600,6 +6677,7 @@ fun MegaNotificationsScreen(
                             }
                         } else if (notif.type != ActivityNotificationType.WAVE_NOTIFICATION &&
                             notif.type != ActivityNotificationType.WAVE_MENTION &&
+                            notif.type != ActivityNotificationType.ORBIT_LIVE &&
                             notif.type != ActivityNotificationType.LIVE_NOTIFICATION &&
                             notif.type != ActivityNotificationType.NEW_FOLLOWER &&
                             notif.type != ActivityNotificationType.FOLLOW_REQUEST &&

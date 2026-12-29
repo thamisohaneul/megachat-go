@@ -56,16 +56,19 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,7 +90,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -105,20 +111,31 @@ import com.example.orbit.OrbitController
 import com.example.orbit.OrbitGuestPrefs
 import com.example.orbit.OrbitHostSettings
 import com.example.orbit.OrbitInviteCodeHelper
+import com.example.orbit.OrbitLivePrivateEntry
 import com.example.orbit.OrbitMediaMetadata
+import com.example.orbit.OrbitMegaChatPostApi
 import com.example.orbit.OrbitRoom
 import com.example.orbit.OrbitThemeCatalog
 import com.example.orbit.OrbitThemeSpec
 import com.example.orbit.components.AnimatedOrbitIcon
+import com.example.orbit.components.ORBIT_RING_BLUE
+import com.example.orbit.components.ORBIT_RING_PURPLE
 import com.example.orbit.components.OrbitAddMediaSheet
 import com.example.orbit.components.OrbitAddMediaTab
 import com.example.orbit.components.OrbitBackdrop
+import com.example.orbit.components.OrbitFirstTimeLearningBubbleHost
 import com.example.orbit.components.OrbitPlanetPreview
+import com.example.orbit.components.OrbitRingAnchorRegistry
+import com.example.orbit.components.OrbitRingSurfacePriority
 import com.example.orbit.components.OrbitThemePickerSheet
+import com.example.orbit.components.orbitLiveRingAnchor
 import com.example.orbit.components.orbitPressScaleClickable
 import com.example.orbit.components.rememberOrbitAnimationsEnabled
+import com.example.orbit.formatOrbitElapsedDuration
 import com.example.orbit.friendlyOrbitError
+import com.example.orbit.normalizeOrbitPeerId
 import com.example.orbit.orbitSourceDisplayLabel
+import com.example.ui.components.MegaAvatar
 import kotlinx.coroutines.launch
 
 data class OrbitPeerChoice(
@@ -134,11 +151,13 @@ data class OrbitPeerChoice(
 fun OrbitChooserSheet(
     isDarkMode: Boolean,
     isDataSaverEnabled: Boolean,
+    ongoingPrivateCount: Int = 0,
     onDismiss: () -> Unit,
     onCreatePrivate: () -> Unit,
     onCreateOpen: () -> Unit,
     onJoinWithCode: () -> Unit,
-    onOpenMyOrbits: () -> Unit
+    onOpenMyOrbits: () -> Unit,
+    onOpenOngoingPrivateOrbits: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val theme = OrbitThemeCatalog.getTheme("nebula_purple", isDark = isDarkMode)
@@ -286,6 +305,27 @@ fun OrbitChooserSheet(
                     onOpenMyOrbits()
                 }
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            OrbitChooserRow(
+                icon = Icons.Filled.Groups,
+                title = "Ongoing Private Orbits",
+                subtitle = if (ongoingPrivateCount > 0) {
+                    "$ongoingPrivateCount live private ${if (ongoingPrivateCount == 1) "Orbit" else "Orbits"} with you now"
+                } else {
+                    "Live private Orbits you belong to right now"
+                },
+                textColor = textColor,
+                mutedColor = mutedColor,
+                borderColor = borderColor,
+                cardBg = if (isDarkMode) Color(0x594C1D95) else Color.White,
+                accentBrush = Brush.linearGradient(listOf(ORBIT_RING_PURPLE, ORBIT_RING_BLUE)),
+                badgeCount = ongoingPrivateCount,
+                testTag = "orbit_chooser_ongoing_private",
+                onClick = {
+                    onDismiss()
+                    onOpenOngoingPrivateOrbits()
+                }
+            )
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
@@ -301,6 +341,7 @@ private fun OrbitChooserRow(
     borderColor: Color,
     cardBg: Color,
     accentBrush: Brush,
+    badgeCount: Int = 0,
     testTag: String,
     onClick: () -> Unit
 ) {
@@ -331,6 +372,24 @@ private fun OrbitChooserRow(
                 Text(title, color = textColor, fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(subtitle, color = mutedColor, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (badgeCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Brush.horizontalGradient(listOf(ORBIT_RING_PURPLE, ORBIT_RING_BLUE)))
+                ) {
+                    Text(
+                        text = "$badgeCount LIVE",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
             Icon(
                 Icons.AutoMirrored.Filled.ArrowForward,
@@ -514,6 +573,7 @@ fun OrbitCreateScreen(
     var showThemePicker by remember { mutableStateOf(false) }
     var showAddMediaSheet by remember { mutableStateOf(false) }
     val selectedGalleryItems by controller.pendingPickerSelection.collectAsState()
+    val pendingInitialPost by controller.pendingInitialPost.collectAsState()
 
     var mediaInput by remember { mutableStateOf("") }
     var mediaNote by remember { mutableStateOf("") }
@@ -960,7 +1020,7 @@ fun OrbitCreateScreen(
                                         }
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(meta.title, color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(meta.title.orEmpty(), color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                             Text(orbitSourceDisplayLabel(meta.source), color = mutedColor, fontSize = 12.sp)
                                         }
                                     }
@@ -1078,9 +1138,11 @@ fun OrbitCreateScreen(
                                 createError = null
                                 isCreating = true
                                 scope.launch {
-                                    val resolvedMedia = mediaPreview ?: if (mediaInput.isNotBlank() && OrbitInviteCodeHelper.isValidHttpUrl(mediaInput)) {
-                                        OrbitApi.fetchMediaMetadata(mediaInput)
-                                    } else null
+                                    val resolvedMedia = mediaPreview
+                                        ?: pendingInitialPost?.let { OrbitMegaChatPostApi.toOrbitMediaMetadata(it) }
+                                        ?: if (mediaInput.isNotBlank() && OrbitInviteCodeHelper.isValidHttpUrl(mediaInput)) {
+                                            OrbitApi.fetchMediaMetadata(mediaInput)
+                                        } else null
                                     controller.createAndEnterOrbit(
                                         type = roomType,
                                         mode = mode,
@@ -1101,6 +1163,7 @@ fun OrbitCreateScreen(
                                         invitedPeerChatId = if (roomType == "private") preselectedChatId else null,
                                         sendInviteInChat = roomType == "private" && sendInviteInChat,
                                         onEntered = { room ->
+                                            controller.clearPendingInitialPost()
                                             isCreating = false
                                             onEnteredRoom(room)
                                         },
@@ -1163,13 +1226,13 @@ fun OrbitCreateScreen(
                     onUploadSelected = { _, _ -> showAddMediaSheet = false },
                     onPlayNowLink = { meta, note ->
                         mediaPreview = meta
-                        mediaInput = meta.url
+                        mediaInput = meta.url.orEmpty()
                         mediaNote = note
                         showAddMediaSheet = false
                     },
                     onQueueOrSuggestLink = { meta, note ->
                         mediaPreview = meta
-                        mediaInput = meta.url
+                        mediaInput = meta.url.orEmpty()
                         mediaNote = note
                         showAddMediaSheet = false
                     },
@@ -1504,27 +1567,25 @@ fun OrbitJoinScreen(
                 }
 
                 if (!isLoggedIn) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = activeTheme.cardBg,
                         border = BorderStroke(1.dp, activeTheme.borderColor),
-                        modifier = Modifier.fillMaxWidth().height(54.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        ) {
-                            if (guestName.isEmpty()) {
-                                Text("Your name (for guest access)", color = activeTheme.mutedColor.copy(alpha = 0.7f), fontSize = 15.sp)
-                            }
-                            BasicTextField(
-                                value = guestName,
-                                onValueChange = { if (it.length <= 40) guestName = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = activeTheme.textColor, fontSize = 15.sp),
-                                cursorBrush = SolidColor(activeTheme.primary),
-                                modifier = Modifier.fillMaxWidth().testTag("orbit_join_guest_name_input")
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                "Sign in required",
+                                color = activeTheme.textColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                "Please sign in or sign up to join this Orbit as a participant.",
+                                color = activeTheme.mutedColor,
+                                fontSize = 13.sp
                             )
                         }
                     }
@@ -1541,15 +1602,19 @@ fun OrbitJoinScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(activeTheme.buttonGradient)
                         .testTag("orbit_join_button")
-                        .orbitPressScaleClickable(enabled = !isJoining, onClickLabel = "Join Orbit") {
+                        .orbitPressScaleClickable(enabled = !isJoining, onClickLabel = if (isLoggedIn) "Join Orbit" else "Sign in to Join") {
                             focusManager.clearFocus()
+                            if (!isLoggedIn) {
+                                onBack()
+                                return@orbitPressScaleClickable
+                            }
                             errorCode = null
                             errorMessage = null
                             isJoining = true
                             controller.joinByCode(
                                 rawCodeOrLink = codeInput,
-                                guestNameInput = guestName,
-                                isLoggedIn = isLoggedIn,
+                                guestNameInput = "",
+                                isLoggedIn = true,
                                 onJoined = { room ->
                                     isJoining = false
                                     onJoinedRoom(room)
@@ -1654,3 +1719,408 @@ internal fun OrbitSmallAvatar(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OrbitOngoingPrivateOrbitsSheet(
+    entries: List<OrbitLivePrivateEntry>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    lockedPeerIds: Set<String> = emptySet(),
+    isDarkMode: Boolean,
+    isDataSaverEnabled: Boolean,
+    hasSeenOrbitRingBubble: Boolean = true,
+    isAppForegrounded: Boolean = true,
+    isInsideOrbitRoom: Boolean = false,
+    onMarkOrbitRingBubbleSeen: () -> Unit = {},
+    onRefresh: () -> Unit,
+    onSelectEntry: (OrbitLivePrivateEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetBg = if (isDarkMode) Color(0xF524103F) else Color(0xFFFAF8FF)
+    val textColor = if (isDarkMode) Color.White else Color(0xFF1B1035)
+    val mutedColor = if (isDarkMode) Color(0xFFC4B5FD) else Color(0xFF6D6390)
+    val borderColor = if (isDarkMode) Color(0x47A78BFA) else Color(0x296D28D9)
+    val anchorRegistry = remember { OrbitRingAnchorRegistry() }
+    var sheetContainerWindowRect by remember { mutableStateOf<Rect?>(null) }
+
+    BackHandler(enabled = true) {
+        onDismiss()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = sheetBg,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 8.dp)
+                    .width(44.dp)
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xFFA78BFA).copy(alpha = 0.55f))
+            )
+        }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        sheetContainerWindowRect = coords.boundsInWindow()
+                    }
+                }
+                .testTag("orbit_ongoing_private_sheet")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brush.linearGradient(listOf(ORBIT_RING_PURPLE, ORBIT_RING_BLUE)))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ongoing Private Orbits",
+                            color = textColor,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Live private rooms you belong to right now",
+                            color = mutedColor,
+                            fontSize = 12.5.sp
+                        )
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.testTag("orbit_ongoing_private_refresh")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh ongoing private Orbits",
+                            tint = mutedColor
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("orbit_ongoing_private_close")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Close Ongoing Private Orbits",
+                            tint = textColor
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                when {
+                    isLoading && entries.isEmpty() -> {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = ORBIT_RING_PURPLE)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Checking live private Orbits...",
+                                    color = mutedColor,
+                                    fontSize = 13.5.sp
+                                )
+                            }
+                        }
+                    }
+
+                    !errorMessage.isNullOrBlank() && entries.isEmpty() -> {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isDarkMode) Color(0x3D4C1D95) else Color.White,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(20.dp)
+                            ) {
+                                Text(
+                                    text = "Couldn't load ongoing Private Orbits",
+                                    color = textColor,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = errorMessage,
+                                    color = mutedColor,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Brush.horizontalGradient(listOf(ORBIT_RING_PURPLE, ORBIT_RING_BLUE)))
+                                        .clickable(onClickLabel = "Retry") { onRefresh() }
+                                        .testTag("orbit_ongoing_private_retry")
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        color = Color.White,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    entries.isEmpty() -> {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isDarkMode) Color(0x3D4C1D95) else Color.White,
+                            border = BorderStroke(1.dp, borderColor),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                                .testTag("orbit_ongoing_private_empty")
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 28.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(ORBIT_RING_PURPLE, ORBIT_RING_BLUE)))
+                                ) {
+                                    AnimatedOrbitIcon(
+                                        size = 30.dp,
+                                        isDataSaverEnabled = isDataSaverEnabled,
+                                        planetColor = Color.White,
+                                        ringColor = Color(0xFFE9D5FF),
+                                        satelliteColor = Color.White,
+                                        glowColor = Color(0xFFA78BFA)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Text(
+                                    text = "No ongoing private Orbits",
+                                    color = textColor,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "When a friend invites you to a live Private Orbit or your private room is active, it will appear here.",
+                                    color = mutedColor,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(bottom = 22.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(420.dp)
+                        ) {
+                            itemsIndexed(entries, key = { _, e -> e.room.id }) { _, entry ->
+                                val peerNorm = normalizeOrbitPeerId(entry.peerUserId)
+                                val isPeerLocked = peerNorm.isNotBlank() && peerNorm in lockedPeerIds
+                                val displayName = entry.peerName.ifBlank { "Private Friend" }
+                                val displayHandle = entry.peerHandle.trim().let {
+                                    when {
+                                        it.isBlank() -> ""
+                                        it.startsWith("@") -> it
+                                        else -> "@$it"
+                                    }
+                                }
+                                val roomTitle = if (isPeerLocked) {
+                                    "Locked Private Orbit"
+                                } else {
+                                    entry.room.title.ifBlank { "Private Orbit" }
+                                }
+                                val actionLabel = if (entry.isUserHost || entry.selfStatus == "left") "Rejoin" else "Join"
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isDarkMode) Color(0x594C1D95) else Color.White,
+                                    border = BorderStroke(1.dp, borderColor),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable(onClickLabel = "$actionLabel $displayName Orbit") {
+                                            onMarkOrbitRingBubbleSeen()
+                                            onDismiss()
+                                            onSelectEntry(entry)
+                                        }
+                                        .testTag("orbit_ongoing_private_row_${entry.room.id}")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        MegaAvatar(
+                                            avatarResName = entry.peerAvatarUrl,
+                                            name = displayName,
+                                            size = 50.dp,
+                                            hasOngoingOrbit = true,
+                                            isDataSaverEnabled = isDataSaverEnabled,
+                                            showOrbitLiveBadge = true,
+                                            ownerId = peerNorm.takeIf { it.isNotBlank() },
+                                            modifier = Modifier.orbitLiveRingAnchor(
+                                                registry = anchorRegistry,
+                                                anchorKey = "ongoing_private_${entry.room.id}",
+                                                active = !isPeerLocked,
+                                                peerUserId = peerNorm,
+                                                displayName = displayName,
+                                                hasStoryAndOrbit = false,
+                                                surfacePriority = OrbitRingSurfacePriority.ONGOING_PRIVATE_ORBITS_LIST,
+                                                entries = listOf(entry),
+                                                isLocked = isPeerLocked
+                                            )
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = displayName,
+                                                    color = textColor,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (displayHandle.isNotBlank()) {
+                                                    Text(
+                                                        text = displayHandle,
+                                                        color = mutedColor,
+                                                        fontSize = 12.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = roomTitle,
+                                                color = mutedColor,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = "Started ${formatOrbitElapsedDuration(entry.startedAtMs)} • ${entry.participantCount} in room",
+                                                color = mutedColor.copy(alpha = 0.85f),
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color.Transparent,
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(
+                                                    Brush.horizontalGradient(listOf(ORBIT_RING_PURPLE, ORBIT_RING_BLUE))
+                                                )
+                                                .clickable(onClickLabel = actionLabel) {
+                                                    onMarkOrbitRingBubbleSeen()
+                                                    onDismiss()
+                                                    onSelectEntry(entry)
+                                                }
+                                                .testTag("orbit_ongoing_private_join_${entry.room.id}")
+                                        ) {
+                                            Text(
+                                                text = actionLabel,
+                                                color = Color.White,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val firstVisibleUnlockedEntry = remember(entries, lockedPeerIds) {
+                entries.firstOrNull { normalizeOrbitPeerId(it.peerUserId) !in lockedPeerIds }
+            }
+            val showOngoingListBubble = !hasSeenOrbitRingBubble &&
+                isAppForegrounded &&
+                !isInsideOrbitRoom &&
+                firstVisibleUnlockedEntry != null
+            if (showOngoingListBubble) {
+                val target = anchorRegistry.pickBestVisibleTarget(sheetContainerWindowRect)
+                OrbitFirstTimeLearningBubbleHost(
+                    visible = true,
+                    target = target,
+                    fallbackPeerName = firstVisibleUnlockedEntry!!.peerName.ifBlank { "Friend" },
+                    fallbackHasStoryAndOrbit = false,
+                    isDarkMode = isDarkMode,
+                    isDataSaverEnabled = isDataSaverEnabled,
+                    containerWindowRect = sheetContainerWindowRect,
+                    bottomInsetForFallback = 20.dp,
+                    onDismissMarkSeen = onMarkOrbitRingBubbleSeen,
+                    onTapTarget = { tapped ->
+                        val chosen = tapped?.entries?.firstOrNull() ?: firstVisibleUnlockedEntry
+                        onMarkOrbitRingBubbleSeen()
+                        onDismiss()
+                        onSelectEntry(chosen)
+                    }
+                )
+            }
+        }
+    }
+}
+

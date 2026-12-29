@@ -5,31 +5,44 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -52,7 +65,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Palette
@@ -62,11 +74,9 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SentimentVerySatisfied
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,11 +87,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,7 +101,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -106,12 +120,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.orbit.OrbitApi
+import com.example.orbit.OrbitCommentLike
 import com.example.orbit.OrbitController
+import com.example.orbit.OrbitFloatingReaction
 import com.example.orbit.OrbitInviteCodeHelper
 import com.example.orbit.OrbitMediaMetadata
 import com.example.orbit.OrbitParticipant
 import com.example.orbit.OrbitParticipantProfileLite
 import com.example.orbit.OrbitQueueItem
+import com.example.orbit.OrbitReactionRow
+import com.example.orbit.OrbitReactionType
 import com.example.orbit.OrbitRoom
 import com.example.orbit.OrbitThemeCatalog
 import com.example.orbit.OrbitThemeSpec
@@ -121,12 +139,16 @@ import com.example.orbit.components.OrbitAddMediaSheet
 import com.example.orbit.components.OrbitAddMediaTab
 import com.example.orbit.components.OrbitBackdrop
 import com.example.orbit.components.OrbitCommentsOverlay
+import com.example.orbit.components.OrbitInAppAudioPickerSheet
 import com.example.orbit.components.OrbitLiveHero
 import com.example.orbit.components.OrbitMediaCard
+import com.example.orbit.components.OrbitMembersSuggestionsPanel
 import com.example.orbit.components.OrbitPlanetPreview
 import com.example.orbit.components.OrbitQrCard
+import com.example.orbit.components.OrbitSuggestionsPill
 import com.example.orbit.components.OrbitThemePickerSheet
 import com.example.orbit.components.orbitPressScaleClickable
+import com.example.orbit.formatOrbitCompactCount
 import com.example.orbit.formatOrbitDuration
 import com.example.orbit.formatOrbitMediaDisplayTitle
 import com.example.orbit.orbitQueueSourceDisplay
@@ -134,6 +156,7 @@ import com.example.orbit.orbitSourceDisplayLabel
 import com.example.orbit.parseOrbitIsoMs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.sin
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -143,7 +166,8 @@ fun OrbitRoomScreen(
     isDarkMode: Boolean,
     isDataSaverEnabled: Boolean,
     onExitToSummary: () -> Unit,
-    onExitBack: () -> Unit
+    onExitBack: () -> Unit,
+    onOpenPostDetail: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val state by controller.roomState.collectAsState()
@@ -152,6 +176,16 @@ fun OrbitRoomScreen(
     val uploadQueueState by controller.uploadQueueState.collectAsState()
     val isUploadingMedia by controller.isUploadingMedia.collectAsState()
     val sheetToastEvent by controller.toastEvent.collectAsState()
+    val trendingMedia by controller.trendingMedia.collectAsState()
+    val recentMedia by controller.recentMedia.collectAsState()
+    val userLibrary by controller.userLibrary.collectAsState()
+    val isLoadingDiscovery by controller.isLoadingDiscovery.collectAsState()
+    val isUploadingAudio by controller.isUploadingAudio.collectAsState()
+    val audioUploadProgress by controller.audioUploadProgress.collectAsState()
+    val audioUploadError by controller.audioUploadError.collectAsState()
+    val audioUploadItem by controller.audioUploadItem.collectAsState()
+    val isAnySpeakerActive by controller.isAnySpeakerActive.collectAsState()
+    val resolvedPostsCache by controller.resolvedPostsCache.collectAsState()
     val room = state.room
 
     // Navigate cleanly to summary if room ended/left
@@ -217,6 +251,8 @@ fun OrbitRoomScreen(
     }
 
     var showReactionPicker by remember { mutableStateOf(false) }
+    var whoReactedType by remember { mutableStateOf<OrbitReactionType?>(null) }
+    var whoLikedCommentId by remember { mutableStateOf<String?>(null) }
     var showChangeMediaSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showShareManageSheet by remember { mutableStateOf(false) }
@@ -226,13 +262,16 @@ fun OrbitRoomScreen(
     var selectedParticipantSheet by remember { mutableStateOf<OrbitParticipant?>(null) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
     var showEndConfirm by remember { mutableStateOf(false) }
-
-    val hasAnyOverlay = showThemePickerSheet || showReactionPicker || showChangeMediaSheet ||
-        showQueueSheet || showShareManageSheet || showRequestsSheet || showHostControlsSheet ||
-        selectedParticipantSheet != null
+    var showSuggestionsPanel by remember { mutableStateOf(false) }
+    var showAudioPickerSheet by remember { mutableStateOf(false) }
+    var addMediaInitialTab by remember { mutableStateOf(OrbitAddMediaTab.GALLERY) }
+    var pendingMusicSearchQuery by remember { mutableStateOf("") }
 
     BackHandler {
         when {
+            whoReactedType != null -> whoReactedType = null
+            whoLikedCommentId != null -> whoLikedCommentId = null
+            showAudioPickerSheet -> showAudioPickerSheet = false
             showThemePickerSheet -> showThemePickerSheet = false
             showReactionPicker -> showReactionPicker = false
             showQueueSheet -> showQueueSheet = false
@@ -241,6 +280,7 @@ fun OrbitRoomScreen(
             showHostControlsSheet -> showHostControlsSheet = false
             selectedParticipantSheet != null -> selectedParticipantSheet = null
             showChangeMediaSheet -> showChangeMediaSheet = false
+            showSuggestionsPanel -> showSuggestionsPanel = false
             else -> showLeaveConfirm = true
         }
     }
@@ -354,7 +394,10 @@ fun OrbitRoomScreen(
                                     .clip(CircleShape)
                                     .background(animTheme.cardBg.copy(alpha = 0.75f))
                                     .testTag("orbit_room_share_btn")
-                                    .orbitPressScaleClickable(onClickLabel = "Share or manage") { showShareManageSheet = true }
+                                    .orbitPressScaleClickable(onClickLabel = "Share or manage") {
+                                        showReactionPicker = false
+                                        showShareManageSheet = true
+                                    }
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = "Share", tint = animTheme.textColor, modifier = Modifier.size(19.dp))
                             }
@@ -367,7 +410,10 @@ fun OrbitRoomScreen(
                                         .clip(CircleShape)
                                         .background(animTheme.cardBg.copy(alpha = 0.75f))
                                         .testTag("orbit_room_host_controls_btn")
-                                        .orbitPressScaleClickable(onClickLabel = "Host controls") { showHostControlsSheet = true }
+                                        .orbitPressScaleClickable(onClickLabel = "Host controls") {
+                                            showReactionPicker = false
+                                            showHostControlsSheet = true
+                                        }
                                 ) {
                                     Icon(Icons.Filled.Tune, contentDescription = "Host Controls", tint = animTheme.textColor, modifier = Modifier.size(19.dp))
                                 }
@@ -386,23 +432,35 @@ fun OrbitRoomScreen(
                                     label = if (waitingCount > 0) "Requests ($waitingCount)" else "Requests",
                                     theme = animTheme,
                                     highlight = waitingCount > 0,
-                                    onClick = { showRequestsSheet = true }
+                                    onClick = {
+                                        showReactionPicker = false
+                                        showRequestsSheet = true
+                                    }
                                 )
                                 OrbitHeaderPill(
                                     label = "Manage",
                                     theme = animTheme,
-                                    onClick = { showShareManageSheet = true }
+                                    onClick = {
+                                        showReactionPicker = false
+                                        showShareManageSheet = true
+                                    }
                                 )
                                 OrbitHeaderPill(
                                     label = "Theme",
                                     theme = animTheme,
-                                    onClick = { showThemePickerSheet = true }
+                                    onClick = {
+                                        showReactionPicker = false
+                                        showThemePickerSheet = true
+                                    }
                                 )
                                 OrbitHeaderPill(
                                     label = "End",
                                     theme = animTheme,
                                     danger = true,
-                                    onClick = { showEndConfirm = true }
+                                    onClick = {
+                                        showReactionPicker = false
+                                        showEndConfirm = true
+                                    }
                                 )
                             }
                         }
@@ -426,18 +484,22 @@ fun OrbitRoomScreen(
                                 modifier = Modifier.weight(1f),
                                 onClick = { controller.toggleMic() }
                             )
+                            val totalReactions = state.totalReactionsCount
                             OrbitActionCircle(
                                 icon = Icons.Filled.Favorite,
                                 label = "React",
                                 shortLabel = "React",
                                 theme = animTheme,
+                                active = showReactionPicker,
+                                badgeText = if (totalReactions > 0) formatOrbitCompactCount(totalReactions) else null,
                                 testTag = "orbit_action_react",
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     if (!room.allowReactions) {
+                                        showReactionPicker = false
                                         Toast.makeText(context, "Reactions are disabled by host", Toast.LENGTH_SHORT).show()
                                     } else {
-                                        showReactionPicker = true
+                                        showReactionPicker = !showReactionPicker
                                     }
                                 }
                             )
@@ -450,7 +512,10 @@ fun OrbitRoomScreen(
                                 active = state.isCommentsVisible,
                                 testTag = "orbit_action_comments",
                                 modifier = Modifier.weight(1f),
-                                onClick = { controller.toggleCommentsVisible() }
+                                onClick = {
+                                    showReactionPicker = false
+                                    controller.toggleCommentsVisible()
+                                }
                             )
                             OrbitActionCircle(
                                 icon = Icons.Filled.QueueMusic,
@@ -460,7 +525,10 @@ fun OrbitRoomScreen(
                                 badgeCount = if (isHost) suggestedCount else 0,
                                 testTag = "orbit_action_queue",
                                 modifier = Modifier.weight(1f),
-                                onClick = { showQueueSheet = true }
+                                onClick = {
+                                    showReactionPicker = false
+                                    showQueueSheet = true
+                                }
                             )
                             OrbitActionCircle(
                                 icon = Icons.Filled.AddLink,
@@ -469,7 +537,10 @@ fun OrbitRoomScreen(
                                 theme = animTheme,
                                 testTag = "orbit_action_change_media",
                                 modifier = Modifier.weight(1f),
-                                onClick = { showChangeMediaSheet = true }
+                                onClick = {
+                                    showReactionPicker = false
+                                    showChangeMediaSheet = true
+                                }
                             )
                             if (!isHost) {
                                 val handRaised = state.selfParticipant?.handRaised == true
@@ -502,9 +573,20 @@ fun OrbitRoomScreen(
                                 onParticipantClick = { p -> selectedParticipantSheet = p },
                                 modifier = Modifier.fillMaxWidth().align(Alignment.Center)
                             )
+                            if (isHost) {
+                                OrbitSuggestionsPill(
+                                    count = suggestedCount,
+                                    isActive = showSuggestionsPanel,
+                                    theme = animTheme,
+                                    onClick = { showSuggestionsPanel = !showSuggestionsPanel },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 12.dp, bottom = 2.dp)
+                                )
+                            }
                         }
 
-                        // Compact Synced Media Card
+                        // Edge-to-edge Synced Media Card (zero horizontal margin, square left/right corners)
                         OrbitMediaCard(
                             room = room,
                             currentItem = currentMediaItem,
@@ -513,14 +595,37 @@ fun OrbitRoomScreen(
                             computeExpectedPosition = { controller.computeExpectedPlaybackPosition(it) },
                             onTogglePlayPause = { controller.togglePlayPause() },
                             onSeek = { controller.seekTo(it) },
-                            onOpenChangeMedia = { showChangeMediaSheet = true },
+                            onOpenChangeMedia = {
+                                addMediaInitialTab = OrbitAddMediaTab.MUSIC_WATCH
+                                pendingMusicSearchQuery = ""
+                                showChangeMediaSheet = true
+                            },
                             hasPrevious = hasPreviousMedia,
                             hasNext = hasNextMedia,
                             onPrevious = { controller.playPreviousQueueItem() },
                             onNext = { controller.playNextQueueItem() },
+                            isAnySpeakerActive = isAnySpeakerActive,
+                            onMediaEnded = { endedId -> controller.autoAdvanceOnMediaEnded(endedId) },
+                            onReplayEmpty = {
+                                val lastPlayed = state.queue.lastOrNull { it.status == "played" }
+                                if (lastPlayed != null) controller.playQueueItem(lastPlayed)
+                                else Toast.makeText(context, "No previous media to replay", Toast.LENGTH_SHORT).show()
+                            },
+                            onFindOnYouTube = { query ->
+                                pendingMusicSearchQuery = query
+                                addMediaInitialTab = OrbitAddMediaTab.MUSIC_WATCH
+                                showChangeMediaSheet = true
+                            },
+                            postLookupResult = currentMediaItem?.let { item ->
+                                val pid = item.postId?.trim().orEmpty()
+                                if (pid.isNotBlank()) resolvedPostsCache["$pid::${currentUserId.ifBlank { "guest" }}"] else null
+                            },
+                            onRequestResolvePost = { item, force -> controller.ensurePostResolved(item, forceRefresh = force) },
+                            onMediaIndexChanged = { idx -> controller.syncCurrentMediaIndex(idx) },
+                            onOpenViewPost = { postId -> onOpenPostDetail(postId) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(vertical = 4.dp)
                         )
                     }
 
@@ -633,8 +738,27 @@ fun OrbitRoomScreen(
                     }
                 }
 
-                // ---- Bottom 25% Comments Overlay ----
-                if (state.isCommentsVisible) {
+                // ---- Bottom 25% Comments Overlay (or Host Members Suggestions Panel) ----
+                if (isHost && showSuggestionsPanel) {
+                    val suggestedItems = remember(state.queue) {
+                        state.queue.filter { it.status.equals("suggested", true) }
+                            .sortedByDescending { parseOrbitIsoMs(it.createdAt) }
+                    }
+                    OrbitMembersSuggestionsPanel(
+                        suggestions = suggestedItems,
+                        profileCache = state.profileCache,
+                        theme = animTheme,
+                        onAcceptPlayNow = { controller.acceptSuggestion(it, playNow = true) },
+                        onAcceptAddToQueue = { controller.acceptSuggestion(it, playNow = false) },
+                        onDecline = { controller.declineSuggestion(it) },
+                        onClearAll = { controller.clearAllSuggestions() },
+                        onClose = { showSuggestionsPanel = false },
+                        modifier = Modifier
+                            .weight(0.25f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                } else if (state.isCommentsVisible) {
                     OrbitCommentsOverlay(
                         theme = animTheme,
                         comments = comments,
@@ -649,6 +773,11 @@ fun OrbitRoomScreen(
                         onLoadOlder = { controller.loadOlderComments() },
                         onSendComment = { controller.sendComment(it) },
                         onToggleLike = { controller.toggleCommentLike(it) },
+                        onLongPressLike = { commentId ->
+                            val matchingLikes = state.commentLikes.filter { it.commentEventId == commentId }
+                            controller.ensureCommentLikeProfilesLoaded(matchingLikes)
+                            whoLikedCommentId = commentId
+                        },
                         modifier = Modifier
                             .weight(0.25f)
                             .fillMaxWidth()
@@ -656,49 +785,111 @@ fun OrbitRoomScreen(
                 }
             }
 
-            // Reaction Picker Popup
-            if (showReactionPicker) {
+            // Telegram-style Floating Reaction Stream (non-blocking, rises above bottom right away from hearts)
+            OrbitFloatingReactionStream(
+                items = state.floatingReactions,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = 16.dp,
+                        bottom = if (state.isCommentsVisible) 76.dp else 28.dp
+                    )
+                    .width(96.dp)
+                    .height(250.dp)
+            )
+
+            // Honest unsent/offline reactions retry chip (only shown if queued taps failed to sync)
+            if (state.pendingReactionQueueCount > 0 && state.reactionSyncError != null && !showReactionPicker) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xEE24103F),
+                    border = BorderStroke(1.dp, animTheme.danger.copy(alpha = 0.7f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = 14.dp,
+                            bottom = if (state.isCommentsVisible) 186.dp else 28.dp
+                        )
+                        .testTag("orbit_reaction_retry_chip")
+                        .orbitPressScaleClickable(onClickLabel = "Retry unsent reactions") {
+                            controller.retryFailedReactions()
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, tint = animTheme.danger, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "${state.pendingReactionQueueCount} unsent · Retry",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            // Floating Temporary Live Reaction Popup Overlay (toggled ONLY by top React icon, never shifts comments)
+            if (showReactionPicker && room.allowReactions) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .clickable { showReactionPicker = false }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showReactionPicker = false }
+                        )
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xF524103F),
-                        border = BorderStroke(1.dp, animTheme.glowColor.copy(alpha = 0.5f)),
+                    OrbitLiveReactionPopup(
+                        theme = animTheme,
+                        countsByType = state.reactionCountsByType,
+                        pendingUnsentCount = state.pendingReactionQueueCount,
+                        syncError = state.reactionSyncError,
+                        onTapReaction = { spec -> controller.tapReaction(spec.key) },
+                        onLongPressReaction = { spec ->
+                            val matching = state.reactionRows.filter { it.reaction.equals(spec.key, true) }
+                            controller.ensureReactionProfilesLoaded(matching)
+                            whoReactedType = spec
+                        },
+                        onRetryUnsent = { controller.retryFailedReactions() },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 120.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                        ) {
-                            listOf(
-                                Triple("heart", Icons.Filled.Favorite, Color(0xFFFB7185)),
-                                Triple("fire", Icons.Filled.LocalFireDepartment, Color(0xFFF97316)),
-                                Triple("laugh", Icons.Filled.SentimentVerySatisfied, Color(0xFFFBBF24)),
-                                Triple("clap", Icons.Filled.ThumbUp, Color(0xFFA78BFA))
-                            ).forEach { (key, ic, tint) ->
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.1f))
-                                        .orbitPressScaleClickable(onClickLabel = "React $key") {
-                                            controller.sendReaction(key)
-                                            showReactionPicker = false
-                                        }
-                                ) {
-                                    Icon(ic, contentDescription = key, tint = tint, modifier = Modifier.size(24.dp))
-                                }
-                            }
-                        }
-                    }
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                bottom = if (state.isCommentsVisible) 186.dp else 80.dp
+                            )
+                    )
                 }
+            }
+
+            // Long-press "Who reacted" sheet
+            whoReactedType?.let { targetType ->
+                OrbitWhoReactedSheet(
+                    reactionType = targetType,
+                    reactionRows = state.reactionRows,
+                    optimisticSelfPending = state.localOptimisticReactions[targetType.key] ?: 0,
+                    currentUserId = currentUserId,
+                    currentUserName = state.profileCache[currentUserId]?.displayName ?: "You",
+                    currentUserAvatar = state.profileCache[currentUserId]?.avatarUrl.orEmpty(),
+                    profiles = state.profileCache,
+                    theme = animTheme,
+                    onDismiss = { whoReactedType = null }
+                )
+            }
+
+            // Long-press comment heart "Liked by" sheet
+            whoLikedCommentId?.let { commentId ->
+                OrbitCommentLikesSheet(
+                    commentLikes = state.commentLikes.filter { it.commentEventId == commentId },
+                    currentUserId = currentUserId,
+                    profiles = state.profileCache,
+                    theme = animTheme,
+                    onDismiss = { whoLikedCommentId = null }
+                )
             }
 
             // Theme Picker Halfway Sheet (host only live switch; non-host blocked w/ toast)
@@ -723,13 +914,14 @@ fun OrbitRoomScreen(
                 )
             }
 
-            // Unified Halfway/Full Add Media Sheet (Gallery default + Paste Link)
+            // Unified Halfway/Full Add Media Sheet (Gallery | Music / Watch | Paste Link)
             if (showChangeMediaSheet) {
                 OrbitAddMediaSheet(
                     theme = animTheme,
-                    initialTab = OrbitAddMediaTab.GALLERY,
+                    initialTab = addMediaInitialTab,
                     isCreateMode = false,
                     isLoggedIn = currentUserId.isNotBlank(),
+                    currentUserId = currentUserId,
                     canControl = canControlMedia,
                     guestsCanSuggest = room.guestsCanSuggest,
                     selectedItems = pendingPickerSelection,
@@ -763,7 +955,56 @@ fun OrbitRoomScreen(
                         controller.suggestOrQueueMedia(meta, note)
                         showChangeMediaSheet = false
                     },
-                    onDismiss = { showChangeMediaSheet = false }
+                    trendingMedia = trendingMedia,
+                    recentMedia = recentMedia,
+                    userLibrary = userLibrary,
+                    isLoadingDiscovery = isLoadingDiscovery,
+                    isUploadingAudio = isUploadingAudio,
+                    audioUploadProgress = audioUploadProgress,
+                    audioUploadError = audioUploadError,
+                    audioUploadItem = audioUploadItem,
+                    initialMusicSearchQuery = pendingMusicSearchQuery,
+                    onRequestDiscoveryRefresh = { controller.loadMusicDiscoveryData() },
+                    onAddMultipleMedia = { items, playFirst ->
+                        controller.addMultipleMediaToQueueOrSuggest(items, playFirstIfHost = playFirst)
+                        if (playFirst) showChangeMediaSheet = false
+                    },
+                    onSaveToLibrary = { controller.saveToLibrary(it) },
+                    onDeleteFromLibrary = { controller.deleteFromLibrary(it) },
+                    onOpenAudioPicker = { showAudioPickerSheet = true },
+                    onCancelAudioUpload = { controller.cancelAudioUpload() },
+                    onRetryAudioUpload = {
+                        audioUploadItem?.let { item ->
+                            controller.uploadAndCommitAudio(item, playNow = canControlMedia)
+                        }
+                    },
+                    onDismissAudioUploadState = { controller.clearAudioUploadState() },
+                    onDismiss = {
+                        pendingMusicSearchQuery = ""
+                        addMediaInitialTab = OrbitAddMediaTab.GALLERY
+                        showChangeMediaSheet = false
+                    }
+                )
+            }
+
+            // In-App Audio Upload Picker Sheet (draggable halfway/full, max 25 MB)
+            if (showAudioPickerSheet) {
+                OrbitInAppAudioPickerSheet(
+                    theme = animTheme,
+                    canControl = canControlMedia,
+                    isUploading = isUploadingAudio,
+                    uploadProgress = audioUploadProgress,
+                    uploadError = audioUploadError,
+                    onUploadAudio = { item, playNow ->
+                        controller.uploadAndCommitAudio(item, playNow = playNow) { ok ->
+                            if (ok) {
+                                showAudioPickerSheet = false
+                                showChangeMediaSheet = false
+                            }
+                        }
+                    },
+                    onCancelUpload = { controller.cancelAudioUpload() },
+                    onDismiss = { showAudioPickerSheet = false }
                 )
             }
 
@@ -982,10 +1223,14 @@ private fun OrbitActionCircle(
     theme: OrbitThemeSpec,
     active: Boolean = false,
     badgeCount: Int = 0,
+    badgeText: String? = null,
     testTag: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val resolvedBadge = badgeText?.takeIf { it.isNotBlank() }
+        ?: if (badgeCount > 0) (if (badgeCount > 99) "99+" else badgeCount.toString()) else null
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -996,7 +1241,9 @@ private fun OrbitActionCircle(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(34.dp)
+            modifier = Modifier
+                .width(50.dp)
+                .height(36.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -1013,16 +1260,25 @@ private fun OrbitActionCircle(
                     modifier = Modifier.size(16.dp)
                 )
             }
-            if (badgeCount > 0) {
+            if (resolvedBadge != null) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(15.dp)
-                        .clip(CircleShape)
-                        .background(theme.danger)
+                        .defaultMinSize(minWidth = 17.dp, minHeight = 16.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(theme.primary)
+                        .border(1.dp, theme.bgTop.copy(alpha = 0.9f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
-                    Text(if (badgeCount > 9) "9+" else badgeCount.toString(), color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = resolvedBadge,
+                        color = Color.White,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -1100,8 +1356,8 @@ private fun OrbitQueueSheet(
             if (currentItem != null) {
                 Surface(shape = RoundedCornerShape(18.dp), color = Color(0x664C1D95), border = BorderStroke(1.dp, theme.glowColor.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        val nowTitle = formatOrbitMediaDisplayTitle(currentItem.title, currentItem.source, currentItem.url)
-                        val isCurrentImage = currentItem.source.equals("image", true)
+                        val nowTitle = formatOrbitMediaDisplayTitle(currentItem.title, currentItem.source, currentItem.safeUrl)
+                        val isCurrentImage = currentItem.source.equals("image", true) || (currentItem.isMegaChatPost && currentItem.postMediaType == "image")
                         Text(if (isCurrentImage) "NOW SHOWING" else "NOW PLAYING", color = theme.glowColor, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(nowTitle, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1136,9 +1392,9 @@ private fun OrbitQueueSheet(
                                 OrbitQueueThumb(item = item, theme = theme)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(formatOrbitMediaDisplayTitle(item.title, item.source, item.url), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(formatOrbitMediaDisplayTitle(item.title, item.source, item.safeUrl), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val durLabel = item.durationSeconds?.takeIf { it > 0.0 }?.let { " · ${formatOrbitDuration(it.toLong())}" }.orEmpty()
-                                    Text("${orbitQueueSourceDisplay(item.source, item.url)}$durLabel", color = Color(0xFFC4B5FD), fontSize = 12.sp)
+                                    Text("${orbitQueueSourceDisplay(item.source, item.safeUrl)}$durLabel", color = Color(0xFFC4B5FD), fontSize = 12.sp)
                                 }
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.size(36.dp).clip(CircleShape).background(theme.primary).orbitPressScaleClickable { onApproveSuggested(item) }) {
                                     Icon(Icons.Filled.Check, contentDescription = "Approve", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1165,9 +1421,9 @@ private fun OrbitQueueSheet(
                                 OrbitQueueThumb(item = item, theme = theme)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(formatOrbitMediaDisplayTitle(item.title, item.source, item.url), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(formatOrbitMediaDisplayTitle(item.title, item.source, item.safeUrl), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val durLabel = item.durationSeconds?.takeIf { it > 0.0 }?.let { " · ${formatOrbitDuration(it.toLong())}" }.orEmpty()
-                                    Text("${orbitQueueSourceDisplay(item.source, item.url)}$durLabel", color = Color(0xFFC4B5FD), fontSize = 12.sp)
+                                    Text("${orbitQueueSourceDisplay(item.source, item.safeUrl)}$durLabel", color = Color(0xFFC4B5FD), fontSize = 12.sp)
                                 }
                                 if (canControl) {
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.size(34.dp).clickable { onMoveItem(item.id, -1) }) {
@@ -1207,11 +1463,11 @@ private fun OrbitQueueSheet(
 @Composable
 private fun OrbitQueueThumb(item: OrbitQueueItem, theme: OrbitThemeSpec) {
     val thumb = item.thumbnailUrl?.takeIf { it.isNotBlank() }
-        ?: if (item.source.equals("image", true)) item.url.takeIf { it.isNotBlank() } else null
+        ?: if (item.source.equals("image", true)) item.safeUrl.takeIf { it.isNotBlank() } else null
     if (!thumb.isNullOrBlank()) {
         AsyncImage(
             model = thumb,
-            contentDescription = item.title,
+            contentDescription = item.safeTitle,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(44.dp)
@@ -1647,3 +1903,381 @@ private fun OrbitSheetToastBanner(
         }
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OrbitLiveReactionPopup(
+    theme: OrbitThemeSpec,
+    countsByType: Map<String, Int>,
+    pendingUnsentCount: Int,
+    syncError: String?,
+    onTapReaction: (OrbitReactionType) -> Unit,
+    onLongPressReaction: (OrbitReactionType) -> Unit,
+    onRetryUnsent: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+    ) {
+        if (pendingUnsentCount > 0 && syncError != null) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xF524103F),
+                border = BorderStroke(1.dp, theme.danger.copy(alpha = 0.7f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .orbitPressScaleClickable(onClickLabel = "Retry unsent reactions") { onRetryUnsent() }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = theme.danger, modifier = Modifier.size(13.dp))
+                    Text(
+                        text = "$pendingUnsentCount reaction${if (pendingUnsentCount == 1) "" else "s"} pending · Tap to retry",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = if (theme.isLight) Color(0xF7FFFFFF) else Color(0xF5220F3A),
+            border = BorderStroke(1.dp, theme.glowColor.copy(alpha = 0.55f)),
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .testTag("orbit_reaction_popup")
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                OrbitReactionType.ALL.forEach { spec ->
+                    val count = countsByType[spec.key] ?: 0
+                    var pulseTick by remember { mutableIntStateOf(0) }
+                    val popScale = remember { Animatable(1f) }
+                    LaunchedEffect(pulseTick) {
+                        if (pulseTick > 0) {
+                            popScale.snapTo(1.24f)
+                            popScale.animateTo(
+                                targetValue = 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
+                        }
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .widthIn(min = 48.dp)
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(theme.primary.copy(alpha = if (count > 0) 0.14f else 0.06f))
+                            .testTag("orbit_reaction_pill_${spec.key}")
+                            .combinedClickable(
+                                onClickLabel = "Send ${spec.label} reaction",
+                                onLongClickLabel = "See who reacted with ${spec.label}",
+                                onClick = {
+                                    pulseTick++
+                                    onTapReaction(spec)
+                                },
+                                onLongClick = { onLongPressReaction(spec) }
+                            )
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = spec.emoji,
+                            fontSize = 20.sp,
+                            modifier = Modifier.scale(popScale.value)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = formatOrbitCompactCount(count),
+                            color = if (count > 0) theme.textColor else theme.mutedColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrbitFloatingReactionStream(
+    items: List<OrbitFloatingReaction>,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier) {
+        items.forEach { item ->
+            OrbitFloatingEmojiBubble(item = item, modifier = Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+@Composable
+private fun OrbitFloatingEmojiBubble(
+    item: OrbitFloatingReaction,
+    modifier: Modifier = Modifier
+) {
+    val progress = remember(item.id) { Animatable(0f) }
+    var visible by remember(item.id) { mutableStateOf(false) }
+
+    LaunchedEffect(item.id) {
+        if (item.delayMs > 0L) delay(item.delayMs)
+        visible = true
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 2100, easing = LinearEasing)
+        )
+        visible = false
+    }
+
+    if (visible) {
+        val p = progress.value
+        val spec = OrbitReactionType.fromKey(item.reactionKey) ?: OrbitReactionType.LOVE
+        val baseX = (item.horizontalBias - 0.5f) * 44f
+        val sway = sin(p * 6.28318f + item.horizontalBias * 4f) * 10f
+        val offsetX = baseX + sway
+        val offsetY = -210f * FastOutSlowInEasing.transform(p)
+        val alpha = when {
+            p < 0.1f -> p / 0.1f
+            p > 0.72f -> ((1f - p) / 0.28f).coerceIn(0f, 1f)
+            else -> 1f
+        }
+        val scale = when {
+            p < 0.16f -> 0.55f + (p / 0.16f) * 0.65f
+            p < 0.3f -> 1.20f - ((p - 0.16f) / 0.14f) * 0.22f
+            else -> 0.98f
+        }
+        Text(
+            text = spec.emoji,
+            fontSize = 24.sp,
+            modifier = modifier
+                .offset(x = offsetX.dp, y = offsetY.dp)
+                .scale(scale)
+                .alpha(alpha)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OrbitWhoReactedSheet(
+    reactionType: OrbitReactionType,
+    reactionRows: List<OrbitReactionRow>,
+    optimisticSelfPending: Int,
+    currentUserId: String,
+    currentUserName: String,
+    currentUserAvatar: String,
+    profiles: Map<String, OrbitParticipantProfileLite>,
+    theme: OrbitThemeSpec,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    data class ReactorItem(
+        val key: String,
+        val displayName: String,
+        val avatarUrl: String,
+        val isGuest: Boolean,
+        val count: Int
+    )
+
+    val matchingRows = remember(reactionRows, reactionType.key, optimisticSelfPending, currentUserId, profiles) {
+        val grouped = linkedMapOf<String, ReactorItem>()
+        reactionRows
+            .filter { it.reaction.equals(reactionType.key, ignoreCase = true) && it.tapCount > 0 }
+            .forEach { row ->
+                val uid = row.userId?.takeIf { it.isNotBlank() }
+                val gid = row.guestId?.takeIf { it.isNotBlank() }
+                val actorKey = when {
+                    uid != null -> "u:$uid"
+                    gid != null -> "g:$gid"
+                    else -> "row:${row.id}"
+                }
+                val prof = uid?.let { profiles[it] }
+                val name = when {
+                    uid != null && uid == currentUserId -> prof?.displayName ?: currentUserName
+                    uid != null -> prof?.displayName ?: "Member"
+                    else -> row.guestName?.trim()?.takeIf { it.isNotBlank() } ?: "Guest"
+                }
+                val avatar = prof?.avatarUrl.orEmpty().ifBlank {
+                    if (uid != null && uid == currentUserId) currentUserAvatar else ""
+                }
+                val prev = grouped[actorKey]
+                grouped[actorKey] = ReactorItem(
+                    key = actorKey,
+                    displayName = name,
+                    avatarUrl = avatar,
+                    isGuest = uid == null,
+                    count = (prev?.count ?: 0) + row.tapCount
+                )
+            }
+        if (optimisticSelfPending > 0 && currentUserId.isNotBlank()) {
+            val selfKey = "u:$currentUserId"
+            val prev = grouped[selfKey]
+            val prof = profiles[currentUserId]
+            grouped[selfKey] = ReactorItem(
+                key = selfKey,
+                displayName = prof?.displayName ?: currentUserName,
+                avatarUrl = prof?.avatarUrl ?: currentUserAvatar,
+                isGuest = false,
+                count = (prev?.count ?: 0) + optimisticSelfPending
+            )
+        }
+        grouped.values.sortedByDescending { it.count }
+    }
+    val total = remember(matchingRows) { matchingRows.sumOf { it.count } }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xF524103F),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(reactionType.emoji, fontSize = 24.sp)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("${reactionType.label} reactions", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${formatOrbitCompactCount(total)} total from ${matchingRows.size} ${if (matchingRows.size == 1) "person" else "people"}", color = Color(0xFFC4B5FD), fontSize = 12.5.sp)
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            if (matchingRows.isEmpty()) {
+                Text(
+                    text = "No ${reactionType.label.lowercase()} reactions yet.",
+                    color = Color(0xFFA78BFA),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(vertical = 18.dp)
+                )
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                ) {
+                    items(matchingRows, key = { it.key }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                OrbitSmallAvatar(url = item.avatarUrl, name = item.displayName, sizeDp = 36, accent = theme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.displayName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (item.isGuest) {
+                                        Text("Guest", color = Color(0xFFC4B5FD), fontSize = 11.5.sp)
+                                    }
+                                }
+                                Surface(shape = RoundedCornerShape(999.dp), color = theme.primary.copy(alpha = 0.25f)) {
+                                    Text(
+                                        text = "${reactionType.emoji} ${formatOrbitCompactCount(item.count)}",
+                                        color = Color.White,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OrbitCommentLikesSheet(
+    commentLikes: List<OrbitCommentLike>,
+    currentUserId: String,
+    profiles: Map<String, OrbitParticipantProfileLite>,
+    theme: OrbitThemeSpec,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xF524103F),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+        ) {
+            Text(
+                text = "Liked by (${formatOrbitCompactCount(commentLikes.size)})",
+                color = Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            if (commentLikes.isEmpty()) {
+                Text("No likes on this comment yet.", color = Color(0xFFA78BFA), fontSize = 14.sp, modifier = Modifier.padding(vertical = 18.dp))
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 20.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)
+                ) {
+                    items(commentLikes, key = { it.id.ifBlank { "${it.userId}_${it.guestId}" } }) { like ->
+                        val prof = like.userId?.let { profiles[it] }
+                        val label = when {
+                            like.userId != null && like.userId == currentUserId -> prof?.displayName ?: "You"
+                            like.userId != null -> prof?.displayName ?: "Member"
+                            else -> "Guest"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                OrbitSmallAvatar(url = prof?.avatarUrl.orEmpty(), name = label, sizeDp = 34, accent = theme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                Icon(Icons.Filled.Favorite, contentDescription = null, tint = theme.primary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

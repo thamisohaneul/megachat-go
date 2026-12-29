@@ -15,6 +15,9 @@ import com.example.ui.components.CreateCustomFolderSheet
 import com.example.ui.components.EditFolderDialog
 import com.example.ui.components.DeleteFolderConfirmationDialog
 import com.example.ui.components.OrganizeChatIntoFoldersDialog
+import com.example.orbit.components.OrbitRingAnchorRegistry
+import com.example.orbit.components.OrbitRingSurfacePriority
+import com.example.orbit.components.orbitLiveRingAnchor
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -111,6 +114,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import coil.compose.AsyncImage
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -319,6 +324,13 @@ fun ChatsScreen(
     onClaimBadge: ((com.example.network.BadgeCatalogItem) -> Unit)? = null,
     onOpenStreakSettings: (() -> Unit)? = null,
     claimableBadgeForStreak: ((Int) -> com.example.network.BadgeCatalogItem?)? = null,
+    ongoingPrivateOrbits: List<com.example.orbit.OrbitLivePrivateEntry> = emptyList(),
+    ongoingPrivateOrbitsByPeerId: Map<String, List<com.example.orbit.OrbitLivePrivateEntry>> = emptyMap(),
+    hasSeenOrbitRingBubble: Boolean = true,
+    isAppForegrounded: Boolean = true,
+    isInsideOrbitRoom: Boolean = false,
+    onMarkOrbitRingBubbleSeen: () -> Unit = {},
+    onGoToOngoingOrbit: (peerEntries: List<com.example.orbit.OrbitLivePrivateEntry>, peerName: String, isLocked: Boolean) -> Unit = { _, _, _ -> },
     onDisposeCleanup: () -> Unit = {}
 ) {
     DisposableEffect(Unit) {
@@ -480,6 +492,13 @@ fun ChatsScreen(
             onOpenStreakSettings = onOpenStreakSettings,
             onOpenOrbitChooser = onOpenOrbitChooser,
             claimableBadgeForStreak = claimableBadgeForStreak,
+            ongoingPrivateOrbits = ongoingPrivateOrbits,
+            ongoingPrivateOrbitsByPeerId = ongoingPrivateOrbitsByPeerId,
+            hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+            isAppForegrounded = isAppForegrounded,
+            isInsideOrbitRoom = isInsideOrbitRoom,
+            onMarkOrbitRingBubbleSeen = onMarkOrbitRingBubbleSeen,
+            onGoToOngoingOrbit = onGoToOngoingOrbit,
             onOpenCreateStory = {
                 if (onOpenCreateStoryScreen != null) {
                     onOpenCreateStoryScreen()
@@ -587,6 +606,13 @@ private fun ChatsScreenContent(
     onClaimBadge: ((com.example.network.BadgeCatalogItem) -> Unit)? = null,
     onOpenStreakSettings: (() -> Unit)? = null,
     claimableBadgeForStreak: ((Int) -> com.example.network.BadgeCatalogItem?)? = null,
+    ongoingPrivateOrbits: List<com.example.orbit.OrbitLivePrivateEntry> = emptyList(),
+    ongoingPrivateOrbitsByPeerId: Map<String, List<com.example.orbit.OrbitLivePrivateEntry>> = emptyMap(),
+    hasSeenOrbitRingBubble: Boolean = true,
+    isAppForegrounded: Boolean = true,
+    isInsideOrbitRoom: Boolean = false,
+    onMarkOrbitRingBubbleSeen: () -> Unit = {},
+    onGoToOngoingOrbit: (peerEntries: List<com.example.orbit.OrbitLivePrivateEntry>, peerName: String, isLocked: Boolean) -> Unit = { _, _, _ -> },
     onOpenCreateStory: () -> Unit
 ) {
     val context = LocalContext.current
@@ -597,8 +623,15 @@ private fun ChatsScreenContent(
     var showCreateMasterPinDialog by remember { mutableStateOf(false) }
     var pendingUnlockChat by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var pendingUnlockPeerId by remember { mutableStateOf("") }
-    var unlockActionMode by remember { mutableStateOf("open") } // "open", "disable_lock", or "open_story"
+    var unlockActionMode by remember { mutableStateOf("open") } // "open", "disable_lock", "open_story", or "open_orbit"
     var pendingStoryAfterUnlock by remember { mutableStateOf<StoryEntity?>(null) }
+    var pendingOrbitEntriesAfterUnlock by remember { mutableStateOf<List<com.example.orbit.OrbitLivePrivateEntry>>(emptyList()) }
+    var pendingOrbitPeerNameAfterUnlock by remember { mutableStateOf("") }
+    var pendingOrbitAndStoryChoice by remember {
+        mutableStateOf<Triple<String, StoryEntity?, List<com.example.orbit.OrbitLivePrivateEntry>>?>(null)
+    }
+    val orbitRingAnchorRegistry = remember { OrbitRingAnchorRegistry() }
+    var chatsViewportWindowRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showForgotPinSheet by remember { mutableStateOf(false) }
     var pendingDeleteChatTarget by remember { mutableStateOf<ChatThreadEntity?>(null) }
     var searchMaskedOverride by remember { mutableStateOf(false) }
@@ -839,6 +872,81 @@ private fun ChatsScreenContent(
         }
     }
 
+    val openOrbitOrStoryRingWithLockCheck: (
+        peerIdHint: String,
+        peerName: String,
+        targetChatHint: ChatThreadEntity?,
+        story: StoryEntity?,
+        orbitEntries: List<com.example.orbit.OrbitLivePrivateEntry>
+    ) -> Unit = { peerIdHint, peerName, targetChatHint, story, orbitEntries ->
+        val resolvedChat = targetChatHint
+            ?: visibleBaseChats.firstOrNull {
+                val pid = resolvePeerIdForChat(it)
+                peerIdHint.isNotBlank() && pid.equals(peerIdHint, ignoreCase = true)
+            }
+            ?: chats.firstOrNull {
+                val pid = resolvePeerIdForChat(it)
+                peerIdHint.isNotBlank() && pid.equals(peerIdHint, ignoreCase = true)
+            }
+        val effectivePeerId = peerIdHint.ifBlank { resolvedChat?.let(resolvePeerIdForChat).orEmpty() }
+        val isLocked = (effectivePeerId.isNotBlank() && effectivePeerId in lockedPeerIdSet) ||
+            (resolvedChat != null && lockedChatPins.containsKey(resolvedChat.id))
+        val dispatch: () -> Unit = {
+            if (story != null && orbitEntries.isNotEmpty()) {
+                onMarkOrbitRingBubbleSeen()
+                pendingOrbitAndStoryChoice = Triple(peerName, story, orbitEntries)
+            } else if (orbitEntries.isNotEmpty()) {
+                onMarkOrbitRingBubbleSeen()
+                onGoToOngoingOrbit(orbitEntries, peerName, false)
+            } else if (story != null) {
+                onStoryClick(story)
+            } else if (resolvedChat != null) {
+                onChatClick(resolvedChat.id)
+            }
+        }
+        if (!isLocked || isPeerUnlockedWithTimeout(effectivePeerId)) {
+            dispatch()
+        } else {
+            val unlockTarget = resolvedChat ?: ChatThreadEntity(
+                id = "chat_$effectivePeerId",
+                name = peerName.ifBlank { "Locked chat" },
+                handle = "",
+                avatarResName = "",
+                lastMessagePreview = "",
+                timestampText = "",
+                unreadCount = 0
+            )
+            unlockActionMode = "open_orbit"
+            pendingStoryAfterUnlock = story
+            pendingOrbitEntriesAfterUnlock = orbitEntries
+            pendingOrbitPeerNameAfterUnlock = peerName
+            pendingUnlockPeerId = effectivePeerId
+            val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                .firstOrNull()
+            if (fragAct != null &&
+                com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+            ) {
+                com.example.network.BiometricUnlockHelper.showPrompt(
+                    activity = fragAct,
+                    title = "Unlock chat",
+                    subtitle = "Verify to access ${unlockTarget.name}",
+                    onSuccess = {
+                        onMarkPeerUnlocked?.invoke(effectivePeerId)
+                        pendingStoryAfterUnlock = null
+                        pendingOrbitEntriesAfterUnlock = emptyList()
+                        pendingOrbitPeerNameAfterUnlock = ""
+                        dispatch()
+                    },
+                    onFallbackToPin = { pendingUnlockChat = unlockTarget }
+                )
+            } else {
+                pendingUnlockChat = unlockTarget
+            }
+        }
+    }
+
     val startLockOrUnlockFromMenu: (ChatThreadEntity) -> Unit = { targetChat ->
         val peerId = resolvePeerIdForChat(targetChat)
         val isLocked = peerId in lockedPeerIdSet || lockedChatPins.containsKey(targetChat.id)
@@ -937,6 +1045,11 @@ private fun ChatsScreenContent(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    chatsViewportWindowRect = coords.boundsInWindow()
+                }
+            }
             .testTag("chats_screen")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -1153,8 +1266,16 @@ private fun ChatsScreenContent(
                 followerIds = followerIds,
                 followsPairs = followsPairs,
                 userProfile = userProfile,
+                isDataSaverEnabled = isDataSaverEnabled,
+                ongoingPrivateOrbitsByPeerId = ongoingPrivateOrbitsByPeerId,
+                orbitRingAnchorRegistry = orbitRingAnchorRegistry,
+                lockedPeerIdSet = lockedPeerIdSet,
+                resolvePeerIdForChat = resolvePeerIdForChat,
                 onOpenCreateStory = onOpenCreateStory,
                 onStoryClick = { story -> openStoryWithLockCheck(story, null, "") },
+                onOrbitOrStoryRingTap = { peerIdHint, peerName, targetChat, story, orbitEntries ->
+                    openOrbitOrStoryRingWithLockCheck(peerIdHint, peerName, targetChat, story, orbitEntries)
+                },
                 onChatClick = { clickedId ->
                     val target = visibleBaseChats.firstOrNull { it.id == clickedId }
                         ?: chats.firstOrNull { it.id == clickedId }
@@ -1181,6 +1302,9 @@ private fun ChatsScreenContent(
                 stories = stories,
                 peeps = peeps,
                 userProfile = userProfile,
+                isDataSaverEnabled = isDataSaverEnabled,
+                ongoingPrivateOrbitsByPeerId = ongoingPrivateOrbitsByPeerId,
+                orbitRingAnchorRegistry = orbitRingAnchorRegistry,
                 typingByChat = typingByChat,
                 isDarkMode = isDarkMode,
                 lockedChatPins = effectiveLockedIds,
@@ -1215,6 +1339,9 @@ private fun ChatsScreenContent(
                     }
                 },
                 onStoryClick = { story -> openStoryWithLockCheck(story, null, "") },
+                onOrbitOrStoryRingTap = { peerIdHint, peerName, targetChat, story, orbitEntries ->
+                    openOrbitOrStoryRingWithLockCheck(peerIdHint, peerName, targetChat, story, orbitEntries)
+                },
                 onShowContextMenuChange = { showContextMenuFor = it },
                 onAssignFolder = { chatNeedingFolderAssignment = it },
                 onViewDetail = { target ->
@@ -1306,6 +1433,90 @@ private fun ChatsScreenContent(
                 isDarkMode = isDarkMode,
                 onChatClick = onChatClick
             )
+        }
+
+        val visibleForBubbleOrbits = remember(ongoingPrivateOrbits, hiddenPeerIdSet, isHiddenChatsRevealed) {
+            if (isHiddenChatsRevealed) ongoingPrivateOrbits
+            else ongoingPrivateOrbits.filter { it.peerUserId.lowercase() !in hiddenPeerIdSet }
+        }
+        val canShowChatsOrbitBubble = !hasSeenOrbitRingBubble &&
+            isAppForegrounded &&
+            !isInsideOrbitRoom &&
+            visibleForBubbleOrbits.isNotEmpty() &&
+            viewingDetailChat == null &&
+            pendingUnlockChat == null &&
+            showLockChatFullScreenFor == null &&
+            !showRequestsSheet &&
+            !showCreateGroupFullScreen &&
+            !showCreateGroupDialog &&
+            pendingOrbitAndStoryChoice == null
+        if (canShowChatsOrbitBubble) {
+            val bestTarget = orbitRingAnchorRegistry.pickBestVisibleTarget(chatsViewportWindowRect)
+            val firstVisibleOrbit = visibleForBubbleOrbits.firstOrNull()
+            val fallbackPeerName = firstVisibleOrbit?.peerName?.ifBlank { "Friend" } ?: "Friend"
+            val fallbackHasBoth = remember(firstVisibleOrbit, stories) {
+                if (firstVisibleOrbit == null) false
+                else {
+                    val nowMs = System.currentTimeMillis()
+                    stories.any { st ->
+                        st.isActive &&
+                            !com.example.data.isStoryExpired(st.expiresAt, nowMs) &&
+                            st.userId.removePrefix("peep_").equals(firstVisibleOrbit.peerUserId, ignoreCase = true)
+                    }
+                }
+            }
+            com.example.orbit.components.OrbitFirstTimeLearningBubbleHost(
+                visible = true,
+                target = bestTarget,
+                fallbackPeerName = fallbackPeerName,
+                fallbackHasStoryAndOrbit = fallbackHasBoth,
+                isDarkMode = isDarkMode,
+                isDataSaverEnabled = isDataSaverEnabled,
+                containerWindowRect = chatsViewportWindowRect,
+                bottomInsetForFallback = 86.dp,
+                onDismissMarkSeen = onMarkOrbitRingBubbleSeen,
+                onTapTarget = { tapped ->
+                    if (tapped != null) {
+                        val nowMs = System.currentTimeMillis()
+                        val targetStory = stories.firstOrNull { st ->
+                            st.isActive &&
+                                !com.example.data.isStoryExpired(st.expiresAt, nowMs) &&
+                                st.userId.removePrefix("peep_").equals(tapped.peerUserId, ignoreCase = true)
+                        }
+                        openOrbitOrStoryRingWithLockCheck(
+                            tapped.peerUserId,
+                            tapped.displayName,
+                            null,
+                            targetStory,
+                            tapped.entries
+                        )
+                    } else if (firstVisibleOrbit != null) {
+                        val targetEntries = ongoingPrivateOrbitsByPeerId[firstVisibleOrbit.peerUserId.lowercase()]
+                            ?: listOf(firstVisibleOrbit)
+                        openOrbitOrStoryRingWithLockCheck(
+                            firstVisibleOrbit.peerUserId,
+                            fallbackPeerName,
+                            null,
+                            null,
+                            targetEntries
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    pendingOrbitAndStoryChoice?.let { (peerName, storyOpt, orbitEntries) ->
+        if (storyOpt != null && orbitEntries.isNotEmpty()) {
+            com.example.orbit.components.OrbitStoryAndRoomChooserSheet(
+                peerName = peerName,
+                isDarkMode = isDarkMode,
+                onViewStory = { onStoryClick(storyOpt) },
+                onGoToOrbit = { onGoToOngoingOrbit(orbitEntries, peerName, false) },
+                onDismiss = { pendingOrbitAndStoryChoice = null }
+            )
+        } else {
+            pendingOrbitAndStoryChoice = null
         }
     }
 
@@ -1521,10 +1732,22 @@ private fun ChatsScreenContent(
                         onSuccess = {
                             val mode = unlockActionMode
                             val storyToOpen = pendingStoryAfterUnlock
+                            val orbitEntriesToOpen = pendingOrbitEntriesAfterUnlock
+                            val orbitPeerToOpen = pendingOrbitPeerNameAfterUnlock
                             pendingUnlockChat = null
                             pendingStoryAfterUnlock = null
+                            pendingOrbitEntriesAfterUnlock = emptyList()
+                            pendingOrbitPeerNameAfterUnlock = ""
                             if (mode == "disable_lock") {
                                 onUnlockChatPeer?.invoke(peerId)
+                            } else if (mode == "open_orbit" && orbitEntriesToOpen.isNotEmpty()) {
+                                onMarkPeerUnlocked?.invoke(peerId)
+                                onMarkOrbitRingBubbleSeen()
+                                if (storyToOpen != null) {
+                                    pendingOrbitAndStoryChoice = Triple(orbitPeerToOpen, storyToOpen, orbitEntriesToOpen)
+                                } else {
+                                    onGoToOngoingOrbit(orbitEntriesToOpen, orbitPeerToOpen, false)
+                                }
                             } else if (mode == "open_story" && storyToOpen != null) {
                                 onMarkPeerUnlocked?.invoke(peerId)
                                 onStoryClick(storyToOpen)
@@ -1540,15 +1763,29 @@ private fun ChatsScreenContent(
             onForgotPinClick = {
                 pendingUnlockChat = null
                 pendingStoryAfterUnlock = null
+                pendingOrbitEntriesAfterUnlock = emptyList()
+                pendingOrbitPeerNameAfterUnlock = ""
                 showForgotPinSheet = true
             },
             onPinVerified = {
                 val mode = unlockActionMode
                 val storyToOpen = pendingStoryAfterUnlock
+                val orbitEntriesToOpen = pendingOrbitEntriesAfterUnlock
+                val orbitPeerToOpen = pendingOrbitPeerNameAfterUnlock
                 pendingUnlockChat = null
                 pendingStoryAfterUnlock = null
+                pendingOrbitEntriesAfterUnlock = emptyList()
+                pendingOrbitPeerNameAfterUnlock = ""
                 if (mode == "disable_lock") {
                     onUnlockChatPeer?.invoke(peerId)
+                } else if (mode == "open_orbit" && orbitEntriesToOpen.isNotEmpty()) {
+                    onMarkPeerUnlocked?.invoke(peerId)
+                    onMarkOrbitRingBubbleSeen()
+                    if (storyToOpen != null) {
+                        pendingOrbitAndStoryChoice = Triple(orbitPeerToOpen, storyToOpen, orbitEntriesToOpen)
+                    } else {
+                        onGoToOngoingOrbit(orbitEntriesToOpen, orbitPeerToOpen, false)
+                    }
                 } else if (mode == "open_story" && storyToOpen != null) {
                     onMarkPeerUnlocked?.invoke(peerId)
                     onStoryClick(storyToOpen)
@@ -1560,6 +1797,8 @@ private fun ChatsScreenContent(
             onDismiss = {
                 pendingUnlockChat = null
                 pendingStoryAfterUnlock = null
+                pendingOrbitEntriesAfterUnlock = emptyList()
+                pendingOrbitPeerNameAfterUnlock = ""
             }
         )
     }
@@ -1602,11 +1841,21 @@ private fun ChatsScreenContent(
         val detailMuteRow = mutedRowByPeerId[detailPeerId.lowercase()]
         val isDetailMuted = (detailMuteRow != null) ||
             (targetDetailChat.id == com.example.network.OFFICIAL_CHAT_ID && targetDetailChat.isMuted)
+        val detailCleanPeer = com.example.orbit.normalizeOrbitPeerId(
+            detailPeerId.ifBlank { com.example.orbit.extractOrbitChatPeerId(targetDetailChat.id, userProfile.id) }
+        )
+        val detailPeerOrbits = if (!targetDetailChat.isGroup && detailCleanPeer.isNotBlank()) {
+            ongoingPrivateOrbitsByPeerId[detailCleanPeer].orEmpty()
+        } else emptyList()
         FullScreenPeepProfileDetailScreen(
             chat = targetDetailChat,
             isDarkMode = isDarkMode,
             allChats = chats,
+            peeps = peeps,
             userProfile = userProfile,
+            activeStories = stories,
+            isChatLocked = detailPeerId in lockedPeerIdSet || lockedChatPins.containsKey(targetDetailChat.id),
+            isMediaLocked = (detailPeerId in lockedPeerIdSet || lockedChatPins.containsKey(targetDetailChat.id)) && !isPeerUnlockedWithTimeout(detailPeerId),
             onClose = { viewingDetailChat = null },
             onMessage = {
                 val id = targetDetailChat.id
@@ -1636,7 +1885,20 @@ private fun ChatsScreenContent(
                 } else {
                     pendingMuteChatTarget = targetDetailChat to detailPeerId
                 }
-            }
+            },
+            onViewStory = { targetStory ->
+                viewingDetailChat = null
+                openStoryWithLockCheck(targetStory, targetDetailChat, detailPeerId)
+            },
+            ongoingPrivateOrbits = detailPeerOrbits,
+            onGoToOngoingOrbit = { peerEntries ->
+                val isDetLocked = detailPeerId in lockedPeerIdSet || lockedChatPins.containsKey(targetDetailChat.id)
+                onGoToOngoingOrbit(peerEntries, targetDetailChat.name, isDetLocked && !isPeerUnlockedWithTimeout(detailPeerId))
+            },
+            hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+            onMarkOrbitRingBubbleSeen = onMarkOrbitRingBubbleSeen,
+            isAppForegrounded = isAppForegrounded,
+            isInsideOrbitRoom = isInsideOrbitRoom
         )
     }
 
@@ -1894,19 +2156,7 @@ private fun ChatsMainHeaderBar(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.testTag("chats_header_title")
             )
-            if (isDataSaverEnabled) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Icon(
-                    imageVector = Icons.Filled.DataSaverOn,
-                    contentDescription = "Data Saver on",
-                    tint = DeepPurplePrimary,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(15.dp)
-                        .clickable { onToggleDataSaver() }
-                        .testTag("chats_header_data_saver_icon")
-                )
-            }
+
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2094,8 +2344,14 @@ private fun ChatsStoriesHeaderRow(
     followerIds: Set<String>,
     followsPairs: List<Pair<String, String>>,
     userProfile: UserProfileState,
+    isDataSaverEnabled: Boolean = false,
+    ongoingPrivateOrbitsByPeerId: Map<String, List<com.example.orbit.OrbitLivePrivateEntry>> = emptyMap(),
+    orbitRingAnchorRegistry: OrbitRingAnchorRegistry? = null,
+    lockedPeerIdSet: Set<String> = emptySet(),
+    resolvePeerIdForChat: (ChatThreadEntity) -> String = { it.id.removePrefix("chat_") },
     onOpenCreateStory: () -> Unit,
     onStoryClick: (StoryEntity) -> Unit,
+    onOrbitOrStoryRingTap: (peerIdHint: String, peerName: String, targetChatHint: ChatThreadEntity?, story: StoryEntity?, orbitEntries: List<com.example.orbit.OrbitLivePrivateEntry>) -> Unit = { _, _, _, _, _ -> },
     onChatClick: (String) -> Unit
 ) {
     val activeStories = remember(stories) {
@@ -2346,6 +2602,19 @@ private fun ChatsStoriesHeaderRow(
         // 3. ALL Following / Followed-by user headers ordered Online FIRST (left), Offline SECOND (right), preserving story ring colors
         items(orderedHeaderEntries, key = { it.key }) { entry ->
             val firstStory = entry.authorStories.firstOrNull()
+            val entryPeerId = remember(entry, userProfile.id) {
+                com.example.orbit.normalizeOrbitPeerId(
+                    entry.peep?.id?.takeIf { it.isNotBlank() }
+                        ?: com.example.orbit.extractOrbitChatPeerId(entry.targetChatId, userProfile.id)
+                )
+            }
+            val peerOrbits = if (entryPeerId.isNotBlank()) ongoingPrivateOrbitsByPeerId[entryPeerId].orEmpty() else emptyList()
+            val hasPeerOngoingOrbit = peerOrbits.isNotEmpty()
+            val entryIsLocked = entryPeerId.isNotBlank() && entryPeerId in lockedPeerIdSet
+            val matchedHeaderChat = remember(chats, entry.targetChatId) {
+                if (entry.targetChatId.isNotBlank()) chats.firstOrNull { it.id == entry.targetChatId } else null
+            }
+
             if (firstStory != null) {
                 var showPeerStoryMenu by remember(entry.key) { mutableStateOf(false) }
                 Box {
@@ -2359,9 +2628,34 @@ private fun ChatsStoriesHeaderRow(
                         avatarResNameOverride = entry.avatarResName,
                         hasDeepPurpleRing = entry.hasUnviewedStory,
                         labelOverride = entry.firstName,
+                        hasOngoingOrbit = hasPeerOngoingOrbit,
+                        isDataSaverEnabled = isDataSaverEnabled,
+                        showOrbitLiveBadge = true,
+                        orbitAnchorModifier = Modifier.orbitLiveRingAnchor(
+                            registry = orbitRingAnchorRegistry,
+                            anchorKey = "chats_story_${entryPeerId.ifBlank { entry.key }}",
+                            active = hasPeerOngoingOrbit && !entryIsLocked,
+                            peerUserId = entryPeerId,
+                            displayName = entry.firstName,
+                            hasStoryAndOrbit = hasPeerOngoingOrbit,
+                            surfacePriority = OrbitRingSurfacePriority.CHATS_STORY_ROW,
+                            entries = peerOrbits,
+                            isLocked = entryIsLocked
+                        ),
                         onClick = {
-                            localViewedChatStoryIds = localViewedChatStoryIds + entry.authorStories.map { it.id }
-                            onStoryClick(firstStory.copy(userName = entry.fullName))
+                            if (hasPeerOngoingOrbit) {
+                                val resolvedStory = firstStory.copy(userName = entry.fullName)
+                                onOrbitOrStoryRingTap(
+                                    entryPeerId,
+                                    entry.fullName,
+                                    matchedHeaderChat,
+                                    resolvedStory,
+                                    peerOrbits
+                                )
+                            } else {
+                                localViewedChatStoryIds = localViewedChatStoryIds + entry.authorStories.map { it.id }
+                                onStoryClick(firstStory.copy(userName = entry.fullName))
+                            }
                         },
                         onLongClick = {
                             storyRowHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2410,7 +2704,15 @@ private fun ChatsStoriesHeaderRow(
                             interactionSource = plainInteractionSource,
                             indication = null
                         ) {
-                            if (entry.targetChatId.isNotBlank()) {
+                            if (hasPeerOngoingOrbit) {
+                                onOrbitOrStoryRingTap(
+                                    entryPeerId,
+                                    entry.fullName,
+                                    matchedHeaderChat,
+                                    null,
+                                    peerOrbits
+                                )
+                            } else if (entry.targetChatId.isNotBlank()) {
                                 onChatClick(entry.targetChatId)
                             }
                         }
@@ -2418,6 +2720,17 @@ private fun ChatsStoriesHeaderRow(
                 ) {
                     Box(
                         modifier = Modifier
+                            .orbitLiveRingAnchor(
+                                registry = orbitRingAnchorRegistry,
+                                anchorKey = "chats_story_${entryPeerId.ifBlank { entry.key }}",
+                                active = hasPeerOngoingOrbit && !entryIsLocked,
+                                peerUserId = entryPeerId,
+                                displayName = entry.firstName,
+                                hasStoryAndOrbit = false,
+                                surfacePriority = OrbitRingSurfacePriority.CHATS_STORY_ROW,
+                                entries = peerOrbits,
+                                isLocked = entryIsLocked
+                            )
                             .size(71.dp)
                             .scale(plainPressScale),
                         contentAlignment = Alignment.Center
@@ -2428,14 +2741,17 @@ private fun ChatsStoriesHeaderRow(
                             size = 60.dp,
                             isOnline = false,
                             hasStoryRing = false,
-                            onlineDotSize = 0.dp
+                            onlineDotSize = 0.dp,
+                            hasOngoingOrbit = hasPeerOngoingOrbit,
+                            isDataSaverEnabled = isDataSaverEnabled,
+                            showOrbitLiveBadge = true
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = entry.firstName,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (hasPeerOngoingOrbit) FontWeight.SemiBold else FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -2486,6 +2802,9 @@ private fun ChatsListArea(
     stories: List<StoryEntity>,
     peeps: List<PeepEntity>,
     userProfile: UserProfileState,
+    isDataSaverEnabled: Boolean = false,
+    ongoingPrivateOrbitsByPeerId: Map<String, List<com.example.orbit.OrbitLivePrivateEntry>> = emptyMap(),
+    orbitRingAnchorRegistry: OrbitRingAnchorRegistry? = null,
     typingByChat: Map<String, String>,
     isDarkMode: Boolean = com.example.ui.theme.LocalIsDarkTheme.current,
     lockedChatPins: Map<String, String>,
@@ -2509,6 +2828,7 @@ private fun ChatsListArea(
     onNavigateToPeeps: () -> Unit,
     onChatClick: (String) -> Unit,
     onStoryClick: (StoryEntity) -> Unit,
+    onOrbitOrStoryRingTap: (peerIdHint: String, peerName: String, targetChatHint: ChatThreadEntity?, story: StoryEntity?, orbitEntries: List<com.example.orbit.OrbitLivePrivateEntry>) -> Unit = { _, _, _, _, _ -> },
     onShowContextMenuChange: (ChatThreadEntity?) -> Unit,
     onAssignFolder: (ChatThreadEntity) -> Unit,
     onViewDetail: (ChatThreadEntity) -> Unit,
@@ -2838,6 +3158,15 @@ private fun ChatsListArea(
                         } else null
                         val rowRawStreak = if (isEligibleStreakRow) chatStreaksByPeer[rowStreakKey] else null
                         val rowIsStreakMuted = rowStreakKey in mutedStreakPeerIds
+                        val orbitLookupPeerId = com.example.orbit.normalizeOrbitPeerId(
+                            cleanRowPeerId.ifBlank {
+                                com.example.orbit.extractOrbitChatPeerId(chat.id, userProfile.id)
+                            }
+                        )
+                        val rowOngoingOrbits = if (isEligibleStreakRow && orbitLookupPeerId.isNotBlank()) {
+                            ongoingPrivateOrbitsByPeerId[orbitLookupPeerId].orEmpty()
+                        } else emptyList()
+                        val rowHasOngoingOrbit = rowOngoingOrbits.isNotEmpty()
                         CompactChatRowItem(
                             chat = chat,
                             isSelfChat = isSelfChatRow,
@@ -2852,6 +3181,19 @@ private fun ChatsListArea(
                             isDisappearingEnabled = isRowDisappearing,
                             hasStoryRing = chatHasStoryRing,
                             isStoryViewed = chatIsStoryViewed,
+                            hasOngoingOrbit = rowHasOngoingOrbit,
+                            isDataSaverEnabled = isDataSaverEnabled,
+                            avatarOrbitModifier = Modifier.orbitLiveRingAnchor(
+                                registry = orbitRingAnchorRegistry,
+                                anchorKey = "chats_list_${chat.id}",
+                                active = rowHasOngoingOrbit && !isLocked,
+                                peerUserId = orbitLookupPeerId,
+                                displayName = chat.name.ifBlank { "Friend" },
+                                hasStoryAndOrbit = rowHasOngoingOrbit && matchingStory != null,
+                                surfacePriority = OrbitRingSurfacePriority.CHATS_LIST_ROW,
+                                entries = rowOngoingOrbits,
+                                isLocked = isLocked
+                            ),
                             onClick = {
                                 if (selectedChatIds.isNotEmpty()) {
                                     if (chat.id in selectedChatIds) {
@@ -2878,8 +3220,20 @@ private fun ChatsListArea(
                             selectionCountLabel = if (chat.id in selectedChatIds) {
                                 (selectedChatIds.indexOf(chat.id) + 1).toString()
                             } else null,
-                            onAvatarClick = if (matchingStory != null && selectedChatIds.isEmpty()) {
-                                { onStoryClick(matchingStory) }
+                            onAvatarClick = if (selectedChatIds.isEmpty() && (rowHasOngoingOrbit || matchingStory != null)) {
+                                {
+                                    if (rowHasOngoingOrbit) {
+                                        onOrbitOrStoryRingTap(
+                                            orbitLookupPeerId,
+                                            chat.name,
+                                            chat,
+                                            matchingStory,
+                                            rowOngoingOrbits
+                                        )
+                                    } else if (matchingStory != null) {
+                                        onStoryClick(matchingStory)
+                                    }
+                                }
                             } else null,
                             onAssignFolder = { onAssignFolder(chat) },
                             draftMessage = chatDrafts[chat.id],
@@ -4097,6 +4451,9 @@ private fun CompactChatRowItem(
     isDisappearingEnabled: Boolean = false,
     hasStoryRing: Boolean = chat.hasStory,
     isStoryViewed: Boolean = false,
+    hasOngoingOrbit: Boolean = false,
+    isDataSaverEnabled: Boolean = false,
+    avatarOrbitModifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     selectionCountLabel: String? = null,
@@ -4197,9 +4554,9 @@ private fun CompactChatRowItem(
             .testTag("chat_item_${chat.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 48dp profile picture small circle (or 4-avatar cluster for group) with story click if story exists
+        // 48dp profile picture small circle (or 4-avatar cluster for group) with story / Orbit ring click
         Box(
-            modifier = Modifier
+            modifier = avatarOrbitModifier
                 .size(48.dp)
                 .clickable(
                     enabled = onAvatarClick != null,
@@ -4228,7 +4585,10 @@ private fun CompactChatRowItem(
                     ownerId = if (!chat.isGroup && !isAiContact && !isSelfChat) {
                         com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(chat.id)
                     } else null,
-                    isOwnProfileMedia = isSelfChat
+                    isOwnProfileMedia = isSelfChat,
+                    hasOngoingOrbit = hasOngoingOrbit && !chat.isGroup && !isAiContact && !isSelfChat,
+                    isDataSaverEnabled = isDataSaverEnabled,
+                    showOrbitLiveBadge = true
                 )
             }
             if (isDisappearingEnabled && !isLocked) {

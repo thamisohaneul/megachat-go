@@ -7,18 +7,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,12 +35,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.SentimentVerySatisfied
-import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -74,19 +72,18 @@ import com.example.orbit.OrbitCommentLike
 import com.example.orbit.OrbitEvent
 import com.example.orbit.OrbitParticipantProfileLite
 import com.example.orbit.OrbitThemeSpec
-import kotlinx.coroutines.delay
+import com.example.orbit.formatOrbitCompactCount
 import kotlinx.coroutines.launch
 
 /**
  * Exact Bottom-Quarter (25% height) Comments Overlay:
  * - Divider line at top (75% height): 1dp rgba(167,139,250,.4)
  * - Dark transparent gradient rgba(11,6,24,.72) / Light white translucent rgba(255,255,255,.78)
- * - Max 3 visible comments, newest bottom, older fade near top mask
  * - Row NO card: avatar 28dp, name bold 13sp, text 14sp, heart like + count right (uses orbit_comment_likes ONLY!)
- * - Width 82%, right 18% free for floating reactions
  * - Independent scroll, pauses auto-scroll when scrolled up, "New comments ↓ N" pill, top pagination
  * - Pinned bottom input pill "Say something" + gradient send circle
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun OrbitCommentsOverlay(
     theme: OrbitThemeSpec,
@@ -102,6 +99,7 @@ fun OrbitCommentsOverlay(
     onLoadOlder: () -> Unit,
     onSendComment: (String) -> Unit,
     onToggleLike: (commentEventId: String) -> Unit,
+    onLongPressLike: (commentEventId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
@@ -263,22 +261,26 @@ fun OrbitCommentsOverlay(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
                                     modifier = Modifier
-                                        .orbitPressScaleClickable(pressedScale = 0.88f, onClickLabel = "Like comment") {
-                                            onToggleLike(ev.id)
-                                        }
-                                        .padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
-                                        .width(34.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .combinedClickable(
+                                            onClickLabel = if (isLiked) "Unlike comment" else "Like comment",
+                                            onLongClickLabel = "See who liked this comment",
+                                            onClick = { onToggleLike(ev.id) },
+                                            onLongClick = { onLongPressLike(ev.id) }
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                                         contentDescription = if (isLiked) "Unlike" else "Like",
-                                        tint = if (isLiked) theme.danger else theme.accent.copy(alpha = if (theme.isLight) 0.9f else 0.85f),
+                                        tint = if (isLiked) theme.primary else theme.accent.copy(alpha = if (theme.isLight) 0.9f else 0.85f),
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.height(1.dp))
                                     Text(
-                                        text = likeCount.toString(),
-                                        color = if (isLiked) theme.danger else theme.muted,
+                                        text = formatOrbitCompactCount(likeCount),
+                                        color = if (isLiked) theme.primary else theme.muted,
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
@@ -382,71 +384,6 @@ fun OrbitCommentsOverlay(
                 }
             }
         }
-
-        // Floating reactions lane offset cleanly away from far-right like icons
-        OrbitFloatingReactionsLane(
-            reactions = reactions.takeLast(6),
-            theme = theme,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .fillMaxHeight()
-                .padding(bottom = 52.dp, end = 52.dp)
-                .width(44.dp)
-        )
     }
 }
 
-@Composable
-private fun OrbitFloatingReactionsLane(
-    reactions: List<OrbitEvent>,
-    theme: OrbitThemeSpec,
-    modifier: Modifier = Modifier
-) {
-    Box(modifier = modifier) {
-        reactions.forEach { ev ->
-            var started by remember(ev.id) { mutableStateOf(false) }
-            var expired by remember(ev.id) { mutableStateOf(false) }
-            LaunchedEffect(ev.id) {
-                started = true
-                delay(1800L)
-                expired = true
-            }
-            if (!expired) {
-                val rise by animateFloatAsState(
-                    targetValue = if (started) -140f else 0f,
-                    animationSpec = tween(1800, easing = LinearEasing),
-                    label = "rx_rise_${ev.id}"
-                )
-                val alpha by animateFloatAsState(
-                    targetValue = if (started) 0f else 1f,
-                    animationSpec = tween(1800, easing = LinearEasing),
-                    label = "rx_alpha_${ev.id}"
-                )
-                val icon = when (ev.reactionKey.lowercase()) {
-                    "fire" -> Icons.Filled.LocalFireDepartment
-                    "laugh" -> Icons.Filled.SentimentVerySatisfied
-                    "clap" -> Icons.Filled.ThumbUp
-                    else -> Icons.Filled.Favorite
-                }
-                val tint = when (ev.reactionKey.lowercase()) {
-                    "fire" -> Color(0xFFF97316)
-                    "laugh" -> Color(0xFFFACC15)
-                    "clap" -> theme.accent
-                    else -> theme.danger
-                }
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .offset(y = rise.dp)
-                        .alpha(alpha)
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(theme.card.copy(alpha = 0.85f))
-                ) {
-                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}

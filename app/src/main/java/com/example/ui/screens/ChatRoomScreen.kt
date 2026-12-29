@@ -27,6 +27,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import com.example.data.StoryEntity
+import com.example.orbit.components.OrbitFirstTimeLearningBubbleHost
+import com.example.orbit.components.OrbitRingAnchorRegistry
+import com.example.orbit.components.OrbitRingSurfacePriority
+import com.example.orbit.components.OrbitStoryAndRoomChooserSheet
+import com.example.orbit.components.orbitLiveRingAnchor
 import com.example.ui.components.MegaJumpHighlightDefaults
 import com.example.ui.components.megaTargetHighlight
 import com.example.ui.components.scrollToItemSmart
@@ -310,7 +315,13 @@ fun ChatRoomScreen(
     onSendViewOnceMessage: ((String, MessageMediaType, String, String, String) -> Unit)? = null,
     onScheduleMessage: ((String, MessageMediaType, String, String, String, String) -> Unit)? = null,
     onOpenStreakSettings: (() -> Unit)? = null,
-    onStartOrbitWithPeer: ((peerUserId: String, peerName: String, chatId: String) -> Unit)? = null
+    onStartOrbitWithPeer: ((peerUserId: String, peerName: String, chatId: String) -> Unit)? = null,
+    ongoingPrivateOrbitsByPeerId: Map<String, List<com.example.orbit.OrbitLivePrivateEntry>> = emptyMap(),
+    hasSeenOrbitRingBubble: Boolean = true,
+    isAppForegrounded: Boolean = true,
+    isInsideOrbitRoom: Boolean = false,
+    onMarkOrbitRingBubbleSeen: () -> Unit = {},
+    onGoToOngoingOrbit: (peerEntries: List<com.example.orbit.OrbitLivePrivateEntry>, peerName: String, isLocked: Boolean) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -735,6 +746,58 @@ fun ChatRoomScreen(
     var showVerifyUnlockToDisableLock by remember { mutableStateOf(false) }
     var pendingActionAfterLockVerify by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showCreateSecretCodeScreen by remember { mutableStateOf(false) }
+
+    val chatRoomOrbitAnchorRegistry = remember { OrbitRingAnchorRegistry() }
+    var showHeaderOrbitAndStoryChooser by remember(chat.id) { mutableStateOf(false) }
+    val roomOrbitPeerId = remember(roomPeerUuid, currentPeerIdForLock, chat.id, currentUserProfile.id) {
+        com.example.orbit.normalizeOrbitPeerId(
+            roomPeerUuid
+                .ifBlank { currentPeerIdForLock }
+                .ifBlank { com.example.orbit.extractOrbitChatPeerId(chat.id, currentUserProfile.id) }
+        )
+    }
+    val roomOngoingPrivateOrbits = remember(
+        ongoingPrivateOrbitsByPeerId,
+        roomOrbitPeerId,
+        chat.isGroup,
+        isSelfChat,
+        chat.isAiBot,
+        chat.id,
+        isPeerDeleted
+    ) {
+        val isAiRoom = chat.isAiBot || chat.id == "chat_mega_ai"
+        if (chat.isGroup || isSelfChat || isAiRoom || isPeerDeleted || roomOrbitPeerId.isBlank()) {
+            emptyList()
+        } else {
+            ongoingPrivateOrbitsByPeerId[roomOrbitPeerId].orEmpty()
+        }
+    }
+    val headerHasOngoingOrbit = roomOngoingPrivateOrbits.isNotEmpty()
+    val firstRoomOngoingOrbit = roomOngoingPrivateOrbits.firstOrNull()
+    val isHeaderLockedUnverified = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds
+    val matchingChatStories = remember(stories, chat.id, chat.isGroup, chatHandleNorm, chatNameNorm, chatPeepId, isSelfChat, myNormId, myNormHandle) {
+        if (chat.isGroup) emptyList()
+        else {
+            val nowMs = System.currentTimeMillis()
+            stories.filter { st ->
+                st.isActive && !com.example.data.isStoryExpired(st.expiresAt, nowMs) && run {
+                    val stHandle = st.userHandle.removePrefix("@").trim().lowercase()
+                    val stName = st.userName.replace("(You)", "").replace("Your Story", "").trim().lowercase()
+                    if (isSelfChat) {
+                        com.example.data.isSelfStoryEntity(st, myNormId, myNormHandle, currentUserProfile.name)
+                    } else {
+                        val normStUid = st.userId.removePrefix("peep_")
+                        val normPeerUid = chatPeepId.removePrefix("peep_")
+                        (chatHandleNorm.isNotBlank() && stHandle == chatHandleNorm) ||
+                            (normPeerUid.isNotBlank() && normStUid == normPeerUid) ||
+                            (chatNameNorm.isNotBlank() && stName == chatNameNorm)
+                    }
+                }
+            }
+        }
+    }
+    val headerHasStoryRing = !chat.isGroup && (matchingChatStories.isNotEmpty() || chat.hasStory)
+    val headerIsStoryViewed = matchingChatStories.isNotEmpty() && matchingChatStories.all { it.isViewed }
 
     // Block screenshots/recording only while inside a locked chat, and record exit timestamp for timeout
     androidx.compose.runtime.DisposableEffect(isCurrentChatLocked, currentPeerIdForLock) {
@@ -1408,29 +1471,6 @@ fun ChatRoomScreen(
                                     tint = inputThemeColors.iconAccent
                                 )
                             }
-                            val matchingChatStories = remember(stories, chat.id, chat.isGroup, chatHandleNorm, chatNameNorm, chatPeepId, isSelfChat, myNormId, myNormHandle) {
-                                if (chat.isGroup) emptyList()
-                                else {
-                                    val nowMs = System.currentTimeMillis()
-                                    stories.filter { st ->
-                                        st.isActive && !com.example.data.isStoryExpired(st.expiresAt, nowMs) && run {
-                                            val stHandle = st.userHandle.removePrefix("@").trim().lowercase()
-                                            val stName = st.userName.replace("(You)", "").replace("Your Story", "").trim().lowercase()
-                                            if (isSelfChat) {
-                                                com.example.data.isSelfStoryEntity(st, myNormId, myNormHandle, currentUserProfile.name)
-                                            } else {
-                                                val normStUid = st.userId.removePrefix("peep_")
-                                                val normPeerUid = chatPeepId.removePrefix("peep_")
-                                                (chatHandleNorm.isNotBlank() && stHandle == chatHandleNorm) ||
-                                                    (normPeerUid.isNotBlank() && normStUid == normPeerUid) ||
-                                                    (chatNameNorm.isNotBlank() && stName == chatNameNorm)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            val headerHasStoryRing = !chat.isGroup && (matchingChatStories.isNotEmpty() || chat.hasStory)
-                            val headerIsStoryViewed = matchingChatStories.isNotEmpty() && matchingChatStories.all { it.isViewed }
                             val headerInteractionSource = remember { MutableInteractionSource() }
                             val headerRipple = androidx.compose.material3.ripple(
                                 bounded = true,
@@ -1469,54 +1509,89 @@ fun ChatRoomScreen(
                             ) {
                                 val isAiBotHeader = !chat.isGroup && (chat.isAiBot || chat.id == "chat_mega_ai")
                                 Box(
-                                    modifier = Modifier.clickable(
-                                        interactionSource = if (headerHasStoryRing && !isPeerDeleted) avatarInteractionSource else headerInteractionSource,
-                                        indication = null,
-                                        onClick = {
-                                            val runHeaderAvatarAction: () -> Unit = {
-                                                if (headerHasStoryRing && !isPeerDeleted) {
-                                                    val targetStory = matchingChatStories.firstOrNull { !it.isViewed }
-                                                        ?: matchingChatStories.firstOrNull()
-                                                    if (targetStory != null && viewModel != null) {
-                                                        viewModel.openStory(targetStory)
-                                                    } else {
-                                                        onOpenPeepStory()
-                                                    }
-                                                } else {
-                                                    showPeepProfileScreen = true
-                                                }
-                                            }
-                                            val needsUnlock = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds
-                                            if (!needsUnlock) {
-                                                runHeaderAvatarAction()
+                                    modifier = Modifier
+                                        .then(
+                                            if (headerHasOngoingOrbit && !chat.isGroup && firstRoomOngoingOrbit != null && !isHeaderLockedUnverified) {
+                                                Modifier.orbitLiveRingAnchor(
+                                                    registry = chatRoomOrbitAnchorRegistry,
+                                                    anchorKey = "chatroom_header_${firstRoomOngoingOrbit.room.id}",
+                                                    active = headerHasOngoingOrbit && !isHeaderLockedUnverified && !isPeerDeleted,
+                                                    peerUserId = roomOrbitPeerId,
+                                                    displayName = chat.name,
+                                                    hasStoryAndOrbit = headerHasStoryRing && headerHasOngoingOrbit,
+                                                    surfacePriority = OrbitRingSurfacePriority.CHATROOM_HEADER,
+                                                    entries = roomOngoingPrivateOrbits,
+                                                    isLocked = isHeaderLockedUnverified
+                                                )
                                             } else {
-                                                val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
-                                                    .filterIsInstance<androidx.fragment.app.FragmentActivity>()
-                                                    .firstOrNull()
-                                                if (fragAct != null &&
-                                                    com.example.network.BiometricUnlockHelper.isAvailable(context) &&
-                                                    com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
-                                                ) {
-                                                    com.example.network.BiometricUnlockHelper.showPrompt(
-                                                        activity = fragAct,
-                                                        title = "Unlock chat",
-                                                        subtitle = "Verify to access ${chat.name}",
-                                                        onSuccess = {
-                                                            viewModel?.markPeerUnlockedForSession(currentPeerIdForLock)
-                                                            runHeaderAvatarAction()
-                                                        },
-                                                        onFallbackToPin = {
-                                                            pendingActionAfterLockVerify = runHeaderAvatarAction
-                                                            showVerifyUnlockToDisableLock = true
+                                                Modifier
+                                            }
+                                        )
+                                        .clickable(
+                                            interactionSource = if ((headerHasStoryRing || headerHasOngoingOrbit) && !isPeerDeleted) avatarInteractionSource else headerInteractionSource,
+                                            indication = null,
+                                            onClick = {
+                                                val runHeaderAvatarAction: () -> Unit = {
+                                                    val hasStory = headerHasStoryRing && !isPeerDeleted
+                                                    val hasOrbit = headerHasOngoingOrbit && !isPeerDeleted
+                                                    when {
+                                                        hasStory && hasOrbit -> {
+                                                            onMarkOrbitRingBubbleSeen()
+                                                            showHeaderOrbitAndStoryChooser = true
                                                         }
-                                                    )
+                                                        hasOrbit -> {
+                                                            onMarkOrbitRingBubbleSeen()
+                                                            onGoToOngoingOrbit(
+                                                                roomOngoingPrivateOrbits,
+                                                                chat.name,
+                                                                false
+                                                            )
+                                                        }
+                                                        hasStory -> {
+                                                            val targetStory = matchingChatStories.firstOrNull { !it.isViewed }
+                                                                ?: matchingChatStories.firstOrNull()
+                                                            if (targetStory != null && viewModel != null) {
+                                                                viewModel.openStory(targetStory)
+                                                            } else {
+                                                                onOpenPeepStory()
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            showPeepProfileScreen = true
+                                                        }
+                                                    }
+                                                }
+                                                val needsUnlock = isCurrentChatLocked && currentPeerIdForLock !in sessionUnlockedPeerIds
+                                                if (!needsUnlock) {
+                                                    runHeaderAvatarAction()
                                                 } else {
-                                                    pendingActionAfterLockVerify = runHeaderAvatarAction
-                                                    showVerifyUnlockToDisableLock = true
+                                                    val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                                                        .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                                                        .firstOrNull()
+                                                    if (fragAct != null &&
+                                                        com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                                                        com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+                                                    ) {
+                                                        com.example.network.BiometricUnlockHelper.showPrompt(
+                                                            activity = fragAct,
+                                                            title = "Unlock chat",
+                                                            subtitle = "Verify to access ${chat.name}",
+                                                            onSuccess = {
+                                                                viewModel?.markPeerUnlockedForSession(currentPeerIdForLock)
+                                                                runHeaderAvatarAction()
+                                                            },
+                                                            onFallbackToPin = {
+                                                                pendingActionAfterLockVerify = runHeaderAvatarAction
+                                                                showVerifyUnlockToDisableLock = true
+                                                            }
+                                                        )
+                                                    } else {
+                                                        pendingActionAfterLockVerify = runHeaderAvatarAction
+                                                        showVerifyUnlockToDisableLock = true
+                                                    }
                                                 }
                                             }
-                                        }
-                                    )
+                                        )
                                 ) {
                                     if (chat.isGroup && chat.avatarResName == "GROUP") {
                                         GroupFourAvatarCluster(
@@ -1531,6 +1606,9 @@ fun ChatRoomScreen(
                                             isOnline = if (isSelfChat || isAiBotHeader || isPeerDeleted || isPeerSuspended || isBlockedByOtherOnly) false else chat.isOnline,
                                             hasStoryRing = if (isPeerDeleted) false else headerHasStoryRing,
                                             isStoryViewed = headerIsStoryViewed,
+                                            hasOngoingOrbit = headerHasOngoingOrbit,
+                                            isDataSaverEnabled = isDataSaverEnabled,
+                                            showOrbitLiveBadge = true,
                                             isAiBot = isAiBotHeader,
                                             isGroup = chat.isGroup,
                                             ownerId = if (!chat.isGroup && !isAiBotHeader && !isSelfChat) roomPeerUuid else null,
@@ -4269,6 +4347,71 @@ fun ChatRoomScreen(
                 }
             )
         }
+
+        val showChatRoomBubble = !hasSeenOrbitRingBubble &&
+            isAppForegrounded &&
+            !isInsideOrbitRoom &&
+            headerHasOngoingOrbit &&
+            !isHeaderLockedUnverified &&
+            !showPeepProfileScreen &&
+            !showHeaderOrbitAndStoryChooser
+        if (showChatRoomBubble) {
+            val chatRoomBubbleTarget = chatRoomOrbitAnchorRegistry.pickBestVisibleTarget(null)
+            OrbitFirstTimeLearningBubbleHost(
+                visible = true,
+                target = chatRoomBubbleTarget,
+                fallbackPeerName = chat.name,
+                fallbackHasStoryAndOrbit = headerHasStoryRing && headerHasOngoingOrbit,
+                isDarkMode = isDarkMode,
+                isDataSaverEnabled = isDataSaverEnabled,
+                containerWindowRect = null,
+                bottomInsetForFallback = 84.dp,
+                onDismissMarkSeen = onMarkOrbitRingBubbleSeen,
+                onTapTarget = {
+                    if (headerHasStoryRing && headerHasOngoingOrbit) {
+                        onMarkOrbitRingBubbleSeen()
+                        showHeaderOrbitAndStoryChooser = true
+                    } else {
+                        onMarkOrbitRingBubbleSeen()
+                        onGoToOngoingOrbit(
+                            roomOngoingPrivateOrbits,
+                            chat.name,
+                            isHeaderLockedUnverified
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(90f)
+            )
+        }
+    }
+
+    if (showHeaderOrbitAndStoryChooser) {
+        OrbitStoryAndRoomChooserSheet(
+            peerName = chat.name,
+            isDarkMode = isDarkMode,
+            onDismiss = { showHeaderOrbitAndStoryChooser = false },
+            onViewStory = {
+                showHeaderOrbitAndStoryChooser = false
+                val targetStory = matchingChatStories.firstOrNull { !it.isViewed }
+                    ?: matchingChatStories.firstOrNull()
+                if (targetStory != null && viewModel != null) {
+                    viewModel.openStory(targetStory)
+                } else {
+                    onOpenPeepStory()
+                }
+            },
+            onGoToOrbit = {
+                showHeaderOrbitAndStoryChooser = false
+                onMarkOrbitRingBubbleSeen()
+                onGoToOngoingOrbit(
+                    roomOngoingPrivateOrbits,
+                    chat.name,
+                    isHeaderLockedUnverified
+                )
+            }
+        )
     }
 
     // Message Long-Press Action Sheet (NEVER open for call bubbles)
@@ -5087,7 +5230,19 @@ fun ChatRoomScreen(
         onStartVoiceCall = onStartVoiceCall,
         onStartVideoCall = onStartVideoCall,
         onOpenPeepStory = onOpenPeepStory,
-        onStartOrbitWithPeer = onStartOrbitWithPeer
+        onStartOrbitWithPeer = onStartOrbitWithPeer,
+        ongoingPrivateOrbits = roomOngoingPrivateOrbits,
+        hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+        isAppForegrounded = isAppForegrounded,
+        isInsideOrbitRoom = isInsideOrbitRoom,
+        onMarkOrbitRingBubbleSeen = onMarkOrbitRingBubbleSeen,
+        onGoToOngoingOrbit = { entries ->
+            onGoToOngoingOrbit(
+                entries,
+                chat.name,
+                isHeaderLockedUnverified
+            )
+        }
     )
 
     ChatRoomRemindersHost(
@@ -6566,7 +6721,13 @@ private fun ChatRoomPeepAndDisappearingOverlays(
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
     onOpenPeepStory: () -> Unit,
-    onStartOrbitWithPeer: ((peerUserId: String, peerName: String, chatId: String) -> Unit)? = null
+    onStartOrbitWithPeer: ((peerUserId: String, peerName: String, chatId: String) -> Unit)? = null,
+    ongoingPrivateOrbits: List<com.example.orbit.OrbitLivePrivateEntry> = emptyList(),
+    hasSeenOrbitRingBubble: Boolean = true,
+    isAppForegrounded: Boolean = true,
+    isInsideOrbitRoom: Boolean = false,
+    onMarkOrbitRingBubbleSeen: () -> Unit = {},
+    onGoToOngoingOrbit: (List<com.example.orbit.OrbitLivePrivateEntry>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val pendingScheduledCount = remember(messages) {
@@ -6733,6 +6894,15 @@ private fun ChatRoomPeepAndDisappearingOverlays(
                         onStartOrbitWithPeer(roomPeerUuid, chat.name, chat.id)
                     }
                 } else null,
+                ongoingPrivateOrbits = ongoingPrivateOrbits,
+                onGoToOngoingOrbit = { entries ->
+                    onDismissPeepProfile()
+                    onGoToOngoingOrbit(entries)
+                },
+                hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+                onMarkOrbitRingBubbleSeen = onMarkOrbitRingBubbleSeen,
+                isAppForegrounded = isAppForegrounded,
+                isInsideOrbitRoom = isInsideOrbitRoom,
                 onSearchInChat = {
                     onDismissPeepProfile()
                     onOpenInChatSearch()

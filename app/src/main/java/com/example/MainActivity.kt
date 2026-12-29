@@ -578,12 +578,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         megaViewModel.handleIncomingLiveIntent(intent)
         megaViewModel.handleNotificationActionIntent(intent)
         megaViewModel.handleReminderNotificationIntent(intent)
+        val initialOrbitPushTap = extractOrbitPushTapPayload(intent)
 
         setContent {
             MegaChatGoApp(
                 megaViewModel = megaViewModel,
-                initialDeepLink = initialDeepLink ?: "",
-                warmDeepLinkSignal = warmDeepLinkSignal.value
+                initialDeepLink = if (initialOrbitPushTap != null) "" else (initialDeepLink ?: ""),
+                warmDeepLinkSignal = warmDeepLinkSignal.value,
+                initialOrbitPushTap = initialOrbitPushTap,
+                warmOrbitPushTapSignal = warmOrbitPushTapSignal.value
             )
         }
 
@@ -715,6 +718,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             )
             return
         }
+        val orbitTap = extractOrbitPushTapPayload(intent)
+        if (orbitTap != null) {
+            warmOrbitPushTapSignal.value = System.nanoTime() to orbitTap
+            return
+        }
         if (megaViewModel.handleIncomingCallIntent(intent) ||
             megaViewModel.handleIncomingLiveIntent(intent) ||
             megaViewModel.handleNotificationActionIntent(intent) ||
@@ -752,14 +760,20 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             lifecycleScope.launch {
                 val blocked = megaViewModel.evaluateMaintenanceOnEntry(showToastIfBlocked = true)
                 if (blocked) return@launch
+                val isAuth = megaViewModel.userProfile.value.isAuthenticated ||
+                    !EncryptedPrefs(this@MainActivity).get("current_uid").isNullOrEmpty()
                 if (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(link) ||
                     link.equals("orbit", ignoreCase = true)
                 ) {
-                    warmDeepLinkSignal.value = System.nanoTime() to link
+                    if (isAuth) {
+                        warmDeepLinkSignal.value = System.nanoTime() to link
+                    } else {
+                        megaViewModel.setPendingDeepLink(link)
+                        megaViewModel.triggerOpenAuthForDeepLink()
+                        megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
+                    }
                     return@launch
                 }
-                val isAuth = megaViewModel.userProfile.value.isAuthenticated ||
-                    !EncryptedPrefs(this@MainActivity).get("current_uid").isNullOrEmpty()
                 if (isAuth) {
                     megaViewModel.handleDeepLink(link)
                 } else {
@@ -772,6 +786,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     }
 
     private val warmDeepLinkSignal = androidx.compose.runtime.mutableStateOf<Pair<Long, String>?>(null)
+    private val warmOrbitPushTapSignal = androidx.compose.runtime.mutableStateOf<Pair<Long, OrbitPushTapPayload>?>(null)
 
     companion object {
         fun extractDeepLinkStringFromIntent(intent: Intent?): String? {
@@ -998,6 +1013,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 rawType == "new_post" ||
                 rawType == "live" ||
                 rawType == "live_stream" ||
+                rawType == "orbit_live" ||
                 rawType == "verified" ||
                 rawType == "verification" ||
                 rawType == "verify_reminder" ||
@@ -1047,8 +1063,73 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 putExtra("live_title", title)
             }
         }
+
+        fun createJoinOrbitIntent(
+            context: android.content.Context,
+            orbitId: String,
+            code: String,
+            deepLink: String,
+            url: String,
+            notificationTag: String,
+            notificationId: Int
+        ): Intent {
+            return Intent(context.applicationContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+                val preferredUriStr = deepLink.takeIf { it.isNotBlank() }
+                    ?: if (code.isNotBlank()) "https://thamisohaneul.github.io/megachat-go/orbit/?code=$code"
+                    else url.takeIf { it.isNotBlank() }
+                if (!preferredUriStr.isNullOrBlank()) {
+                    runCatching { data = android.net.Uri.parse(preferredUriStr) }
+                }
+                putExtra("type", "orbit_live")
+                putExtra("click_action", "OPEN_ORBIT")
+                putExtra("orbit_id", orbitId)
+                putExtra("code", code)
+                putExtra("deep_link", deepLink)
+                putExtra("url", url)
+                putExtra("notification_tag", notificationTag)
+                putExtra("notification_id", notificationId)
+            }
+        }
+
+        fun extractOrbitPushTapPayload(intent: Intent?): OrbitPushTapPayload? {
+            if (intent == null) return null
+            val rawType = intent.getStringExtra("type")?.trim().orEmpty()
+            val clickAction = intent.getStringExtra("click_action")?.trim().orEmpty()
+            val rawOrbitId = (intent.getStringExtra("orbit_id")
+                ?: intent.getStringExtra("orbitId")
+                ?: intent.getStringExtra("room_id")).orEmpty().trim()
+            val isOrbitTap = rawType.equals("orbit_live", ignoreCase = true) ||
+                clickAction.equals("OPEN_ORBIT", ignoreCase = true)
+            if (!isOrbitTap) return null
+            val rawCode = (intent.getStringExtra("code") ?: intent.getStringExtra("invite_code")).orEmpty().trim()
+            val rawDeepLink = (intent.getStringExtra("deep_link")
+                ?: intent.getStringExtra("deepLink")
+                ?: intent.getStringExtra("link_url")).orEmpty().trim()
+            val rawUrl = (intent.getStringExtra("url") ?: intent.data?.toString()).orEmpty().trim()
+            // Clear consumed extras so configuration change won't re-trigger
+            intent.removeExtra("click_action")
+            intent.removeExtra("orbit_id")
+            intent.removeExtra("orbitId")
+            intent.removeExtra("type")
+            return OrbitPushTapPayload(
+                orbitId = rawOrbitId,
+                code = rawCode,
+                deepLink = rawDeepLink,
+                url = rawUrl
+            )
+        }
     }
 }
+
+data class OrbitPushTapPayload(
+    val orbitId: String,
+    val code: String,
+    val deepLink: String,
+    val url: String
+)
 
 fun hasInternetConnection(context: android.content.Context): Boolean {
     return try {
@@ -1067,7 +1148,9 @@ fun MegaChatGoApp(
     megaViewModel: MegaViewModel = viewModel(),
     navController: NavHostController = rememberNavController(),
     initialDeepLink: String = "",
-    warmDeepLinkSignal: Pair<Long, String>? = null
+    warmDeepLinkSignal: Pair<Long, String>? = null,
+    initialOrbitPushTap: OrbitPushTapPayload? = null,
+    warmOrbitPushTapSignal: Pair<Long, OrbitPushTapPayload>? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -1385,6 +1468,7 @@ fun MegaChatGoApp(
     }
     var showOrbitChooserSheet by remember { mutableStateOf(false) }
     var showOrbitPeerPickerSheet by remember { mutableStateOf(false) }
+    var playInOrbitPostId by remember { mutableStateOf<String?>(null) }
     var orbitCreateInitialType by remember { mutableStateOf("open") }
     val orbitPreselectedPeerId by orbitController.preselectedPrivatePeerId.collectAsStateWithLifecycle()
     val orbitPreselectedPeerName by orbitController.preselectedPrivatePeerName.collectAsStateWithLifecycle()
@@ -1393,6 +1477,17 @@ fun MegaChatGoApp(
     val orbitPendingJoinCode by orbitController.pendingJoinCode.collectAsStateWithLifecycle()
     val liveOpenOrbits by orbitController.liveOpenOrbits.collectAsStateWithLifecycle()
     val isLoadingLiveOpenOrbits by orbitController.isLoadingLiveOpenOrbits.collectAsStateWithLifecycle()
+    val ongoingPrivateOrbits by orbitController.ongoingPrivateOrbits.collectAsStateWithLifecycle()
+    val ongoingPrivateOrbitsByPeerId by orbitController.ongoingPrivateOrbitsByPeerId.collectAsStateWithLifecycle()
+    val isLoadingOngoingPrivateOrbits by orbitController.isLoadingOngoingPrivateOrbits.collectAsStateWithLifecycle()
+    val ongoingPrivateOrbitsError by orbitController.ongoingPrivateOrbitsError.collectAsStateWithLifecycle()
+    val hasSeenOrbitRingBubble by orbitController.hasSeenOrbitRingBubble.collectAsStateWithLifecycle()
+    val isAppForegrounded by orbitController.isAppForegrounded.collectAsStateWithLifecycle()
+    val rootSessionUnlockedPeerIds by megaViewModel.sessionUnlockedPeerIds.collectAsStateWithLifecycle()
+    var showOngoingPrivateOrbitsSheet by remember { mutableStateOf(false) }
+    var multiPrivateOrbitPickerState by remember {
+        mutableStateOf<Triple<String, List<com.example.orbit.OrbitLivePrivateEntry>, Boolean>?>(null)
+    }
 
     LaunchedEffect(userProfile.id, userProfile.fullName, userProfile.name, userProfile.customAvatarUri, userProfile.avatarResName) {
         orbitController.updateViewerIdentity(
@@ -1403,8 +1498,11 @@ fun MegaChatGoApp(
     }
     androidx.compose.runtime.DisposableEffect(lifecycleOwner, orbitController) {
         val orbitObs = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                orbitController.onAppResumed()
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> orbitController.onAppResumed()
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> orbitController.markAppForegrounded(false)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(orbitObs)
@@ -1459,7 +1557,10 @@ fun MegaChatGoApp(
             megaViewModel.showToast("Could not find an active invite for this Orbit.")
         } else if (!isLoggedIn) {
             orbitController.setPendingJoinCode(code)
-            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+            megaViewModel.setPendingDeepLink("orbit/$code")
+            megaViewModel.setShowAuthScreen(true)
+            runCatching { navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true } }
+            megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
         } else {
             orbitController.setPendingJoinCode(code)
             orbitController.joinByCode(
@@ -1696,6 +1797,33 @@ fun MegaChatGoApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
+    val isInsideOrbitRoom = currentRoute == MegaNavRoutes.ROUTE_ORBIT_ROOM
+    val handleGoToOngoingOrbitEntries: (
+        List<com.example.orbit.OrbitLivePrivateEntry>,
+        String,
+        Boolean
+    ) -> Unit = { entries, peerName, isLocked ->
+        when {
+            entries.isEmpty() -> {
+                megaViewModel.showToast("This Orbit has ended")
+                orbitController.refreshOngoingPrivateOrbits(showLoading = false)
+            }
+            entries.size > 1 -> {
+                multiPrivateOrbitPickerState = Triple(peerName, entries, isLocked)
+            }
+            else -> {
+                orbitController.enterOrJoinLivePrivateOrbit(
+                    entry = entries.first(),
+                    onJoined = {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onError = { msg -> megaViewModel.showToast(msg) }
+                )
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         com.example.maintenance.MaintenanceManager.hydrate(context)
@@ -1988,28 +2116,142 @@ fun MegaChatGoApp(
         }
     }
 
+    var pendingOrbitPushTapAfterAuth by remember { mutableStateOf<OrbitPushTapPayload?>(null) }
+
+    val extractCleanOrbitCode: (String) -> String = { rawLink ->
+        if (rawLink.equals("orbit", ignoreCase = true) || rawLink.equals("/orbit", ignoreCase = true)) {
+            ""
+        } else {
+            val candidate = if (rawLink.startsWith("orbit/", ignoreCase = true)) rawLink.substringAfter("/") else rawLink
+            com.example.orbit.OrbitInviteCodeHelper.extractCode(candidate).let { c ->
+                val stripped = if (c.startsWith("orbit/", ignoreCase = true)) c.substringAfter("/") else c
+                if (stripped.equals("orbit", ignoreCase = true) || stripped.startsWith("http", ignoreCase = true)) "" else stripped
+            }
+        }
+    }
+
+    val openAuthenticatedOrbitLink: (String) -> Unit = { rawLink ->
+        val cleanedCode = extractCleanOrbitCode(rawLink)
+        orbitController.setPendingJoinCode(cleanedCode)
+        if (cleanedCode.isNotBlank()) {
+            orbitController.joinByCode(
+                rawCodeOrLink = cleanedCode,
+                guestNameInput = "",
+                isLoggedIn = true,
+                onJoined = {
+                    orbitController.setPendingJoinCode("")
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onWaiting = {
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onError = { _, msg, _ ->
+                    if (msg.isNotBlank()) megaViewModel.showToast(msg)
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            )
+        } else {
+            runCatching {
+                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                    launchSingleTop = true
+                }
+            }.onFailure { err ->
+                android.util.Log.w("DeepLink", "Orbit navigation failed: ${err.message}", err)
+            }
+        }
+    }
+
+    val openOrbitFromTap: (OrbitPushTapPayload) -> Unit = { tap ->
+        showSplashScreen = false
+        if (!userProfile.isAuthenticated) {
+            pendingOrbitPushTapAfterAuth = tap
+            val fallbackCode = com.example.orbit.OrbitInviteCodeHelper.extractCode(
+                tap.code.ifBlank { tap.deepLink.ifBlank { tap.url } }
+            ).takeIf { it.startsWith("orb_", ignoreCase = true) }.orEmpty()
+            if (fallbackCode.isNotBlank()) {
+                orbitController.setPendingJoinCode(fallbackCode)
+                megaViewModel.setPendingDeepLink("orbit/$fallbackCode")
+            }
+            megaViewModel.setShowAuthScreen(true)
+            runCatching {
+                navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true }
+            }
+            megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
+        } else {
+            orbitController.resolveOrbitNotificationTap(
+                orbitId = tap.orbitId,
+                rawCode = tap.code,
+                rawDeepLink = tap.deepLink,
+                rawUrl = tap.url,
+                onAlreadyInRoom = {
+                    // Already inside this exact Orbit — do nothing duplicate.
+                },
+                onNavigateJoin = { code ->
+                    orbitController.setPendingJoinCode(code)
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                            launchSingleTop = true
+                        }
+                    }.onFailure { err ->
+                        android.util.Log.w("ORBIT_PUSH", "Orbit join navigation failed: ${err.message}", err)
+                    }
+                },
+                onOpenEndedSummary = {
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) {
+                            launchSingleTop = true
+                        }
+                    }.onFailure { _ ->
+                        megaViewModel.showToast("This Orbit has ended")
+                    }
+                },
+                onError = { msg ->
+                    megaViewModel.showToast(msg)
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(initialOrbitPushTap) {
+        if (initialOrbitPushTap != null) {
+            openOrbitFromTap(initialOrbitPushTap)
+        }
+    }
+
+    LaunchedEffect(warmOrbitPushTapSignal) {
+        val tap = warmOrbitPushTapSignal?.second ?: return@LaunchedEffect
+        openOrbitFromTap(tap)
+    }
+
     LaunchedEffect(warmDeepLinkSignal) {
         val orbitLink = warmDeepLinkSignal?.second.orEmpty()
         if (orbitLink.isNotBlank() &&
             (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(orbitLink) || orbitLink.equals("orbit", ignoreCase = true))
         ) {
             showSplashScreen = false
-            val cleanedCode = if (orbitLink.equals("orbit", ignoreCase = true) || orbitLink.equals("/orbit", ignoreCase = true)) {
-                ""
+            val cleanedCode = extractCleanOrbitCode(orbitLink)
+            if (userProfile.isAuthenticated) {
+                openAuthenticatedOrbitLink(orbitLink)
             } else {
-                val candidate = if (orbitLink.startsWith("orbit/", ignoreCase = true)) orbitLink.substringAfter("/") else orbitLink
-                com.example.orbit.OrbitInviteCodeHelper.extractCode(candidate).let { c ->
-                    val stripped = if (c.startsWith("orbit/", ignoreCase = true)) c.substringAfter("/") else c
-                    if (stripped.equals("orbit", ignoreCase = true) || stripped.startsWith("http", ignoreCase = true)) "" else stripped
+                orbitController.setPendingJoinCode(cleanedCode)
+                megaViewModel.setPendingDeepLink(if (cleanedCode.isNotBlank()) "orbit/$cleanedCode" else "orbit")
+                megaViewModel.setShowAuthScreen(true)
+                runCatching {
+                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true }
                 }
-            }
-            orbitController.setPendingJoinCode(cleanedCode)
-            runCatching {
-                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
-                    launchSingleTop = true
-                }
-            }.onFailure { err ->
-                android.util.Log.w("DeepLink", "Warm Orbit navigation failed: ${err.message}", err)
+                megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
             }
         }
     }
@@ -2026,22 +2268,17 @@ fun MegaChatGoApp(
                 initialDeepLink.equals("orbit", ignoreCase = true)
             ) {
                 showSplashScreen = false
-                val cleanedCode = if (initialDeepLink.equals("orbit", ignoreCase = true) || initialDeepLink.equals("/orbit", ignoreCase = true)) {
-                    ""
+                val cleanedCode = extractCleanOrbitCode(initialDeepLink)
+                if (userProfile.isAuthenticated) {
+                    openAuthenticatedOrbitLink(initialDeepLink)
                 } else {
-                    val candidate = if (initialDeepLink.startsWith("orbit/", ignoreCase = true)) initialDeepLink.substringAfter("/") else initialDeepLink
-                    com.example.orbit.OrbitInviteCodeHelper.extractCode(candidate).let { c ->
-                        val stripped = if (c.startsWith("orbit/", ignoreCase = true)) c.substringAfter("/") else c
-                        if (stripped.equals("orbit", ignoreCase = true) || stripped.startsWith("http", ignoreCase = true)) "" else stripped
+                    orbitController.setPendingJoinCode(cleanedCode)
+                    megaViewModel.setPendingDeepLink(if (cleanedCode.isNotBlank()) "orbit/$cleanedCode" else "orbit")
+                    megaViewModel.setShowAuthScreen(true)
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true }
                     }
-                }
-                orbitController.setPendingJoinCode(cleanedCode)
-                runCatching {
-                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
-                        launchSingleTop = true
-                    }
-                }.onFailure { err ->
-                    android.util.Log.w("DeepLink", "Cold Orbit navigation failed: ${err.message}", err)
+                    megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
                 }
                 return@LaunchedEffect
             }
@@ -2142,9 +2379,23 @@ fun MegaChatGoApp(
 
     LaunchedEffect(userProfile.isAuthenticated) {
         if (userProfile.isAuthenticated) {
+            val pendingPushTap = pendingOrbitPushTapAfterAuth
+            if (pendingPushTap != null) {
+                pendingOrbitPushTapAfterAuth = null
+                megaViewModel.consumePendingDeepLink()
+                openOrbitFromTap(pendingPushTap)
+                return@LaunchedEffect
+            }
             val pending = megaViewModel.consumePendingDeepLink()
             if (!pending.isNullOrBlank()) {
                 android.util.Log.d("DeepLink", "Processing pending deep link after login: $pending")
+                if (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(pending) ||
+                    pending.equals("orbit", ignoreCase = true)
+                ) {
+                    showSplashScreen = false
+                    openAuthenticatedOrbitLink(pending)
+                    return@LaunchedEffect
+                }
                 megaViewModel.handleDeepLink(pending, navigateWhenDone = true, fromQrOrExternalLink = true)
                 runCatching {
                     when {
@@ -2596,9 +2847,15 @@ fun MegaChatGoApp(
                 launchSingleTop = true
             }
         } else if (com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(cleanUrl)) {
-            orbitController.setPendingJoinCode(cleanUrl)
-            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
-                launchSingleTop = true
+            val cleanedCode = extractCleanOrbitCode(cleanUrl)
+            if (userProfile.isAuthenticated) {
+                openAuthenticatedOrbitLink(cleanUrl)
+            } else {
+                orbitController.setPendingJoinCode(cleanedCode)
+                megaViewModel.setPendingDeepLink(if (cleanedCode.isNotBlank()) "orbit/$cleanedCode" else "orbit")
+                megaViewModel.setShowAuthScreen(true)
+                runCatching { navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true } }
+                megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
             }
         } else {
             val path = try {
@@ -3161,6 +3418,17 @@ fun MegaChatGoApp(
                         showGlobalNotificationsScreen = false
                         megaViewModel.openLiveFromNotification(notif)
                     },
+                    onOpenOrbitNotification = { notif ->
+                        showGlobalNotificationsScreen = false
+                        openOrbitFromTap(
+                            OrbitPushTapPayload(
+                                orbitId = notif.postId.trim(),
+                                code = "",
+                                deepLink = notif.commentId.trim(),
+                                url = notif.commentId.trim()
+                            )
+                        )
+                    },
                     onJoinLiveStream = { stream ->
                         showGlobalNotificationsScreen = false
                         megaViewModel.joinLiveStream(stream)
@@ -3198,7 +3466,10 @@ fun MegaChatGoApp(
             LocalMediaRetryTick provides mediaRetryTick,
             com.example.ui.components.LocalSeasonalLiveFrameActive provides isSeasonalActive,
             com.example.ui.components.LocalSeasonalGiftBubblesActive provides isGiftBubblesActive,
-            com.example.ui.components.LocalSeasonalSantaCapActive provides isSantaCapActive
+            com.example.ui.components.LocalSeasonalSantaCapActive provides isSantaCapActive,
+            com.example.orbit.components.LocalOrbitPlayPostHandler provides { pid ->
+                if (pid.isNotBlank()) playInOrbitPostId = pid
+            }
         ) {
         Box(
             modifier = Modifier
@@ -3739,6 +4010,7 @@ fun MegaChatGoApp(
                                 megaViewModel.triggerTabRefresh(MegaBottomTab.CHATS)
                                 megaViewModel.refreshUserWarningCounts()
                                 megaViewModel.refreshMyBlockedUsers()
+                                orbitController.refreshOngoingPrivateOrbits(showLoading = false)
                             },
                             onSearchQueryChange = { megaViewModel.setChatSearchQuery(it) },
                             onChatClick = navigateToChatRoom,
@@ -3885,6 +4157,13 @@ fun MegaChatGoApp(
                                     .firstOrNull { it.status == com.example.network.BadgeStatus.CLAIMABLE }
                                     ?.item
                             },
+                            ongoingPrivateOrbits = ongoingPrivateOrbits,
+                            ongoingPrivateOrbitsByPeerId = ongoingPrivateOrbitsByPeerId,
+                            hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+                            isAppForegrounded = isAppForegrounded,
+                            isInsideOrbitRoom = isInsideOrbitRoom,
+                            onMarkOrbitRingBubbleSeen = { orbitController.markOrbitRingBubbleSeen() },
+                            onGoToOngoingOrbit = handleGoToOngoingOrbitEntries,
                             onDisposeCleanup = { megaViewModel.cancelChatRealtime() }
                         )
                     }
@@ -5503,33 +5782,48 @@ fun MegaChatGoApp(
                     }
 
                     composable(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
-                        com.example.orbit.screens.OrbitJoinScreen(
-                            controller = orbitController,
-                            initialCode = orbitPendingJoinCode,
-                            isLoggedIn = userProfile.isAuthenticated,
-                            isDarkMode = userProfile.isDarkMode,
-                            isDataSaverEnabled = userProfile.isDataSaverEnabled,
-                            onBack = {
-                                if (!navController.popBackStack()) {
-                                    navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                        LaunchedEffect(userProfile.isAuthenticated) {
+                            if (!userProfile.isAuthenticated) {
+                                val code = orbitPendingJoinCode.trim()
+                                if (code.isNotBlank()) {
+                                    megaViewModel.setPendingDeepLink("orbit/$code")
                                 }
-                            },
-                            onJoinedRoom = {
-                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                megaViewModel.setShowAuthScreen(true)
+                                navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
                                     popUpTo(MegaNavRoutes.ROUTE_ORBIT_JOIN) { inclusive = true }
                                     launchSingleTop = true
                                 }
-                            },
-                            onOpenReplay = { roomId ->
-                                orbitController.loadReplay(
-                                    roomId = roomId,
-                                    onReady = {
-                                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_REPLAY) { launchSingleTop = true }
-                                    },
-                                    onError = { msg -> megaViewModel.showToast(msg) }
-                                )
                             }
-                        )
+                        }
+                        if (userProfile.isAuthenticated) {
+                            com.example.orbit.screens.OrbitJoinScreen(
+                                controller = orbitController,
+                                initialCode = orbitPendingJoinCode,
+                                isLoggedIn = true,
+                                isDarkMode = userProfile.isDarkMode,
+                                isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                    }
+                                },
+                                onJoinedRoom = {
+                                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                        popUpTo(MegaNavRoutes.ROUTE_ORBIT_JOIN) { inclusive = true }
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onOpenReplay = { roomId ->
+                                    orbitController.loadReplay(
+                                        roomId = roomId,
+                                        onReady = {
+                                            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_REPLAY) { launchSingleTop = true }
+                                        },
+                                        onError = { msg -> megaViewModel.showToast(msg) }
+                                    )
+                                }
+                            )
+                        }
                     }
 
                     composable(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
@@ -5547,6 +5841,11 @@ fun MegaChatGoApp(
                             onExitBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_CHATS)
+                                }
+                            },
+                            onOpenPostDetail = { postId ->
+                                if (postId.isNotBlank()) {
+                                    navController.navigate("post_detail/$postId") { launchSingleTop = true }
                                 }
                             }
                         )
@@ -6380,6 +6679,12 @@ fun MegaChatGoApp(
                                             launchSingleTop = true
                                         }
                                     },
+                                    ongoingPrivateOrbitsByPeerId = ongoingPrivateOrbitsByPeerId,
+                                    hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+                                    isAppForegrounded = isAppForegrounded,
+                                    isInsideOrbitRoom = isInsideOrbitRoom,
+                                    onMarkOrbitRingBubbleSeen = { orbitController.markOrbitRingBubbleSeen() },
+                                    onGoToOngoingOrbit = handleGoToOngoingOrbitEntries,
                                     onStartVideoCall = {
                                         megaViewModel.startOutgoingCall(
                                             chat = resolvedChat,
@@ -6970,6 +7275,7 @@ fun MegaChatGoApp(
                 com.example.orbit.screens.OrbitChooserSheet(
                     isDarkMode = userProfile.isDarkMode,
                     isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                    ongoingPrivateCount = ongoingPrivateOrbits.size,
                     onDismiss = { showOrbitChooserSheet = false },
                     onCreatePrivate = {
                         orbitCreateInitialType = "private"
@@ -6986,7 +7292,102 @@ fun MegaChatGoApp(
                     },
                     onOpenMyOrbits = {
                         navController.navigate(MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS) { launchSingleTop = true }
+                    },
+                    onOpenOngoingPrivateOrbits = {
+                        orbitController.refreshOngoingPrivateOrbits(showLoading = ongoingPrivateOrbits.isEmpty())
+                        showOngoingPrivateOrbitsSheet = true
                     }
+                )
+            }
+
+            if (showOngoingPrivateOrbitsSheet) {
+                val lockedOrbitPeerIds = remember(chatLockRows, rootSessionUnlockedPeerIds) {
+                    chatLockRows
+                        .map { com.example.orbit.normalizeOrbitPeerId(it.peer_id) }
+                        .filter { pid -> pid.isNotBlank() && pid !in rootSessionUnlockedPeerIds }
+                        .toSet()
+                }
+                com.example.orbit.screens.OrbitOngoingPrivateOrbitsSheet(
+                    entries = ongoingPrivateOrbits,
+                    isLoading = isLoadingOngoingPrivateOrbits,
+                    errorMessage = ongoingPrivateOrbitsError,
+                    lockedPeerIds = lockedOrbitPeerIds,
+                    isDarkMode = userProfile.isDarkMode,
+                    isDataSaverEnabled = userProfile.isDataSaverEnabled,
+                    hasSeenOrbitRingBubble = hasSeenOrbitRingBubble,
+                    isAppForegrounded = isAppForegrounded,
+                    isInsideOrbitRoom = isInsideOrbitRoom,
+                    onMarkOrbitRingBubbleSeen = { orbitController.markOrbitRingBubbleSeen() },
+                    onRefresh = { orbitController.refreshOngoingPrivateOrbits(showLoading = true) },
+                    onSelectEntry = { chosenEntry ->
+                        val normPeer = com.example.orbit.normalizeOrbitPeerId(chosenEntry.peerUserId)
+                        val peerLockedNow = normPeer.isNotBlank() && normPeer in lockedOrbitPeerIds
+                        if (!peerLockedNow) {
+                            orbitController.enterOrJoinLivePrivateOrbit(
+                                entry = chosenEntry,
+                                onJoined = {
+                                    navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onError = { msg -> megaViewModel.showToast(msg) }
+                            )
+                        } else {
+                            val fragAct = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                                .filterIsInstance<androidx.fragment.app.FragmentActivity>()
+                                .firstOrNull()
+                            if (fragAct != null &&
+                                com.example.network.BiometricUnlockHelper.isAvailable(context) &&
+                                com.example.network.ChatLockLocalPrefs.isBiometricEnabled(context)
+                            ) {
+                                com.example.network.BiometricUnlockHelper.showPrompt(
+                                    activity = fragAct,
+                                    title = "Unlock chat",
+                                    subtitle = "Verify to enter Private Orbit",
+                                    onSuccess = {
+                                        megaViewModel.markPeerUnlockedForSession(normPeer)
+                                        orbitController.enterOrJoinLivePrivateOrbit(
+                                            entry = chosenEntry,
+                                            onJoined = {
+                                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onError = { msg -> megaViewModel.showToast(msg) }
+                                        )
+                                    },
+                                    onFallbackToPin = {
+                                        megaViewModel.showToast("Unlock chat in Chats tab first to enter this locked Private Orbit")
+                                    }
+                                )
+                            } else {
+                                megaViewModel.showToast("Unlock chat in Chats tab first to enter this locked Private Orbit")
+                            }
+                        }
+                    },
+                    onDismiss = { showOngoingPrivateOrbitsSheet = false }
+                )
+            }
+
+            multiPrivateOrbitPickerState?.let { (peerName, peerEntries, peerIsLocked) ->
+                com.example.orbit.components.OrbitMultiPrivateRoomPickerSheet(
+                    peerName = peerName,
+                    entries = peerEntries,
+                    isDarkMode = userProfile.isDarkMode,
+                    isLocked = peerIsLocked,
+                    onSelectEntry = { chosen ->
+                        multiPrivateOrbitPickerState = null
+                        orbitController.enterOrJoinLivePrivateOrbit(
+                            entry = chosen,
+                            onJoined = {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onError = { msg -> megaViewModel.showToast(msg) }
+                        )
+                    },
+                    onDismiss = { multiPrivateOrbitPickerState = null }
                 )
             }
 
@@ -7022,6 +7423,49 @@ fun MegaChatGoApp(
                         orbitController.setPreselectedPrivatePeer(peer.userId, peer.name, peer.chatId)
                         orbitCreateInitialType = "private"
                         navController.navigate(MegaNavRoutes.ROUTE_ORBIT_CREATE) { launchSingleTop = true }
+                    }
+                )
+            }
+
+            playInOrbitPostId?.let { targetPostId ->
+                com.example.orbit.components.OrbitPlayInOrbitSheet(
+                    postId = targetPostId,
+                    currentUserId = userProfile.id,
+                    isDarkMode = userProfile.isDarkMode,
+                    onDismiss = { playInOrbitPostId = null },
+                    onStartOpenOrbit = { resolvedPost ->
+                        orbitController.startOrbitWithPost(
+                            post = resolvedPost,
+                            type = "open",
+                            onEntered = {
+                                playInOrbitPostId = null
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) { launchSingleTop = true }
+                            },
+                            onError = { msg ->
+                                playInOrbitPostId = null
+                                megaViewModel.showToast(msg)
+                            }
+                        )
+                    },
+                    onAddToLiveOrbit = { roomId, resolvedPost ->
+                        orbitController.addPostToLiveOrbitAndEnter(
+                            roomId = roomId,
+                            post = resolvedPost,
+                            onEntered = {
+                                playInOrbitPostId = null
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) { launchSingleTop = true }
+                            },
+                            onError = { msg ->
+                                playInOrbitPostId = null
+                                megaViewModel.showToast(msg)
+                            }
+                        )
+                    },
+                    onStartPrivateOrbitWithPeerPicker = { resolvedPost ->
+                        playInOrbitPostId = null
+                        orbitController.setPendingInitialPost(resolvedPost)
+                        orbitCreateInitialType = "private"
+                        showOrbitPeerPickerSheet = true
                     }
                 )
             }

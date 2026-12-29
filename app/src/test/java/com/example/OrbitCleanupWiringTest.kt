@@ -148,7 +148,7 @@ class OrbitCleanupWiringTest {
             }
             for (i in queueTable.indices) {
                 val item = queueTable[i]
-                if (item.url.contains("/orbit-media/")) {
+                if (item.url?.contains("/orbit-media/") == true) {
                     queueTable[i] = item.copy(thumbnailUrl = null)
                 }
             }

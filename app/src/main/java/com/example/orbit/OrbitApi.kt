@@ -3,6 +3,8 @@ package com.example.orbit
 import android.util.Log
 import com.example.network.SupabaseClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -42,7 +44,9 @@ object OrbitApi {
     private const val TABLE_QUEUE = "orbit_queue"
     private const val TABLE_EVENTS = "orbit_events"
     private const val TABLE_ORBIT_COMMENT_LIKES = "orbit_comment_likes"
+    private const val TABLE_ORBIT_REACTIONS = "orbit_reactions"
     private const val TABLE_HOST_SETTINGS = "orbit_host_settings"
+    private const val TABLE_USER_LIBRARY = "user_media_library"
 
     // Caches learned event_type aliases when DB check constraint rejects a synonym (e.g. left vs leave)
     private val resolvedEventTypeAliases = ConcurrentHashMap<String, String>()
@@ -55,7 +59,8 @@ object OrbitApi {
         "raise_hand" to listOf("hand_raise", "hand_raised", "system"),
         "play" to listOf("media_play", "playback_play", "system"),
         "pause" to listOf("media_pause", "playback_pause", "system"),
-        "seek" to listOf("media_seek", "playback_seek", "system")
+        "seek" to listOf("media_seek", "playback_seek", "system"),
+        "suggestion_declined" to listOf("system")
     )
 
     private val json = Json {
@@ -364,6 +369,42 @@ object OrbitApi {
         }
     }
 
+    /**
+     * Calls Supabase Edge Function `send-orbit-push` with `{ orbit_id }`.
+     * Verify JWT is ON server-side; uses executeWithAuthRetry matching send-live-push/cleanup-orbit-media.
+     * Server blocks Private Orbits and deduplicates via `push_sent_at`.
+     */
+    suspend fun invokeSendOrbitPush(orbitId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanOrbitId = orbitId.trim()
+        if (cleanOrbitId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Missing orbit_id"))
+        }
+        val payload = buildJsonObject {
+            put("orbit_id", cleanOrbitId)
+        }.toString()
+        val mediaType = "application/json".toMediaType()
+        val url = "${baseUrl()}/functions/v1/send-orbit-push"
+        runCatching {
+            val (httpCode, raw, ok) = executeWithAuthRetry { token ->
+                Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $token")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toRequestBody(mediaType))
+                    .build()
+            }
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val objOk = obj?.get("ok")?.jsonPrimitive?.booleanOrNull
+            if (!ok || httpCode !in 200..299 || objOk == false) {
+                val errMsg = obj?.get("error")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: raw.trim().ifBlank { "send-orbit-push failed (HTTP $httpCode)" }
+                error(errMsg)
+            }
+            Unit
+        }
+    }
+
     // ---- Rooms ----
     suspend fun createRoom(
         hostId: String,
@@ -421,6 +462,25 @@ object OrbitApi {
 
     suspend fun updateRoomTheme(roomId: String, themeId: String): Result<OrbitRoom?> =
         updateRoom(roomId, buildJsonObject { put("theme_id", themeId) })
+
+    suspend fun updateRoomMediaIndex(roomId: String, mediaIndex: Int): Result<OrbitRoom?> =
+        updateRoom(roomId, buildJsonObject { put("current_media_index", mediaIndex.coerceAtLeast(0)) })
+
+    /**
+     * Fetches ONLY currently live Orbits where the current user is the host (for Play in Orbit sheet).
+     */
+    suspend fun fetchMyLiveHostOrbits(userId: String): Result<List<OrbitRoom>> = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) {
+            return@withContext Result.success(emptyList())
+        }
+        restGet(
+            TABLE_ROOMS,
+            "host_id=eq.${encode(userId)}&status=eq.live&order=started_at.desc.nullslast,created_at.desc&limit=25"
+        ).mapCatching { arr ->
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }.getOrNull() }
+                .filter { it.isLive && it.hostId.equals(userId, ignoreCase = true) }
+        }
+    }
 
     // ---- Invites ----
     suspend fun createInvite(
@@ -503,24 +563,47 @@ object OrbitApi {
 
     suspend fun insertQueueItem(
         roomId: String,
-        url: String,
+        url: String?,
         source: String,
-        title: String,
+        title: String?,
         thumbnailUrl: String?,
         durationSeconds: Double?,
         note: String?,
         addedBy: String?,
         addedByGuestId: String?,
         position: Int,
-        status: String
+        status: String,
+        artist: String? = null,
+        externalId: String? = null,
+        postId: String? = null,
+        postAuthorUsername: String? = null,
+        postMediaType: String? = null,
+        isPrivatePost: Boolean = false
     ): Result<OrbitQueueItem> {
         val body = buildJsonObject {
             put("room_id", roomId)
-            put("url", url)
             put("source", source)
-            put("title", title)
-            if (!thumbnailUrl.isNullOrBlank()) put("thumbnail_url", thumbnailUrl)
-            if (durationSeconds != null && durationSeconds > 0.0) put("duration_seconds", durationSeconds)
+            if (isPrivatePost) {
+                // Zero-leak privacy rule for private MegaChat posts: store post_id ONLY!
+                put("url", JsonNull)
+                put("thumbnail_url", JsonNull)
+                put("title", JsonNull)
+                put("post_author_username", JsonNull)
+                put("post_media_type", JsonNull)
+            } else {
+                val cleanUrl = url?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanUrl != null) put("url", cleanUrl) else put("url", JsonNull)
+                val cleanTitle = title?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanTitle != null) put("title", cleanTitle) else put("title", JsonNull)
+                val cleanThumb = thumbnailUrl?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanThumb != null) put("thumbnail_url", cleanThumb)
+                if (!postAuthorUsername.isNullOrBlank()) put("post_author_username", postAuthorUsername.trim())
+                if (!postMediaType.isNullOrBlank()) put("post_media_type", postMediaType.trim())
+            }
+            if (!postId.isNullOrBlank()) put("post_id", postId.trim())
+            if (!artist.isNullOrBlank() && !isPrivatePost) put("artist", artist.trim())
+            if (!externalId.isNullOrBlank()) put("external_id", externalId.trim())
+            if (durationSeconds != null && durationSeconds > 0.0 && !isPrivatePost) put("duration_seconds", durationSeconds)
             if (!note.isNullOrBlank()) put("note", note.trim())
             if (!addedBy.isNullOrBlank()) put("added_by", addedBy)
             if (!addedByGuestId.isNullOrBlank()) put("added_by_guest_id", addedByGuestId)
@@ -537,6 +620,128 @@ object OrbitApi {
         restPatch(TABLE_QUEUE, "id=eq.${encode(itemId)}", patch).mapCatching { arr ->
             arr.firstOrNull()?.let { json.decodeFromJsonElement(OrbitQueueItem.serializer(), it) }
         }
+
+    // ---- User Media Library (public.user_media_library, RLS own select/insert/delete only) ----
+    suspend fun fetchUserLibrary(userId: String): Result<List<OrbitLibraryItem>> {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) {
+            return Result.success(emptyList())
+        }
+        return restGet(
+            TABLE_USER_LIBRARY,
+            "user_id=eq.${encode(userId)}&order=created_at.desc&limit=100"
+        ).mapCatching { arr ->
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(OrbitLibraryItem.serializer(), it) }.getOrNull() }
+        }
+    }
+
+    suspend fun saveToUserLibrary(userId: String, item: OrbitMediaMetadata): Result<OrbitLibraryItem> {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) {
+            return Result.failure(IllegalStateException("Sign in to save media to My Library"))
+        }
+        val safeUrl = item.url.orEmpty().trim()
+        val extId = item.externalId?.trim()?.takeIf { it.isNotBlank() }
+            ?: safeUrl.take(240)
+        val body = buildJsonObject {
+            put("user_id", userId)
+            put("source", item.source.lowercase())
+            put("external_id", extId)
+            put("url", safeUrl)
+            put("title", item.title.orEmpty().trim().ifBlank { orbitSourceDisplayLabel(item.source) })
+            if (!item.artist.isNullOrBlank()) put("artist", item.artist.trim())
+            if (!item.thumbnailUrl.isNullOrBlank()) put("thumbnail_url", item.thumbnailUrl.trim())
+            if (item.durationSeconds != null && item.durationSeconds > 0.0) {
+                put("duration_seconds", item.durationSeconds)
+            }
+        }
+        return restPost(
+            TABLE_USER_LIBRARY,
+            body,
+            prefer = "resolution=merge-duplicates,return=representation",
+            query = "on_conflict=user_id,source,external_id"
+        ).mapCatching { arr ->
+            val obj = arr.firstOrNull()?.jsonObject ?: error("No library row returned")
+            json.decodeFromJsonElement(OrbitLibraryItem.serializer(), obj)
+        }
+    }
+
+    suspend fun deleteFromUserLibrary(userId: String, libraryId: String): Result<Unit> {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) {
+            return Result.failure(IllegalStateException("Sign in required"))
+        }
+        return restDelete(TABLE_USER_LIBRARY, "id=eq.${encode(libraryId)}&user_id=eq.${encode(userId)}")
+    }
+
+    // ---- Recent Media queued by current user ----
+    suspend fun fetchRecentQueuedMedia(userId: String, limit: Int = 20): Result<List<OrbitSearchResultItem>> {
+        if (userId.isBlank() || !SupabaseClient.isValidUuid(userId)) {
+            return Result.success(emptyList())
+        }
+        return restGet(
+            TABLE_QUEUE,
+            "added_by=eq.${encode(userId)}&status=neq.removed&order=created_at.desc&limit=${limit * 2}"
+        ).mapCatching { arr ->
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(OrbitQueueItem.serializer(), it) }.getOrNull() }
+                .filter { !it.url.isNullOrBlank() && !it.isMegaChatPost }
+                .distinctBy { "${it.source.lowercase()}:${it.externalId?.takeIf { e -> e.isNotBlank() } ?: it.safeUrl}" }
+                .take(limit)
+                .map { q ->
+                    val safeUrl = q.safeUrl
+                    OrbitSearchResultItem(
+                        source = q.source,
+                        externalId = q.externalId?.takeIf { it.isNotBlank() } ?: safeUrl,
+                        url = safeUrl,
+                        title = formatOrbitMediaDisplayTitle(q.title, q.source, safeUrl),
+                        artist = q.artist.orEmpty(),
+                        thumbnailUrl = q.thumbnailUrl,
+                        durationSeconds = q.durationSeconds,
+                        isAudioOnly = isOrbitMusicSource(q.source)
+                    )
+                }
+        }
+    }
+
+    // ---- Trending Media from Open Orbits ONLY (NEVER private rooms!) ----
+    suspend fun fetchTrendingOrbitMedia(limit: Int = 20): Result<List<OrbitSearchResultItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val openRooms = restGet(
+                TABLE_ROOMS,
+                "type=eq.open&select=id&order=created_at.desc&limit=40"
+            ).getOrDefault(JsonArray(emptyList()))
+                .mapNotNull { it.jsonObject["id"]?.jsonPrimitive?.contentOrNull?.takeIf { id -> id.isNotBlank() } }
+                .distinct()
+            if (openRooms.isEmpty()) return@runCatching emptyList()
+
+            val idCsv = openRooms.joinToString(",")
+            val qRows = restGet(
+                TABLE_QUEUE,
+                "room_id=in.($idCsv)&status=neq.removed&order=created_at.desc&limit=160"
+            ).getOrDefault(JsonArray(emptyList()))
+                .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitQueueItem.serializer(), it) }.getOrNull() }
+                .filter { !it.url.isNullOrBlank() && !it.source.equals("image", ignoreCase = true) && !it.isMegaChatPost }
+
+            val grouped = qRows.groupBy {
+                "${it.source.lowercase()}:${it.externalId?.takeIf { e -> e.isNotBlank() } ?: it.safeUrl}"
+            }
+            grouped.entries
+                .sortedByDescending { it.value.size }
+                .take(limit)
+                .map { (_, items) ->
+                    val top = items.first()
+                    val safeUrl = top.safeUrl
+                    OrbitSearchResultItem(
+                        source = top.source,
+                        externalId = top.externalId?.takeIf { it.isNotBlank() } ?: safeUrl,
+                        url = safeUrl,
+                        title = formatOrbitMediaDisplayTitle(top.title, top.source, safeUrl),
+                        artist = top.artist.orEmpty(),
+                        thumbnailUrl = top.thumbnailUrl,
+                        durationSeconds = top.durationSeconds,
+                        playCount = items.size.toLong(),
+                        isAudioOnly = isOrbitMusicSource(top.source)
+                    )
+                }
+        }
+    }
 
     // ---- Events (comments, reactions, raise_hand, play/pause/seek, etc.) ----
     suspend fun fetchEvents(
@@ -673,6 +878,117 @@ object OrbitApi {
             TABLE_ORBIT_COMMENT_LIKES,
             "room_id=eq.${encode(roomId)}&comment_event_id=eq.${encode(commentEventId)}&$actorFilter"
         )
+    }
+
+    // ---- Orbit Live Reactions (orbit_reactions + increment_orbit_reaction RPC + future-ready orbit-guest-reaction) ----
+    suspend fun fetchOrbitReactions(roomId: String): Result<List<OrbitReactionRow>> =
+        restGet(
+            TABLE_ORBIT_REACTIONS,
+            "room_id=eq.${encode(roomId)}&select=*&order=tap_count.desc"
+        ).mapCatching { arr ->
+            arr.mapNotNull { runCatching { json.decodeFromJsonElement(OrbitReactionRow.serializer(), it) }.getOrNull() }
+        }
+
+    suspend fun incrementOrbitReactionRpc(
+        roomId: String,
+        reaction: String,
+        amount: Int
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cleanKey = OrbitReactionType.fromKey(reaction)?.key
+            ?: return@withContext Result.failure(IllegalArgumentException("Unsupported reaction: $reaction"))
+        val safeAmount = amount.coerceAtLeast(1)
+        val payload = buildJsonObject {
+            put("p_room_id", roomId)
+            put("p_reaction", cleanKey)
+            put("p_amount", safeAmount)
+        }
+        val url = "${baseUrl()}/rest/v1/rpc/increment_orbit_reaction"
+        val mediaType = "application/json".toMediaType()
+        runCatching {
+            val (code, body, ok) = executeWithAuthRetry { token ->
+                Request.Builder()
+                    .url(url)
+                    .header("apikey", anonKey())
+                    .header("Authorization", "Bearer $token")
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .post(payload.toString().toRequestBody(mediaType))
+                    .build()
+            }
+            if (!ok) throw formatFailure("increment_orbit_reaction", "RPC", code, body)
+            val trimmed = body.trim()
+            trimmed.toIntOrNull()
+                ?: runCatching {
+                    val el = json.parseToJsonElement(trimmed)
+                    when (el) {
+                        is JsonPrimitive -> el.intOrNull
+                        is JsonObject -> el["tap_count"]?.jsonPrimitive?.intOrNull
+                            ?: el["count"]?.jsonPrimitive?.intOrNull
+                        is JsonArray -> el.firstOrNull()?.let { first ->
+                            (first as? JsonPrimitive)?.intOrNull
+                                ?: (first as? JsonObject)?.get("tap_count")?.jsonPrimitive?.intOrNull
+                        }
+                        else -> null
+                    }
+                }.getOrNull()
+                ?: safeAmount
+        }
+    }
+
+    /**
+     * Future-ready guest reaction caller. Guests must use `orbit-guest-reaction` only
+     * (never anonymous sign-in, never direct anon insert on orbit_reactions).
+     */
+    suspend fun invokeOrbitGuestReaction(
+        roomId: String,
+        reaction: String,
+        amount: Int,
+        guestId: String,
+        guestName: String,
+        inviteCode: String?
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cleanKey = OrbitReactionType.fromKey(reaction)?.key
+            ?: return@withContext Result.failure(IllegalArgumentException("Unsupported reaction: $reaction"))
+        if (guestId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Missing guest_id"))
+        }
+        val payload = buildJsonObject {
+            put("room_id", roomId)
+            put("reaction", cleanKey)
+            put("amount", amount.coerceAtLeast(1))
+            put("guest_id", guestId)
+            put("guest_name", guestName.trim().ifBlank { "Guest" })
+            if (inviteCode.isNullOrBlank()) {
+                put("invite_code", JsonNull)
+            } else {
+                put("invite_code", inviteCode.trim())
+            }
+        }
+        val mediaType = "application/json".toMediaType()
+        val url = "${baseUrl()}/functions/v1/orbit-guest-reaction"
+        runCatching {
+            val key = anonKey()
+            val (httpCode, raw, ok) = httpClient.newCall(
+                Request.Builder()
+                    .url(url)
+                    .header("apikey", key)
+                    .header("Authorization", "Bearer $key")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(mediaType))
+                    .build()
+            ).execute().use { resp ->
+                Triple(resp.code, resp.body?.string().orEmpty(), resp.isSuccessful)
+            }
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val errMsg = obj?.get("error")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: obj?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() && !ok }
+            if (!ok || httpCode !in 200..299 || !errMsg.isNullOrBlank()) {
+                error(errMsg ?: raw.trim().ifBlank { "orbit-guest-reaction HTTP $httpCode" })
+            }
+            obj?.get("tap_count")?.jsonPrimitive?.intOrNull
+                ?: obj?.get("count")?.jsonPrimitive?.intOrNull
+                ?: amount.coerceAtLeast(1)
+        }
     }
 
     // ---- Host Settings ----
@@ -846,6 +1162,147 @@ object OrbitApi {
         }
     }
 
+    // ---- Ongoing Private Orbits ONLY (strictly current user as host/invited/participant; never leaks other users' private rooms) ----
+    suspend fun fetchMyOngoingPrivateOrbits(userId: String): Result<List<OrbitLivePrivateEntry>> = withContext(Dispatchers.IO) {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank() || !SupabaseClient.isValidUuid(cleanUid)) {
+            return@withContext Result.success(emptyList())
+        }
+        runCatching {
+            coroutineScope {
+                val hostedDef = async {
+                    restGet(
+                        TABLE_ROOMS,
+                        "type=eq.private&status=eq.live&host_id=eq.${encode(cleanUid)}&order=started_at.desc.nullslast,created_at.desc&limit=30"
+                    )
+                }
+                val invitesDef = async {
+                    restGet(
+                        TABLE_INVITES,
+                        "invited_user_id=eq.${encode(cleanUid)}&revoked_at=is.null&order=created_at.desc&limit=40"
+                    )
+                }
+                val partsDef = async {
+                    restGet(
+                        TABLE_PARTICIPANTS,
+                        "user_id=eq.${encode(cleanUid)}&order=created_at.desc&limit=40"
+                    )
+                }
+
+                val hostedRooms = hostedDef.await().getOrThrow()
+                    .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }.getOrNull() }
+                val myInvites = invitesDef.await().getOrThrow()
+                    .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitInvite.serializer(), it) }.getOrNull() }
+                val myParts = partsDef.await().getOrThrow()
+                    .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitParticipant.serializer(), it) }.getOrNull() }
+
+                val hostedMap = hostedRooms.associateBy { it.id }
+                val nowMs = System.currentTimeMillis()
+                val invitedRoomIds = myInvites
+                    .filter { !it.isRevoked && !it.isExpired && it.roomId.isNotBlank() }
+                    .map { it.roomId }
+                val partRoomIds = myParts
+                    .filter {
+                        val st = it.status.lowercase()
+                        st != "kicked" && st != "declined" && it.roomId.isNotBlank()
+                    }
+                    .map { it.roomId }
+
+                val extraRoomIds = (invitedRoomIds + partRoomIds)
+                    .distinct()
+                    .filter { it !in hostedMap }
+
+                val extraRooms = if (extraRoomIds.isNotEmpty()) {
+                    val idCsv = extraRoomIds.joinToString(",")
+                    restGet(
+                        TABLE_ROOMS,
+                        "id=in.($idCsv)&type=eq.private&status=eq.live&order=started_at.desc.nullslast,created_at.desc&limit=40"
+                    ).getOrThrow()
+                        .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitRoom.serializer(), it) }.getOrNull() }
+                } else emptyList()
+
+                val livePrivateRooms = (hostedRooms + extraRooms)
+                    .distinctBy { it.id }
+                    .filter { r ->
+                        r.isPrivate && r.isLive && run {
+                            val expMs = parseOrbitIsoMs(r.inviteExpiresAt)
+                            expMs <= 0L || nowMs <= expMs
+                        }
+                    }
+
+                if (livePrivateRooms.isEmpty()) return@coroutineScope emptyList()
+
+                val roomIdsCsv = livePrivateRooms.joinToString(",") { it.id }
+                val allPartsDef = async {
+                    restGet(
+                        TABLE_PARTICIPANTS,
+                        "room_id=in.($roomIdsCsv)&order=created_at.asc"
+                    )
+                }
+                val allInvitesDef = async {
+                    restGet(
+                        TABLE_INVITES,
+                        "room_id=in.($roomIdsCsv)&revoked_at=is.null&order=created_at.desc"
+                    )
+                }
+                val allParts = allPartsDef.await().getOrDefault(JsonArray(emptyList()))
+                    .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitParticipant.serializer(), it) }.getOrNull() }
+                val allInvites = allInvitesDef.await().getOrDefault(JsonArray(emptyList()))
+                    .mapNotNull { runCatching { json.decodeFromJsonElement(OrbitInvite.serializer(), it) }.getOrNull() }
+
+                val prelim = filterVisibleOngoingPrivateOrbitsForUser(
+                    myUserId = cleanUid,
+                    rooms = livePrivateRooms,
+                    invitesByRoom = allInvites.groupBy { it.roomId },
+                    participantsByRoom = allParts.groupBy { it.roomId },
+                    nowMs = nowMs
+                )
+                if (prelim.isEmpty()) return@coroutineScope emptyList()
+
+                val peerProfiles = fetchProfilesLite(prelim.map { it.peerUserId }.distinct())
+                prelim.map { entry ->
+                    val prof = peerProfiles[entry.peerUserId]
+                        ?: peerProfiles.entries.firstOrNull { normalizeOrbitPeerId(it.key) == entry.peerUserId }?.value
+                    if (prof != null) {
+                        entry.copy(
+                            peerName = prof.displayName,
+                            peerHandle = prof.handle,
+                            peerAvatarUrl = prof.avatarUrl
+                        )
+                    } else entry
+                }
+            }
+        }
+    }
+
+    fun subscribeOngoingPrivateOrbitsRealtime(
+        myUserId: String,
+        onChanged: () -> Unit
+    ): List<SupabaseClient.SupabaseChannel> {
+        val cleanUid = myUserId.trim()
+        if (cleanUid.isBlank() || !SupabaseClient.isValidUuid(cleanUid)) return emptyList()
+        return listOf(
+            SupabaseClient.channel("orbit_priv_rooms_$cleanUid").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_ROOMS,
+                filter = "type=eq.private",
+                onUpdate = { onChanged() }
+            ),
+            SupabaseClient.channel("orbit_priv_invites_$cleanUid").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_INVITES,
+                filter = "invited_user_id=eq.$cleanUid",
+                onUpdate = { onChanged() }
+            ),
+            SupabaseClient.channel("orbit_priv_parts_$cleanUid").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_PARTICIPANTS,
+                filter = "",
+                onUpdate = { onChanged() }
+            )
+        )
+    }
+
     // ---- Fetch profiles for participant avatars/names ----
     suspend fun fetchProfilesLite(userIds: List<String>): Map<String, OrbitParticipantProfileLite> = withContext(Dispatchers.IO) {
         val clean = userIds.filter { it.isNotBlank() && SupabaseClient.isValidUuid(it) }.distinct()
@@ -875,14 +1332,40 @@ object OrbitApi {
         }.getOrDefault(emptyMap())
     }
 
-    // ---- Real Media Metadata Fetcher (oEmbed + filename + web fallback) ----
+    // ---- Real Media Metadata Fetcher (oEmbed + multi-source API + filename + web fallback) ----
     suspend fun fetchMediaMetadata(rawUrl: String): OrbitMediaMetadata = withContext(Dispatchers.IO) {
         val normalized = OrbitInviteCodeHelper.normalizeHttpUrl(rawUrl)
         val source = OrbitInviteCodeHelper.detectSource(normalized)
         val fallbackTitle = when (source) {
-            "direct_video", "direct_audio", "image" -> cleanDirectMediaFilename(normalized)
+            "direct_video", "direct_audio", "uploaded_audio", "image" -> cleanDirectMediaFilename(normalized)
             else -> orbitSourceDisplayLabel(source)
         }
+
+        when (source) {
+            "dailymotion" -> {
+                OrbitMediaSearchApi.fetchDailymotionMetadata(normalized)?.let { return@withContext it }
+            }
+            "peertube" -> {
+                OrbitMediaSearchApi.fetchPeerTubeMetadata(normalized)?.let { return@withContext it }
+            }
+            "archive" -> {
+                OrbitInviteCodeHelper.extractArchiveIdentifier(normalized)?.let { id ->
+                    val resolved = OrbitMediaSearchApi.resolveArchivePlayableMedia(id, preferAudio = false).getOrNull()
+                    if (resolved != null) {
+                        return@withContext OrbitMediaMetadata(
+                            url = resolved.url,
+                            source = "archive",
+                            title = resolved.title?.takeIf { it.isNotBlank() } ?: fallbackTitle,
+                            thumbnailUrl = resolved.thumbnailUrl,
+                            durationSeconds = resolved.durationSeconds,
+                            artist = resolved.artist,
+                            externalId = id
+                        )
+                    }
+                }
+            }
+        }
+
         val oembedUrl = when (source) {
             "youtube" -> "https://www.youtube.com/oembed?url=${encode(normalized)}&format=json"
             "spotify" -> "https://open.spotify.com/oembed?url=${encode(normalized)}"
@@ -898,12 +1381,18 @@ object OrbitApi {
                     val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                     val t = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val thumb = obj["thumbnail_url"]?.jsonPrimitive?.contentOrNull?.trim()
+                    val author = obj["author_name"]?.jsonPrimitive?.contentOrNull?.trim()
                     if (t.isNotBlank() || !thumb.isNullOrBlank()) {
                         OrbitMediaMetadata(
                             url = normalized,
                             source = source,
                             title = t.ifBlank { fallbackTitle },
-                            thumbnailUrl = thumb
+                            thumbnailUrl = thumb,
+                            artist = author?.takeIf { it.isNotBlank() },
+                            externalId = when (source) {
+                                "youtube" -> OrbitInviteCodeHelper.extractYouTubeId(normalized)
+                                else -> normalized
+                            }
                         )
                     } else null
                 }
@@ -918,7 +1407,7 @@ object OrbitApi {
                 thumbnailUrl = normalized
             )
         }
-        if (source == "web") {
+        if (source == "web" || source == "shazam" || source == "apple_music" || source == "audius") {
             val webFetched = runCatching {
                 httpClient.newCall(
                     Request.Builder()
@@ -928,7 +1417,7 @@ object OrbitApi {
                         .build()
                 ).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    val html = resp.body?.string()?.take(24_000).orEmpty()
+                    val html = resp.body?.string()?.take(30_000).orEmpty()
                     val ogTitle = Regex("""property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                         .find(html)?.groupValues?.getOrNull(1)
                     val htmlTitle = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
@@ -950,6 +1439,13 @@ object OrbitApi {
             url = normalized,
             source = source,
             title = fallbackTitle,
+            externalId = when (source) {
+                "youtube" -> OrbitInviteCodeHelper.extractYouTubeId(normalized)
+                "dailymotion" -> OrbitInviteCodeHelper.extractDailymotionId(normalized)
+                "archive" -> OrbitInviteCodeHelper.extractArchiveIdentifier(normalized)
+                "peertube" -> OrbitInviteCodeHelper.extractPeerTubeInfo(normalized)?.let { "${it.first}|${it.second}" }
+                else -> null
+            },
             thumbnailUrl = OrbitInviteCodeHelper.extractYouTubeId(normalized)?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
         )
     }
@@ -961,10 +1457,25 @@ object OrbitApi {
         onParticipantsChanged: (JsonObject) -> Unit,
         onQueueChanged: (JsonObject) -> Unit,
         onEventsChanged: (JsonObject) -> Unit,
-        onOrbitCommentLikesChanged: (JsonObject) -> Unit
+        onOrbitCommentLikesChanged: (JsonObject) -> Unit,
+        onOrbitReactionsChanged: (JsonObject) -> Unit = {},
+        onReactionBroadcast: (senderKey: String, reactionKey: String, delta: Int, batchId: String) -> Unit = { _, _, _, _ -> }
     ): List<SupabaseClient.SupabaseChannel> {
         val filter = "room_id=eq.$roomId"
         val roomFilter = "id=eq.$roomId"
+        val broadcastChannel = SupabaseClient.channel("orbit_rx_broadcast_$roomId")
+            .onBroadcast { event, payload ->
+                if (event == "orbit_reaction_burst") {
+                    val senderKey = payload["sender_key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val rxKey = payload["reaction"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val delta = payload["delta"]?.jsonPrimitive?.intOrNull ?: 1
+                    val batchId = payload["batch_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (rxKey.isNotBlank() && delta > 0) {
+                        onReactionBroadcast(senderKey, rxKey, delta, batchId)
+                    }
+                }
+            }
+            .connect()
         val channels = listOf(
             SupabaseClient.channel("orbit_room_$roomId").postgresChangeFilter(
                 schema = "public",
@@ -995,7 +1506,14 @@ object OrbitApi {
                 table = TABLE_ORBIT_COMMENT_LIKES,
                 filter = filter,
                 onUpdate = onOrbitCommentLikesChanged
-            )
+            ),
+            SupabaseClient.channel("orbit_reactions_$roomId").postgresChangeFilter(
+                schema = "public",
+                table = TABLE_ORBIT_REACTIONS,
+                filter = filter,
+                onUpdate = onOrbitReactionsChanged
+            ),
+            broadcastChannel
         )
         return channels
     }

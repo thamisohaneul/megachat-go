@@ -106,19 +106,25 @@ import coil.compose.AsyncImage
 import com.example.orbit.ORBIT_MAX_GALLERY_SELECTION
 import com.example.orbit.OrbitApi
 import com.example.orbit.OrbitInviteCodeHelper
+import com.example.orbit.OrbitLibraryItem
+import com.example.orbit.OrbitLocalAudioItem
 import com.example.orbit.OrbitLocalMediaItem
 import com.example.orbit.OrbitMediaFilterTab
 import com.example.orbit.OrbitMediaMetadata
 import com.example.orbit.OrbitMediaPermissionState
 import com.example.orbit.OrbitMediaStoreHelper
+import com.example.orbit.OrbitSearchResultItem
 import com.example.orbit.OrbitThemeSpec
 import com.example.orbit.OrbitUploadItemState
 import com.example.orbit.OrbitUploadStatus
+import com.example.orbit.isOrbitPreviewOnlySource
 import com.example.orbit.orbitSourceDisplayLabel
 import kotlinx.coroutines.launch
 
 enum class OrbitAddMediaTab(val label: String) {
     GALLERY("Gallery"),
+    MEGAPOSTS("MegaChat Posts"),
+    MUSIC_WATCH("Music / Watch"),
     PASTE_LINK("Paste Link")
 }
 
@@ -139,6 +145,7 @@ fun OrbitAddMediaSheet(
     initialTab: OrbitAddMediaTab = OrbitAddMediaTab.GALLERY,
     isCreateMode: Boolean = false,
     isLoggedIn: Boolean = true,
+    currentUserId: String = "",
     canControl: Boolean = true,
     guestsCanSuggest: Boolean = true,
     selectedItems: List<OrbitLocalMediaItem>,
@@ -154,6 +161,25 @@ fun OrbitAddMediaSheet(
     onDismissUploadBanner: () -> Unit = {},
     onPlayNowLink: (OrbitMediaMetadata, String) -> Unit,
     onQueueOrSuggestLink: (OrbitMediaMetadata, String) -> Unit,
+    trendingMedia: List<OrbitSearchResultItem> = emptyList(),
+    recentMedia: List<OrbitSearchResultItem> = emptyList(),
+    userLibrary: List<OrbitLibraryItem> = emptyList(),
+    isLoadingDiscovery: Boolean = false,
+    isUploadingAudio: Boolean = false,
+    audioUploadProgress: Float = 0f,
+    audioUploadError: String? = null,
+    audioUploadItem: OrbitLocalAudioItem? = null,
+    initialMusicSearchQuery: String = "",
+    onRequestDiscoveryRefresh: () -> Unit = {},
+    onAddMultipleMedia: (List<OrbitMediaMetadata>, Boolean) -> Unit = { items, playFirst ->
+        items.firstOrNull()?.let { if (playFirst) onPlayNowLink(it, "") else onQueueOrSuggestLink(it, "") }
+    },
+    onSaveToLibrary: (OrbitMediaMetadata) -> Unit = {},
+    onDeleteFromLibrary: (String) -> Unit = {},
+    onOpenAudioPicker: () -> Unit = {},
+    onCancelAudioUpload: () -> Unit = {},
+    onRetryAudioUpload: () -> Unit = {},
+    onDismissAudioUploadState: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -186,6 +212,7 @@ fun OrbitAddMediaSheet(
     var loadingLink by remember { mutableStateOf(false) }
     var linkPreview by remember { mutableStateOf<OrbitMediaMetadata?>(null) }
     var linkError by remember { mutableStateOf<String?>(null) }
+    var musicExternalQuery by remember(initialMusicSearchQuery) { mutableStateOf(initialMusicSearchQuery) }
 
     val primaryAnim by animateColorAsState(theme.primary, tween(350), label = "add_media_primary")
     val glowAnim by animateColorAsState(theme.glowColor, tween(350), label = "add_media_glow")
@@ -402,7 +429,7 @@ fun OrbitAddMediaSheet(
                         }
                     }
 
-                    // Segmented Tabs: Gallery | Paste Link
+                    // Segmented Tabs: Gallery | MegaChat Posts | Music / Watch | Paste Link
                     Spacer(modifier = Modifier.height(6.dp))
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -410,13 +437,16 @@ fun OrbitAddMediaSheet(
                         border = BorderStroke(1.dp, sheetBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(modifier = Modifier.padding(4.dp)) {
-                            OrbitAddMediaTab.entries.forEach { tab ->
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            contentPadding = PaddingValues(4.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            itemsIndexed(OrbitAddMediaTab.entries.toList()) { _, tab ->
                                 val selected = activeTab == tab
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .weight(1f)
                                         .height(40.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(
@@ -428,12 +458,14 @@ fun OrbitAddMediaSheet(
                                             focusManager.clearFocus()
                                             activeTab = tab
                                         }
+                                        .padding(horizontal = 12.dp)
                                 ) {
                                     Text(
                                         text = tab.label,
                                         color = if (selected) Color.White else sheetMuted,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -1067,6 +1099,48 @@ fun OrbitAddMediaSheet(
                             }
                         }
                     }
+                } else if (activeTab == OrbitAddMediaTab.MEGAPOSTS) {
+                    OrbitMegaChatPostsTab(
+                        theme = theme,
+                        currentUserId = currentUserId,
+                        isLoggedIn = isLoggedIn,
+                        canControl = canControl,
+                        guestsCanSuggest = guestsCanSuggest,
+                        onPlayNowPost = { meta -> onPlayNowLink(meta, "") },
+                        onQueueOrSuggestPosts = { metas ->
+                            if (metas.size == 1) onQueueOrSuggestLink(metas.first(), "")
+                            else onAddMultipleMedia(metas, false)
+                        },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                } else if (activeTab == OrbitAddMediaTab.MUSIC_WATCH) {
+                    OrbitMusicWatchTab(
+                        theme = theme,
+                        isLoggedIn = isLoggedIn,
+                        canControl = canControl,
+                        guestsCanSuggest = guestsCanSuggest,
+                        externalSearchQuery = musicExternalQuery,
+                        trendingMedia = trendingMedia,
+                        recentMedia = recentMedia,
+                        userLibrary = userLibrary,
+                        isLoadingDiscovery = isLoadingDiscovery,
+                        isUploadingAudio = isUploadingAudio,
+                        audioUploadProgress = audioUploadProgress,
+                        audioUploadError = audioUploadError,
+                        audioUploadItem = audioUploadItem,
+                        onRequestDiscoveryRefresh = onRequestDiscoveryRefresh,
+                        onPlayNow = onPlayNowLink,
+                        onQueueOrSuggest = onQueueOrSuggestLink,
+                        onAddMultiple = onAddMultipleMedia,
+                        onSaveToLibrary = onSaveToLibrary,
+                        onDeleteFromLibrary = onDeleteFromLibrary,
+                        onOpenAudioPicker = onOpenAudioPicker,
+                        onCancelAudioUpload = onCancelAudioUpload,
+                        onRetryAudioUpload = onRetryAudioUpload,
+                        onDismissAudioUploadState = onDismissAudioUploadState,
+                        onSwitchToPasteLink = { activeTab = OrbitAddMediaTab.PASTE_LINK },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
                 } else {
                     // Paste Link Tab (preserves existing URL input, Paste, Clear, Preview, Note, Play Now / Add / Suggest)
                     Column(
@@ -1170,34 +1244,89 @@ fun OrbitAddMediaSheet(
                             Text(it, color = theme.danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                         linkPreview?.let { meta ->
+                            val previewOnly = isOrbitPreviewOnlySource(meta.source)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = primaryAnim.copy(alpha = 0.18f),
                                 border = BorderStroke(1.dp, sheetBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
-                                    if (!meta.thumbnailUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = meta.thumbnailUrl,
-                                            contentDescription = meta.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(54.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!meta.thumbnailUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = meta.thumbnailUrl,
+                                                contentDescription = meta.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(54.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                meta.title.orEmpty(),
+                                                color = sheetText,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append(orbitSourceDisplayLabel(meta.source))
+                                                    if (!meta.artist.isNullOrBlank()) append(" • ${meta.artist}")
+                                                    if (previewOnly) append(" • Preview only")
+                                                },
+                                                color = sheetMuted,
+                                                fontSize = 12.sp
+                                            )
+                                        }
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            meta.title,
-                                            color = sheetText,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(orbitSourceDisplayLabel(meta.source), color = sheetMuted, fontSize = 12.sp)
+                                    if (previewOnly) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Surface(
+                                                onClick = {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(meta.url.orEmpty())))
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = sheetSurfaceBg,
+                                                border = BorderStroke(1.dp, sheetBorder),
+                                                modifier = Modifier.weight(1f).height(48.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        "Open in ${orbitSourceDisplayLabel(meta.source)}",
+                                                        color = sheetText,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                onClick = {
+                                                    musicExternalQuery = listOfNotNull(meta.title, meta.artist).joinToString(" ").trim()
+                                                    activeTab = OrbitAddMediaTab.MUSIC_WATCH
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = primaryAnim,
+                                                modifier = Modifier.weight(1f).height(48.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        "Find on YouTube",
+                                                        color = Color.White,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

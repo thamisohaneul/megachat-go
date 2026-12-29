@@ -617,47 +617,78 @@ fun ChatInfoCircularAvatar(
     updatedAt: String?,
     palette: ChatInfoPalette,
     onClick: () -> Unit,
+    hasOngoingOrbit: Boolean = false,
+    isDataSaverEnabled: Boolean = false,
+    showOrbitLiveBadge: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val spectrumBrush = remember {
         Brush.sweepGradient(colors = STORY_SPECTRUM_COLORS)
     }
     val innerAvatarSize = (outerSize - (ringWidth * 2) - (separationPadding * 2)).coerceAtLeast(24.dp)
+    val hasBothStoryAndOrbit = hasActiveStory && hasOngoingOrbit
+    val swapIsOrbit = com.example.orbit.components.rememberOrbitSwapPhaseIsOrbit(hasBothStoryAndOrbit)
+    val staticBorderAlpha by animateFloatAsState(
+        targetValue = if (!hasOngoingOrbit || (hasActiveStory && !swapIsOrbit)) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "chatInfoAvatarStaticRingAlpha"
+    )
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(outerSize)
-            .clip(CircleShape)
-            .then(
-                when {
-                    hasActiveStory && !isStoryViewed -> Modifier.border(ringWidth, spectrumBrush, CircleShape)
-                    hasActiveStory && isStoryViewed -> Modifier.border(ringWidth, palette.viewedStoryRing, CircleShape)
-                    else -> Modifier.border(ringWidth, palette.themeAccent, CircleShape)
-                }
-            )
-            .padding(ringWidth)
-            .clip(CircleShape)
-            .background(palette.background, CircleShape)
-            .padding(separationPadding)
-            .clip(CircleShape)
             .clickable(onClick = onClick)
             .testTag("chat_info_avatar")
     ) {
-        MegaAvatar(
-            avatarResName = avatarResName,
-            name = name,
-            size = innerAvatarSize,
-            isOnline = false,
-            hasStoryRing = false,
-            isGroup = isGroup,
-            groupInitials = groupInitials,
-            isAiBot = isAiBot,
-            showOnlineDotCutout = false,
-            ownerId = ownerId,
-            isOwnProfileMedia = isOwnProfileMedia,
-            updatedAt = updatedAt
-        )
+        com.example.orbit.components.OrbitLiveRingOverlay(
+            avatarSize = outerSize,
+            hasOngoingOrbit = hasOngoingOrbit,
+            hasStoryRing = hasActiveStory,
+            isDataSaverEnabled = isDataSaverEnabled,
+            showLiveBadge = showOrbitLiveBadge,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            if (staticBorderAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(staticBorderAlpha)
+                        .then(
+                            when {
+                                hasActiveStory && !isStoryViewed -> Modifier.border(ringWidth, spectrumBrush, CircleShape)
+                                hasActiveStory && isStoryViewed -> Modifier.border(ringWidth, palette.viewedStoryRing, CircleShape)
+                                else -> Modifier.border(ringWidth, palette.themeAccent, CircleShape)
+                            }
+                        )
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(ringWidth)
+                    .clip(CircleShape)
+                    .background(palette.background, CircleShape)
+                    .padding(separationPadding)
+                    .clip(CircleShape)
+            ) {
+                MegaAvatar(
+                    avatarResName = avatarResName,
+                    name = name,
+                    size = innerAvatarSize,
+                    isOnline = false,
+                    hasStoryRing = false,
+                    isGroup = isGroup,
+                    groupInitials = groupInitials,
+                    isAiBot = isAiBot,
+                    showOnlineDotCutout = false,
+                    ownerId = ownerId,
+                    isOwnProfileMedia = isOwnProfileMedia,
+                    updatedAt = updatedAt
+                )
+            }
+        }
     }
 }
 
@@ -688,6 +719,8 @@ fun ChatInfoStickyCollapsedHeader(
     onBack: () -> Unit,
     onAvatarClick: () -> Unit,
     onTitleClick: () -> Unit,
+    hasOngoingOrbit: Boolean = false,
+    isDataSaverEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val barAlpha = ((collapseFraction - 0.50f) / 0.45f).coerceIn(0f, 1f)
@@ -770,6 +803,9 @@ fun ChatInfoStickyCollapsedHeader(
                             updatedAt = updatedAt,
                             palette = palette,
                             onClick = onAvatarClick,
+                            hasOngoingOrbit = hasOngoingOrbit,
+                            isDataSaverEnabled = isDataSaverEnabled,
+                            showOrbitLiveBadge = true,
                             modifier = Modifier.testTag("chat_info_collapsed_avatar")
                         )
                         Spacer(modifier = Modifier.width(10.dp))
@@ -824,6 +860,8 @@ fun ChatInfoActionsRow(
     onVideoCall: () -> Unit,
     showCallButtons: Boolean = true,
     onOrbit: (() -> Unit)? = null,
+    orbitLabel: String = "Orbit",
+    hasLiveOrbit: Boolean = false,
     isDataSaverEnabled: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -837,7 +875,8 @@ fun ChatInfoActionsRow(
     ) {
         if (onOrbit != null) {
             ChatInfoOrbitActionButton(
-                label = "Orbit",
+                label = orbitLabel,
+                hasLiveOrbit = hasLiveOrbit,
                 palette = palette,
                 isDataSaverEnabled = isDataSaverEnabled,
                 onClick = onOrbit,
@@ -886,6 +925,7 @@ fun ChatInfoActionsRow(
 @Composable
 private fun ChatInfoOrbitActionButton(
     label: String,
+    hasLiveOrbit: Boolean,
     palette: ChatInfoPalette,
     isDataSaverEnabled: Boolean,
     onClick: () -> Unit,
@@ -911,7 +951,7 @@ private fun ChatInfoOrbitActionButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
-                onClickLabel = "Start Private Orbit",
+                onClickLabel = if (hasLiveOrbit) label else "Start Private Orbit",
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
@@ -922,29 +962,53 @@ private fun ChatInfoOrbitActionButton(
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(54.dp)
-                .clip(CircleShape)
-                .background(
-                    androidx.compose.ui.graphics.Brush.linearGradient(
-                        listOf(Color(0xFF4C1D95), Color(0xFF7C3AED), Color(0xFF2563EB))
-                    )
-                )
+            modifier = Modifier.size(54.dp)
         ) {
-            com.example.orbit.components.AnimatedOrbitIcon(
-                size = 36.dp,
-                isDataSaverEnabled = isDataSaverEnabled,
-                planetColor = Color.White,
-                ringColor = Color(0xFFE9D5FF),
-                satelliteColor = Color.White,
-                glowColor = Color(0xFFC4B5FD)
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF4C1D95), Color(0xFF7C3AED), Color(0xFF2563EB))
+                        )
+                    )
+            ) {
+                com.example.orbit.components.AnimatedOrbitIcon(
+                    size = 36.dp,
+                    isDataSaverEnabled = isDataSaverEnabled,
+                    planetColor = Color.White,
+                    ringColor = Color(0xFFE9D5FF),
+                    satelliteColor = Color.White,
+                    glowColor = Color(0xFFC4B5FD)
+                )
+            }
+            if (hasLiveOrbit) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xFF2563EB),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 4.dp, y = (-3).dp)
+                        .testTag("chat_info_orbit_live_pill")
+                ) {
+                    Text(
+                        text = "LIVE",
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = label,
             fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = if (hasLiveOrbit) FontWeight.Bold else FontWeight.Medium,
             color = palette.primaryText,
             textAlign = TextAlign.Center,
             maxLines = 1
