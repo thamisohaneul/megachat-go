@@ -379,9 +379,10 @@ object OrbitMegaChatPostApi {
             ?: ""
         val createdAt = obj["created_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val rawDuration = obj["duration"]?.jsonPrimitive?.doubleOrNull
-            ?: obj["duration"]?.jsonPrimitive?.intOrNull?.toDouble()
+            ?: normalizeIntSeconds(obj["duration"]?.jsonPrimitive?.contentOrNull)?.toDouble()
             ?: obj["duration_seconds"]?.jsonPrimitive?.doubleOrNull
-        val durationSeconds = rawDuration?.takeIf { it > 0.0 }
+            ?: normalizeIntSeconds(obj["duration_seconds"]?.jsonPrimitive?.contentOrNull)?.toDouble()
+        val durationSeconds = normalizeIntSeconds(rawDuration)?.takeIf { it > 0 }?.toDouble()
 
         val thumb = obj["thumbnail_url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
         val videoUrl = obj["video_url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }

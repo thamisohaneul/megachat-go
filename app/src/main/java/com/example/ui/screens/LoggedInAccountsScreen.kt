@@ -990,7 +990,19 @@ fun LoggedInAccountsScreen(
                                     .clip(CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (account.customAvatarUri.isNotBlank()) {
+                                val cachedThumbFile = remember(account.cachedAvatarPath) {
+                                    account.cachedAvatarPath.takeIf { it.isNotBlank() }
+                                        ?.let { java.io.File(it) }
+                                        ?.takeIf { it.exists() && it.length() > 0L }
+                                }
+                                if (cachedThumbFile != null) {
+                                    AsyncImage(
+                                        model = cachedThumbFile,
+                                        contentDescription = account.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (account.customAvatarUri.isNotBlank()) {
                                     if (account.customAvatarUri.startsWith("drawable://")) {
                                         Image(
                                             painter = painterResource(id = R.drawable.img_avatar_kabelo_1790436036130),
@@ -1087,11 +1099,17 @@ fun LoggedInAccountsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(top = 2.dp)
                                 ) {
+                                    val isActivelySignedInRow = currentProfile.isAuthenticated && isCurrentAccount
+                                    val statusLabel = if (isActivelySignedInRow) {
+                                        "Active now • ${account.handle}"
+                                    } else {
+                                        "Signed out • ${account.handle}"
+                                    }
                                     Text(
-                                        text = "Active now • ${account.handle}",
+                                        text = statusLabel,
                                         fontFamily = InterFontFamily,
                                         fontSize = 11.5.sp,
-                                        color = OnlineGreen,
+                                        color = if (isActivelySignedInRow) OnlineGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

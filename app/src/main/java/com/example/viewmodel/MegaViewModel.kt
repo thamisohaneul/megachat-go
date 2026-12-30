@@ -267,6 +267,21 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private val syncPendingMutex = Mutex()
     private val accountSwitchMutex = Mutex()
     private val _isAuthSessionRestored = MutableStateFlow(false)
+    val isAuthSessionRestored: StateFlow<Boolean> = _isAuthSessionRestored.asStateFlow()
+    private val _offlineSessionRetryBanner = MutableStateFlow(false)
+    val offlineSessionRetryBanner: StateFlow<Boolean> = _offlineSessionRetryBanner.asStateFlow()
+    private val _prefillLoginIdentifier = MutableStateFlow("")
+    val prefillLoginIdentifier: StateFlow<String> = _prefillLoginIdentifier.asStateFlow()
+    private val _prefillLoginMessage = MutableStateFlow<String?>(null)
+    val prefillLoginMessage: StateFlow<String?> = _prefillLoginMessage.asStateFlow()
+    fun clearPrefillLogin() {
+        _prefillLoginIdentifier.value = ""
+        _prefillLoginMessage.value = null
+    }
+    fun setPrefillLogin(identifier: String, message: String? = null) {
+        _prefillLoginIdentifier.value = identifier.trim()
+        _prefillLoginMessage.value = message
+    }
     private val pendingPushRetryAfterAuth = java.util.concurrent.atomic.AtomicBoolean(false)
     private var globalRealtimeSyncJob: Job? = null
     private var scheduledReleaseWatcherJob: Job? = null
@@ -468,6 +483,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     private val _openOwnerReportsSignal = MutableStateFlow(false)
     val openOwnerReportsSignal: StateFlow<Boolean> = _openOwnerReportsSignal.asStateFlow()
 
+    val phoneRecoveryController: com.example.recovery.PhoneRecoveryController by lazy {
+        com.example.recovery.PhoneRecoveryController(
+            appContext = getApplication<Application>().applicationContext,
+            scope = viewModelScope,
+            showToast = { msg -> showToast(msg) }
+        )
+    }
+
     // Maintenance Mode state
     private val _maintenanceScreenMode = MutableStateFlow(com.example.maintenance.MaintenanceOverlayMode.NONE)
     val maintenanceScreenMode: StateFlow<com.example.maintenance.MaintenanceOverlayMode> = _maintenanceScreenMode.asStateFlow()
@@ -667,7 +690,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             reason = reason?.takeIf { it.isNotBlank() }
         )
         if (current.isAuthenticated) {
-            logoutCurrentAccount()
+            logoutCurrentAccount(com.example.security.LogoutReason.REMOTE_SECURITY_REVOKED)
         }
     }
 
@@ -702,7 +725,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
         _bannedScreenState.value = state
         if (current.isAuthenticated) {
-            logoutCurrentAccount()
+            logoutCurrentAccount(com.example.security.LogoutReason.REMOTE_SECURITY_REVOKED)
         } else {
             runCatching {
                 viewModelScope.launch(Dispatchers.IO) {
@@ -3035,13 +3058,30 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     syncChatFoldersFromSupabase(resolvedUuid, resolvedUuid)
                     val devId = com.example.network.SecurityAuthApi.getOrCreateStableDeviceId(application)
                     _currentDeviceId.value = devId
-                    val wasRevokedOnStartup = runCatching {
-                        com.example.network.SecurityAuthApi.isCurrentSessionRevoked(resolvedUuid, devId)
-                    }.getOrDefault(false)
-                    if (wasRevokedOnStartup) {
+                    if (!hasActiveInternetConnection()) {
+                        // Offline cold start: never purge saved account; prompt retry when online
+                        _offlineSessionRetryBanner.value = true
                         _isAuthSessionRestored.value = true
-                        handleForcedRemoteLogout()
                         return@launch
+                    }
+                    val sessionStatus = runCatching {
+                        com.example.network.SecurityAuthApi.checkCurrentSessionStatus(resolvedUuid, devId)
+                    }.getOrDefault(com.example.network.SecurityAuthApi.SessionCheckStatus.OFFLINE_OR_ERROR)
+                    when (sessionStatus) {
+                        com.example.network.SecurityAuthApi.SessionCheckStatus.REVOKED -> {
+                            _offlineSessionRetryBanner.value = false
+                            _isAuthSessionRestored.value = true
+                            handleForcedRemoteLogout(resolvedUuid)
+                            return@launch
+                        }
+                        com.example.network.SecurityAuthApi.SessionCheckStatus.OFFLINE_OR_ERROR -> {
+                            _offlineSessionRetryBanner.value = true
+                            _isAuthSessionRestored.value = true
+                            return@launch
+                        }
+                        com.example.network.SecurityAuthApi.SessionCheckStatus.VALID -> {
+                            _offlineSessionRetryBanner.value = false
+                        }
                     }
                     _isAuthSessionRestored.value = true
                     SupabaseClient.launchPushTokenRegistration(
@@ -3160,12 +3200,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         } else {
-                            val ownProf = SupabaseClient.fetchProfileById(resolvedUuid, forceRefresh = true)
-                            if (ownProf?.is_deleted == true) {
-                                markAccountDeleted(resolvedUuid)
-                                handleSelfAccountDeletedKick()
-                                return@launch
-                            }
+                            // Offline: do not delete/purge session or saved accounts; revalidate when online
+                            _offlineSessionRetryBanner.value = true
                         }
                     }
                     val ownerProf = SupabaseClient.fetchOwnerProfile()
@@ -4972,7 +5008,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         if (synchronous) editor.commit() else editor.apply()
     }
 
-    private fun persistSavedAccounts(accounts: List<SavedAccount>) {
+    private fun persistSavedAccounts(accounts: List<SavedAccount>, synchronous: Boolean = false) {
         val serialized = accounts.joinToString("\n;;;\n") { acc ->
             listOf(
                 acc.id.replace("|~", " "),
@@ -4985,13 +5021,18 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 acc.avatarResName.replace("|~", " "),
                 acc.customAvatarUri.replace("|~", " "),
                 acc.lastActiveLabel.replace("|~", " "),
-                acc.coverUrl.replace("|~", " ")
+                acc.coverUrl.replace("|~", " "),
+                acc.lastUsedAtMs.toString(),
+                if (acc.passkeyEnabled) "1" else "0",
+                acc.cachedAvatarPath.replace("|~", " ")
             ).joinToString("|~")
         }
-        prefs.edit().putString(KEY_SAVED_ACCOUNTS_DATA, serialized).apply()
+        val editor = prefs.edit().putString(KEY_SAVED_ACCOUNTS_DATA, serialized)
+        if (synchronous) editor.commit() else editor.apply()
     }
 
     private fun loadPersistedSavedAccounts(current: UserProfileState): List<SavedAccount> {
+        val appCtx = getApplication<Application>()
         val defaultList = buildInitialSavedAccounts(current)
         if (!prefs.contains(KEY_SAVED_ACCOUNTS_DATA)) {
             return defaultList
@@ -5001,8 +5042,14 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         val parsed = raw.split("\n;;;\n").mapNotNull { row ->
             val p = row.split("|~")
             if (p.size >= 8 && p[1].isNotBlank() && p[2].isNotBlank()) {
+                val accId = p[0].ifBlank { "acc_${p[2]}" }
+                val storedThumb = p.getOrElse(13) { "" }
+                val validThumb = storedThumb.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+                    ?: com.example.security.SavedAccountCacheHelper.getExistingAvatarThumbnailPath(appCtx, accId)
+                val persistedPasskey = com.example.security.SavedAccountCacheHelper
+                    .isPasskeyEnabledForAccount(appCtx, accId) || (p.getOrElse(12) { "0" } == "1")
                 SavedAccount(
-                    id = p[0].ifBlank { "acc_${p[2]}" },
+                    id = accId,
                     name = p[1],
                     handle = p[2],
                     email = p.getOrElse(3) { "" },
@@ -5012,7 +5059,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     avatarResName = p.getOrElse(7) { current.avatarResName },
                     customAvatarUri = p.getOrElse(8) { "" },
                     lastActiveLabel = p.getOrElse(9) { "${p.getOrElse(5) { current.city }} • ${p[2]}" },
-                    coverUrl = p.getOrElse(10) { "" }
+                    coverUrl = p.getOrElse(10) { "" },
+                    lastUsedAtMs = p.getOrElse(11) { "0" }.toLongOrNull() ?: 0L,
+                    passkeyEnabled = persistedPasskey,
+                    cachedAvatarPath = validThumb
                 )
             } else {
                 null
@@ -5024,7 +5074,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 acc.name.equals("MegaChat User", ignoreCase = true) ||
                 acc.handle.equals("@megachat_user", ignoreCase = true)
         }
-        if (cleanedParsed.isEmpty()) return defaultList
+        if (cleanedParsed.isEmpty()) return emptyList()
         val parsedHandles = cleanedParsed.map { it.handle.lowercase(Locale.US) }.toSet()
         return cleanedParsed + defaultList.filterNot { it.handle.lowercase(Locale.US) in parsedHandles }
     }
@@ -8569,12 +8619,25 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 if (activeUid.isNotBlank()) {
                     val devId = com.example.network.SecurityAuthApi.getOrCreateStableDeviceId(appCtx)
                     _currentDeviceId.value = devId
-                    val revoked = runCatching {
-                        com.example.network.SecurityAuthApi.isCurrentSessionRevoked(activeUid, devId)
-                    }.getOrDefault(false)
-                    if (revoked) {
-                        handleForcedRemoteLogout()
+                    if (!hasActiveInternetConnection()) {
+                        _offlineSessionRetryBanner.value = true
                         return@launch
+                    }
+                    val sessionStatus = runCatching {
+                        com.example.network.SecurityAuthApi.checkCurrentSessionStatus(activeUid, devId)
+                    }.getOrDefault(com.example.network.SecurityAuthApi.SessionCheckStatus.OFFLINE_OR_ERROR)
+                    when (sessionStatus) {
+                        com.example.network.SecurityAuthApi.SessionCheckStatus.REVOKED -> {
+                            _offlineSessionRetryBanner.value = false
+                            handleForcedRemoteLogout(activeUid)
+                            return@launch
+                        }
+                        com.example.network.SecurityAuthApi.SessionCheckStatus.OFFLINE_OR_ERROR -> {
+                            _offlineSessionRetryBanner.value = true
+                        }
+                        com.example.network.SecurityAuthApi.SessionCheckStatus.VALID -> {
+                            _offlineSessionRetryBanner.value = false
+                        }
                     }
                     SupabaseClient.registerPushTokenOnAppResumeIfSessionExists(appCtx)
                     pendingPushRetryAfterAuth.set(false)
@@ -8592,6 +8655,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                             refreshSecurityAlertsAndSessionsInternal(activeUid)
                         }
                     }
+                    phoneRecoveryController.onAppForegrounded(activeUid)
                 } else {
                     pendingPushRetryAfterAuth.set(true)
                     Log.w("PUSH_REG", "app_resume: active user id not ready yet; queued retry after auth ready")
@@ -9462,6 +9526,44 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var notifChannel: SupabaseClient.SupabaseChannel? = null
+    private var subscribedNotifUserId: String? = null
+
+    private fun canonicalNotifDedupeKey(item: ActivityNotificationItem): String {
+        if (item.type != ActivityNotificationType.ORBIT_LIVE) return "id:${item.id}"
+        val orbitRef = item.postId.trim().ifBlank {
+            com.example.orbit.OrbitInviteCodeHelper.extractCode(item.commentId)
+        }.lowercase()
+        return if (orbitRef.isNotBlank()) {
+            "orbit_live:$orbitRef"
+        } else {
+            "orbit_live:actor:${item.actorId.trim()}:${item.titleText.trim()}"
+        }
+    }
+
+    private fun dedupeActivityNotifications(items: List<ActivityNotificationItem>): List<ActivityNotificationItem> {
+        val byKey = LinkedHashMap<String, ActivityNotificationItem>(items.size)
+        val byId = HashSet<String>(items.size)
+        for (item in items) {
+            if (!byId.add(item.id)) continue
+            val key = canonicalNotifDedupeKey(item)
+            val existing = byKey[key]
+            if (existing == null) {
+                byKey[key] = item
+            } else if (item.type == ActivityNotificationType.ORBIT_LIVE) {
+                val mergedAvatar = existing.actorAvatarResName.takeIf { isValidNotifAvatarString(it) }
+                    ?: item.actorAvatarResName.takeIf { isValidNotifAvatarString(it) }
+                    ?: ""
+                val preferred = if (item.createdAtEpoch > existing.createdAtEpoch) item else existing
+                byKey[key] = preferred.copy(
+                    isRead = existing.isRead || item.isRead,
+                    actorAvatarResName = mergedAvatar,
+                    postId = preferred.postId.ifBlank { existing.postId },
+                    commentId = preferred.commentId.ifBlank { existing.commentId }
+                )
+            }
+        }
+        return byKey.values.toList()
+    }
 
     fun subscribeNotifications(userId: String = _userProfile.value.id) {
         val myId = userId.ifBlank { _userProfile.value.id }
@@ -9469,6 +9571,8 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         resetNotifTrackingIfUserChanged(myId)
 
         notifChannel?.unsubscribe()
+        notifChannel = null
+        subscribedNotifUserId = myId
         notifChannel = SupabaseClient.channel("notif-$myId")
             .postgresChangeFilter(
                 table = "notifications",
@@ -9510,13 +9614,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                 val notifId = record["id"]?.jsonPrimitive?.contentOrNull ?: java.util.UUID.randomUUID().toString()
                 val senderId = record["sender_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (!isVerifiedNotif && senderId == myId) return@postgresChangeFilter
+                val dataObj = record["data"]?.runCatching { jsonObject }?.getOrNull()
+                val orbitHostId = dataObj?.get("host_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (!isVerifiedNotif && (senderId == myId || (orbitHostId.isNotBlank() && orbitHostId == myId))) {
+                    return@postgresChangeFilter
+                }
                 val targetId = record["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val senderName = record["sender_name"]?.jsonPrimitive?.contentOrNull
                     ?.takeIf { it.isNotBlank() }
                     ?: if (isVerifiedNotif) title.ifBlank { "MegaChat Go" } else "User"
                 val senderHandle = record["sender_handle"]?.jsonPrimitive?.contentOrNull ?: if (isVerifiedNotif) "" else "@user"
-                val dataObj = record["data"]?.runCatching { jsonObject }?.getOrNull()
                 val rawSenderAvatar = if (isVerifiedNotif) {
                     listOf(
                         record["avatar_url"]?.jsonPrimitive?.contentOrNull,
@@ -9631,7 +9738,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
                 val isFirstSeen = seenNotificationIds.add(notifId)
                 _activityNotifications.update { current ->
-                    val updated = (listOf(newItem) + current).distinctBy { it.id }
+                    val updated = dedupeActivityNotifications(listOf(newItem) + current)
                     com.example.data.LikesAndCommentsCache.saveNotifications(getApplication(), myId, updated)
                     updated
                 }
@@ -9746,7 +9853,11 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val notifId = json["id"]?.jsonPrimitive?.contentOrNull ?: java.util.UUID.randomUUID().toString()
                     val senderId = json["sender_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    if (!isVerifiedNotif && senderId == userId) return@mapNotNull null
+                    val dataObjPre = json["data"]?.runCatching { jsonObject }?.getOrNull()
+                    val orbitHostId = dataObjPre?.get("host_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (!isVerifiedNotif && (senderId == userId || (orbitHostId.isNotBlank() && orbitHostId == userId))) {
+                        return@mapNotNull null
+                    }
                     val targetId = json["target_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     val createdAtRaw = json["created_at"]?.jsonPrimitive?.contentOrNull
                     val createdEpoch = parseSupabaseTimestamp(createdAtRaw)
@@ -9906,7 +10017,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     val normalizedMapped = mapped.map { item ->
                         if (readById[item.id] == true || item.id in locallyReadNotificationIds) item.copy(isRead = true) else item
                     }
-                    val combined = (normalizedMapped + current).distinctBy { it.id }
+                    val combined = dedupeActivityNotifications(normalizedMapped + current)
                     com.example.data.LikesAndCommentsCache.saveNotifications(getApplication(), userId, combined)
                     combined
                 }
@@ -9947,6 +10058,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     body.contains("protected account report") ||
                     link.contains("impersonat", ignoreCase = true)
                 val isVerifiedRow = t == "verified" || t == "verification" || t == "verify_reminder"
+                val rowHostId = row.data?.get("host_id")?.jsonPrimitive?.contentOrNull.orEmpty()
                 !isImpersonationRow &&
                 t != "message" &&
                 t != "new_message" &&
@@ -9958,7 +10070,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 !title.contains("call") &&
                 !body.contains("reacted") &&
                 !body.contains("call") &&
-                (isVerifiedRow || row.sender_id != userId)
+                (isVerifiedRow || (row.sender_id != userId && (rowHostId.isBlank() || rowHostId != userId)))
             }.map { row ->
                 val tRowLow = row.type.lowercase()
                 val isVerifiedRow = tRowLow == "verified" || tRowLow == "verification" || tRowLow == "verify_reminder"
@@ -10116,7 +10228,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val normalizedMapped = mapped.map { item ->
                     if (readById[item.id] == true || item.id in locallyReadNotificationIds) item.copy(isRead = true) else item
                 }
-                val combined = (normalizedMapped + current).distinctBy { it.id }
+                val combined = dedupeActivityNotifications(normalizedMapped + current)
                 com.example.data.LikesAndCommentsCache.saveNotifications(getApplication(), userId, combined)
                 combined
             }
@@ -10765,14 +10877,27 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         statusLabel: String = "${profile.city} • ${profile.handle}"
     ) {
         if (profile.name.isBlank() && profile.handle.isBlank()) return
+        val appCtx = getApplication<Application>()
+        var thumbUrlToCache: Pair<String, String>? = null
         _savedAccounts.update { list ->
             val matchIndex = list.indexOfFirst {
                 (profile.id.isNotBlank() && it.id == profile.id) ||
                     (profile.handle.isNotBlank() && it.handle.equals(profile.handle, ignoreCase = true)) ||
                     (profile.email.isNotBlank() && it.email.equals(profile.email, ignoreCase = true))
             }
+            val resolvedId = if (matchIndex >= 0) list[matchIndex].id else profile.id.ifBlank { "acc_${System.currentTimeMillis()}" }
+            val existing = if (matchIndex >= 0) list[matchIndex] else null
+            val existingThumb = existing?.cachedAvatarPath
+                ?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+                ?: com.example.security.SavedAccountCacheHelper.getExistingAvatarThumbnailPath(appCtx, resolvedId)
+            val avatarUrl = profile.customAvatarUri.ifBlank { profile.effectiveUploadedAvatar() }
+            if (avatarUrl.startsWith("http") && (existingThumb.isBlank() || existing?.customAvatarUri != avatarUrl)) {
+                thumbUrlToCache = resolvedId to avatarUrl
+            }
+            val passkeyOn = com.example.security.SavedAccountCacheHelper.isPasskeyEnabledForAccount(appCtx, resolvedId) ||
+                (existing?.passkeyEnabled == true)
             val updatedAccount = SavedAccount(
-                id = if (matchIndex >= 0) list[matchIndex].id else profile.id.ifBlank { "acc_${System.currentTimeMillis()}" },
+                id = resolvedId,
                 name = profile.name,
                 handle = profile.handle,
                 email = profile.email,
@@ -10782,7 +10907,10 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 avatarResName = profile.avatarResName,
                 customAvatarUri = profile.customAvatarUri,
                 coverUrl = profile.coverUrl,
-                lastActiveLabel = statusLabel
+                lastActiveLabel = statusLabel,
+                lastUsedAtMs = System.currentTimeMillis(),
+                passkeyEnabled = passkeyOn,
+                cachedAvatarPath = existingThumb
             )
             val combined = if (matchIndex >= 0) {
                 list.toMutableList().apply { set(matchIndex, updatedAccount) }
@@ -10796,6 +10924,85 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             }
             persistSavedAccounts(nextList)
             nextList
+        }
+        thumbUrlToCache?.let { (uid, url) ->
+            viewModelScope.launch(Dispatchers.IO) {
+                val cachedPath = com.example.security.SavedAccountCacheHelper
+                    .cacheAvatarThumbnailFromUrl(appCtx, uid, url)
+                if (!cachedPath.isNullOrBlank()) {
+                    _savedAccounts.update { list ->
+                        val next = list.map { if (it.id == uid) it.copy(cachedAvatarPath = cachedPath) else it }
+                        persistSavedAccounts(next)
+                        next
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAccountPasskeyEnabled(
+        userId: String,
+        enabled: Boolean,
+        fingerprint: Boolean = true,
+        face: Boolean = false
+    ) {
+        val cleanUid = userId.trim().ifBlank { _userProfile.value.id.trim() }
+        if (cleanUid.isBlank()) return
+        val appCtx = getApplication<Application>()
+        if (enabled) {
+            com.example.security.SavedAccountCacheHelper.enablePasskeyForAccount(
+                context = appCtx,
+                userId = cleanUid,
+                fingerprint = fingerprint,
+                face = face
+            )
+            // Ensure refresh credential is saved in Keystore if currently active
+            val activeRefresh = SupabaseClient.currentRefreshToken?.takeIf { it.isNotBlank() }
+                ?: EncryptedPrefs(appCtx).get("auth_refresh_token")?.takeIf { it.isNotBlank() }
+            if (!activeRefresh.isNullOrBlank()) {
+                com.example.security.SavedAccountCacheHelper.saveEncryptedRefreshCredential(
+                    context = appCtx,
+                    userId = cleanUid,
+                    refreshToken = activeRefresh
+                )
+            }
+        } else {
+            com.example.security.SavedAccountCacheHelper.disablePasskeyForAccount(
+                context = appCtx,
+                userId = cleanUid
+            )
+        }
+        _savedAccounts.update { list ->
+            val next = list.map { if (it.id == cleanUid) it.copy(passkeyEnabled = enabled) else it }
+            persistSavedAccounts(next, synchronous = true)
+            next
+        }
+    }
+
+    fun removePasskeyDeviceForAccount(userId: String) {
+        val cleanUid = userId.trim().ifBlank { _userProfile.value.id.trim() }
+        if (cleanUid.isBlank()) return
+        val appCtx = getApplication<Application>()
+        com.example.security.SavedAccountCacheHelper.removePasskeyDeviceForAccount(appCtx, cleanUid)
+        EncryptedPrefs(appCtx).remove("auth_refresh_token_$cleanUid")
+        _savedAccounts.update { list ->
+            val next = list.map { if (it.id == cleanUid) it.copy(passkeyEnabled = false) else it }
+            persistSavedAccounts(next, synchronous = true)
+            next
+        }
+    }
+
+    fun onPasswordChangedClearSavedPasskeyAndCredential(userId: String) {
+        val cleanUid = userId.trim().ifBlank { _userProfile.value.id.trim() }
+        if (cleanUid.isBlank()) return
+        val appCtx = getApplication<Application>()
+        com.example.security.SavedAccountCacheHelper.clearPasskeyForAccount(appCtx, cleanUid)
+        com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(appCtx, cleanUid)
+        EncryptedPrefs(appCtx).remove("auth_refresh_token_$cleanUid")
+        _savedAccounts.update { list ->
+            val next = list.map { if (it.id == cleanUid) it.copy(passkeyEnabled = false) else it }
+            persistSavedAccounts(next, synchronous = true)
+            next
         }
     }
 
@@ -10965,7 +11172,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { liveStreamsListChannel?.unsubscribe(); liveStreamsListChannel = null }
         runCatching { activeLiveRoomChannel?.unsubscribe(); activeLiveRoomChannel = null }
         runCatching { feedChannel?.unsubscribe(); feedChannel = null }
-        runCatching { notifChannel?.unsubscribe(); notifChannel = null }
+        runCatching { notifChannel?.unsubscribe(); notifChannel = null; subscribedNotifUserId = null }
         runCatching { activeTypingChannel?.unsubscribe(); activeTypingChannel = null }
         runCatching { commentLikesRealtimeChannel?.unsubscribe(); commentLikesRealtimeChannel = null }
         runCatching { waveReactionsRealtimeChannel?.unsubscribe(); waveReactionsRealtimeChannel = null }
@@ -10983,6 +11190,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { mutedStreaksRealtimeChannel?.unsubscribe(); mutedStreaksRealtimeChannel = null }
         runCatching { userBadgesRealtimeChannel?.unsubscribe(); userBadgesRealtimeChannel = null }
         runCatching { messageRemindersRealtimeChannel?.unsubscribe(); messageRemindersRealtimeChannel = null }
+        runCatching { phoneRecoveryController.unsubscribeRealtimeOnly() }
     }
 
     private suspend fun clearAccountCachesAndMemoryBlocking(context: Context) {
@@ -11073,48 +11281,100 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun logoutCurrentAccount() {
+    fun logoutCurrentAccount(
+        reason: com.example.security.LogoutReason = com.example.security.LogoutReason.MANUAL_THIS_DEVICE,
+        targetAccountIdOverride: String? = null
+    ) {
         val appCtx = getApplication<Application>()
         val current = _userProfile.value
         val encryptedPrefs = EncryptedPrefs(appCtx)
-        val activeUidSnapshot = listOf(
-            current.id,
-            SupabaseClient.auth.currentUserOrNull()?.id.orEmpty(),
-            encryptedPrefs.get("current_uid").orEmpty()
-        ).firstOrNull { it.isNotBlank() && SupabaseClient.isValidUuid(it) } ?: current.id.trim()
+        val activeUidSnapshot = targetAccountIdOverride?.trim()?.takeIf { it.isNotBlank() }
+            ?: listOf(
+                current.id,
+                SupabaseClient.auth.currentUserOrNull()?.id.orEmpty(),
+                encryptedPrefs.get("current_uid").orEmpty()
+            ).firstOrNull { it.isNotBlank() && SupabaseClient.isValidUuid(it) }
+            ?: current.id.trim()
+        val isRemoteRevoked = reason == com.example.security.LogoutReason.REMOTE_SECURITY_REVOKED
 
-        // Remove the logging out account from savedAccounts and commit immediately
-        _savedAccounts.update { list ->
-            val nextList = list.filterNot { acc ->
-                (activeUidSnapshot.isNotBlank() && acc.id == activeUidSnapshot) ||
-                    (current.id.isNotBlank() && acc.id == current.id) ||
-                    (current.handle.isNotBlank() && acc.handle.equals(current.handle, ignoreCase = true)) ||
-                    (current.email.isNotBlank() && acc.email.equals(current.email, ignoreCase = true))
+        if (isRemoteRevoked) {
+            // Remote logout from another device (security only): purge ONLY the revoked account completely
+            _savedAccounts.update { list ->
+                val nextList = list.filterNot { acc ->
+                    (activeUidSnapshot.isNotBlank() && acc.id == activeUidSnapshot) ||
+                        (targetAccountIdOverride == null && current.id.isNotBlank() && acc.id == current.id) ||
+                        (targetAccountIdOverride == null && current.handle.isNotBlank() && acc.handle.equals(current.handle, ignoreCase = true)) ||
+                        (targetAccountIdOverride == null && current.email.isNotBlank() && acc.email.equals(current.email, ignoreCase = true))
+                }
+                persistSavedAccounts(nextList, synchronous = true)
+                nextList
             }
-            val serialized = nextList.joinToString("\n;;;\n") { acc ->
-                listOf(
-                    acc.id.replace("|~", " "),
-                    acc.name.replace("|~", " "),
-                    acc.handle.replace("|~", " "),
-                    acc.email.replace("|~", " "),
-                    acc.phone.replace("|~", " "),
-                    acc.city.replace("|~", " "),
-                    acc.bio.replace("|~", " "),
-                    acc.avatarResName.replace("|~", " "),
-                    acc.customAvatarUri.replace("|~", " "),
-                    acc.lastActiveLabel.replace("|~", " "),
-                    acc.coverUrl.replace("|~", " ")
-                ).joinToString("|~")
+            if (activeUidSnapshot.isNotBlank()) {
+                com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(appCtx, activeUidSnapshot)
+                com.example.security.SavedAccountCacheHelper.clearPasskeyForAccount(appCtx, activeUidSnapshot)
+                com.example.security.SavedAccountCacheHelper.clearCachedAvatarThumbnail(appCtx, activeUidSnapshot)
             }
-            prefs.edit().putString(KEY_SAVED_ACCOUNTS_DATA, serialized).commit()
-            nextList
+            encryptedPrefs.saveSync("last_screen", "auth")
+        } else {
+            // Manual logout on this device: KEEP account in Logged in Accounts cache for quick sign-in
+            if (current.name.isNotBlank() || current.handle.isNotBlank()) {
+                val nowMs = System.currentTimeMillis()
+                val existingThumb = if (activeUidSnapshot.isNotBlank()) {
+                    com.example.security.SavedAccountCacheHelper.getExistingAvatarThumbnailPath(appCtx, activeUidSnapshot)
+                } else ""
+                val passkeyOn = activeUidSnapshot.isNotBlank() &&
+                    com.example.security.SavedAccountCacheHelper.isPasskeyEnabledForAccount(appCtx, activeUidSnapshot)
+                _savedAccounts.update { list ->
+                    val matchIdx = list.indexOfFirst { acc ->
+                        (activeUidSnapshot.isNotBlank() && acc.id == activeUidSnapshot) ||
+                            (current.id.isNotBlank() && acc.id == current.id) ||
+                            (current.handle.isNotBlank() && acc.handle.equals(current.handle, ignoreCase = true)) ||
+                            (current.email.isNotBlank() && acc.email.equals(current.email, ignoreCase = true))
+                    }
+                    val existing = if (matchIdx >= 0) list[matchIdx] else null
+                    val savedEntry = SavedAccount(
+                        id = existing?.id ?: activeUidSnapshot.ifBlank { "acc_$nowMs" },
+                        name = current.name.ifBlank { existing?.name.orEmpty() },
+                        handle = current.handle.ifBlank { existing?.handle.orEmpty() },
+                        email = current.email.ifBlank { existing?.email.orEmpty() },
+                        phone = current.phone.ifBlank { existing?.phone.orEmpty() },
+                        city = current.city.ifBlank { existing?.city.orEmpty() },
+                        bio = current.bio.ifBlank { existing?.bio.orEmpty() },
+                        avatarResName = current.avatarResName.ifBlank { existing?.avatarResName.orEmpty() },
+                        customAvatarUri = current.customAvatarUri.ifBlank { existing?.customAvatarUri.orEmpty() },
+                        coverUrl = current.coverUrl.ifBlank { existing?.coverUrl.orEmpty() },
+                        lastActiveLabel = "Signed out • ${current.handle.ifBlank { existing?.handle.orEmpty() }}",
+                        lastUsedAtMs = nowMs,
+                        passkeyEnabled = passkeyOn || (existing?.passkeyEnabled == true),
+                        cachedAvatarPath = existingThumb.ifBlank { existing?.cachedAvatarPath.orEmpty() }
+                    )
+                    val nextList = if (matchIdx >= 0) {
+                        list.toMutableList().apply { set(matchIdx, savedEntry) }
+                    } else {
+                        listOf(savedEntry) + list
+                    }
+                    persistSavedAccounts(nextList, synchronous = true)
+                    nextList
+                }
+                // Preserve refresh token strictly in Android Keystore encrypted storage before clearing active slot
+                if (activeUidSnapshot.isNotBlank()) {
+                    val activeRefresh = SupabaseClient.currentRefreshToken?.takeIf { it.isNotBlank() }
+                        ?: encryptedPrefs.get("auth_refresh_token")?.takeIf { it.isNotBlank() }
+                    if (!activeRefresh.isNullOrBlank()) {
+                        com.example.security.SavedAccountCacheHelper
+                            .saveEncryptedRefreshCredential(appCtx, activeUidSnapshot, activeRefresh)
+                    }
+                }
+            }
+            val nextStart = if (_savedAccounts.value.isNotEmpty()) "accounts" else "auth"
+            encryptedPrefs.saveSync("last_screen", nextStart)
         }
 
-        encryptedPrefs.saveSync("last_screen", "auth")
+        _offlineSessionRetryBanner.value = false
         com.example.maintenance.MaintenanceManager.clearCachedOwnerSession(appCtx)
         _ownerBypassActive.value = false
         _ownerBypassAuthMode.value = false
-        if (activeUidSnapshot.isNotBlank()) {
+        if (isRemoteRevoked && activeUidSnapshot.isNotBlank()) {
             BackupLocalPrefs.clearOnLogout(appCtx, activeUidSnapshot)
             com.example.orbit.OrbitSettingsLocalCache.clear(appCtx, activeUidSnapshot)
             runCatching { com.example.receiver.MessageReminderScheduler.cancelAllForUser(appCtx, activeUidSnapshot) }
@@ -11131,6 +11391,9 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
 
         cancelAllAccountJobs()
         unsubscribeAllRealtimeChannels()
+        phoneRecoveryController.stopAllOnLogoutOrSwitch(
+            purgeLocalPrefsForUid = if (isRemoteRevoked && activeUidSnapshot.isNotBlank()) activeUidSnapshot else null
+        )
         resetAllInMemoryAccountState()
 
         val blankLoggedOut = UserProfileState(
@@ -11155,7 +11418,28 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     ?: activeUidSnapshot.takeIf { it.isNotBlank() }
 
                 if (!myId.isNullOrBlank()) {
-                    encryptedPrefs.clearAccountCredentialsAndKeysSync(myId)
+                    if (isRemoteRevoked) {
+                        encryptedPrefs.clearAccountCredentialsAndKeysSync(myId)
+                        com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(appCtx, myId)
+                        com.example.security.SavedAccountCacheHelper.clearPasskeyForAccount(appCtx, myId)
+                        com.example.security.SavedAccountCacheHelper.clearCachedAvatarThumbnail(appCtx, myId)
+                    } else {
+                        // Cache avatar thumbnail if not yet stored locally so Logged in Accounts renders offline
+                        val avatarUrl = current.customAvatarUri.ifBlank { current.effectiveUploadedAvatar() }
+                        if (avatarUrl.startsWith("http") &&
+                            com.example.security.SavedAccountCacheHelper.getExistingAvatarThumbnailPath(appCtx, myId).isBlank()
+                        ) {
+                            com.example.security.SavedAccountCacheHelper
+                                .cacheAvatarThumbnailFromUrl(appCtx, myId, avatarUrl)?.let { path ->
+                                    _savedAccounts.update { list ->
+                                        val next = list.map { if (it.id == myId) it.copy(cachedAvatarPath = path) else it }
+                                        persistSavedAccounts(next, synchronous = true)
+                                        next
+                                    }
+                                }
+                        }
+                        encryptedPrefs.clearActiveSessionOnlySync()
+                    }
                     runCatching {
                         val nowIso = java.time.Instant.now().toString()
                         SupabaseClient.from("profiles").update(
@@ -11182,12 +11466,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                     SupabaseClient.auth.signOut()
                     SupabaseClient.clearActiveSession(appCtx)
                 }
-                encryptedPrefs.clearAccountCredentialsAndKeysSync("")
+                if (isRemoteRevoked) {
+                    encryptedPrefs.clearAccountCredentialsAndKeysSync("")
+                } else {
+                    encryptedPrefs.clearActiveSessionOnlySync()
+                }
                 clearAccountCachesAndMemoryBlocking(appCtx)
             }
         }
 
-        if (current.name.isNotBlank()) {
+        if (!isRemoteRevoked && current.name.isNotBlank()) {
             showToast("Logged out of ${current.name}")
         }
     }
@@ -11195,11 +11483,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun verifyAccountPassword(password: String): Boolean {
         val current = _userProfile.value
         val uid = resolveValidSupabaseUserIdOrNull(current.handle, current.id) ?: current.id
-        return SupabaseClient.verifyCurrentUserPassword(
-            userId = uid,
-            emailHint = current.email,
-            password = password
-        )
+        com.example.network.SecurityAuthApi.suppressNextRegisterDeviceLogin = true
+        return try {
+            SupabaseClient.verifyCurrentUserPassword(
+                userId = uid,
+                emailHint = current.email,
+                password = password
+            )
+        } finally {
+            com.example.network.SecurityAuthApi.suppressNextRegisterDeviceLogin = false
+        }
     }
 
     suspend fun deleteCurrentUserAccount(password: String): Result<Unit> {
@@ -11228,7 +11521,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         withContext(Dispatchers.Main) {
-            logoutCurrentAccount()
+            logoutCurrentAccount(com.example.security.LogoutReason.REMOTE_SECURITY_REVOKED, uid)
             val blankProfile = UserProfileState(isAuthenticated = false, isDarkMode = current.isDarkMode)
             _userProfile.value = blankProfile
             persistUserProfile(blankProfile)
@@ -11364,6 +11657,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         // 1. Immediately clear in-memory UI state and stop background jobs/realtime before switching
         cancelAllAccountJobs()
         unsubscribeAllRealtimeChannels()
+        phoneRecoveryController.stopAllOnLogoutOrSwitch()
         resetAllInMemoryAccountState()
 
         encryptedPrefs.save("last_screen", "updates")
@@ -12604,8 +12898,17 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             _selectedTab.value = MegaBottomTab.PEEPS
             showToast("Opened @${matchedPeep.handle.removePrefix("@")}'s profile 💜")
         } else if (matchedSaved != null) {
-            switchToAccount(matchedSaved)
-            showToast("Opened ${matchedSaved.name}'s profile 💜")
+            val isLockedByPasskey = matchedSaved.id != _userProfile.value.id &&
+                com.example.security.SavedAccountCacheHelper.isPasskeyEnabledForAccount(
+                    getApplication(),
+                    matchedSaved.id
+                )
+            if (isLockedByPasskey) {
+                showToast("Unlock ${matchedSaved.handle} via Switch account to open")
+            } else {
+                switchToAccount(matchedSaved)
+                showToast("Opened ${matchedSaved.name}'s profile 💜")
+            }
         } else {
             val formattedName = cleanedSlug.split("_")
                 .filter { it.isNotBlank() }
@@ -12617,10 +12920,157 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeSavedAccount(accountId: String) {
+        val appCtx = getApplication<Application>()
         _savedAccounts.update { list ->
             val nextList = list.filterNot { it.id == accountId }
-            persistSavedAccounts(nextList)
+            persistSavedAccounts(nextList, synchronous = true)
             nextList
+        }
+        com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(appCtx, accountId)
+        com.example.security.SavedAccountCacheHelper.clearPasskeyForAccount(appCtx, accountId)
+        com.example.security.SavedAccountCacheHelper.clearCachedAvatarThumbnail(appCtx, accountId)
+        EncryptedPrefs(appCtx).clearAccountCredentialsAndKeysSync(accountId)
+    }
+
+    /**
+     * Quick sign-in from a saved account card after Passkey check has already passed (or is OFF).
+     * Never wipes the saved card on plain expiry or offline errors.
+     */
+    fun attemptQuickSignInFromSavedAccount(
+        account: SavedAccount,
+        usedPasskeyUnlock: Boolean = false,
+        onSuccess: () -> Unit,
+        onNeedPassword: (prefill: String, message: String) -> Unit
+    ) {
+        val appCtx = getApplication<Application>()
+        val cur = _userProfile.value
+        if (cur.isAuthenticated && cur.id.isNotBlank() && cur.id == account.id) {
+            if (usedPasskeyUnlock) {
+                com.example.security.SavedAccountCacheHelper.recordPasskeyUsedNow(appCtx, account.id)
+            }
+            onSuccess()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = SupabaseClient.validateRefreshCredentialForQuickSignIn(appCtx, account.id)
+            withContext(Dispatchers.Main) {
+                when (outcome) {
+                    SupabaseClient.RefreshOutcome.SUCCESS -> {
+                        clearPrefillLogin()
+                        if (usedPasskeyUnlock) {
+                            com.example.security.SavedAccountCacheHelper.recordPasskeyUsedNow(appCtx, account.id)
+                        }
+                        switchToAccount(account, preserveActiveAuthSession = true)
+                        registerCurrentDevicePushToken()
+                        onSuccess()
+                    }
+                    SupabaseClient.RefreshOutcome.REVOKED -> {
+                        handleForcedRemoteLogout(account.id)
+                    }
+                    SupabaseClient.RefreshOutcome.EXPIRED_OR_INVALID -> {
+                        val prefill = account.email.ifBlank { account.handle.removePrefix("@") }
+                        val msg = com.example.security.SavedAccountCacheHelper.EXPIRED_CREDENTIAL_MESSAGE
+                        setPrefillLogin(prefill, msg)
+                        onNeedPassword(prefill, msg)
+                    }
+                    SupabaseClient.RefreshOutcome.OFFLINE -> {
+                        showToast("Check your Internet connection and try again")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Password fallback sign-in for a specific saved account (e.g. after Passkey biometric cancel/lockout
+     * or expired saved refresh credential). Stays signed out (or leaves current account unchanged) on
+     * wrong password; signs in, persists encrypted refresh credential, and registers push token on success.
+     */
+    fun signInSavedAccountWithPassword(
+        context: Context,
+        account: SavedAccount,
+        password: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val cleanPwd = password.trim()
+        if (cleanPwd.isBlank()) {
+            onError("Enter your password")
+            return
+        }
+        if (!hasActiveInternetConnection()) {
+            onError("Check your Internet connection and try again")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolvedEmail = account.email.trim().lowercase().ifBlank {
+                runCatching {
+                    SupabaseClient.fetchProfileById(account.id)?.email?.trim()?.lowercase()
+                }.getOrNull().orEmpty()
+            }.ifBlank {
+                val handleClean = account.handle.removePrefix("@").trim()
+                if (handleClean.isNotBlank()) {
+                    runCatching {
+                        SupabaseClient.fetchProfileByUsername(handleClean)?.email?.trim()?.lowercase()
+                    }.getOrNull().orEmpty()
+                } else ""
+            }
+            if (resolvedEmail.isBlank()) {
+                withContext(Dispatchers.Main) {
+                    onError("Could not look up account email. Use standard Sign in.")
+                }
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                wireLogin(
+                    context = context,
+                    email = resolvedEmail,
+                    password = cleanPwd,
+                    onSuccess = { profile ->
+                        clearPrefillLogin()
+                        if (com.example.security.SavedAccountCacheHelper.isPasskeyEnabledForAccount(context, profile.id)) {
+                            com.example.security.SavedAccountCacheHelper.recordPasskeyUsedNow(context, profile.id)
+                        }
+                        onSuccess()
+                    },
+                    onError = { errMsg ->
+                        onError(errMsg)
+                    }
+                )
+            }
+        }
+    }
+
+    fun revalidateSessionOnReconnect() {
+        val appCtx = getApplication<Application>()
+        val active = _userProfile.value
+        if (!active.isAuthenticated) {
+            _offlineSessionRetryBanner.value = false
+            return
+        }
+        val uid = active.id.ifBlank { currentKnownUserIdFast() }
+        if (uid.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!hasActiveInternetConnection()) {
+                _offlineSessionRetryBanner.value = true
+                return@launch
+            }
+            val devId = com.example.network.SecurityAuthApi.getOrCreateStableDeviceId(appCtx)
+            val status = runCatching {
+                com.example.network.SecurityAuthApi.checkCurrentSessionStatus(uid, devId)
+            }.getOrDefault(com.example.network.SecurityAuthApi.SessionCheckStatus.OFFLINE_OR_ERROR)
+            when (status) {
+                com.example.network.SecurityAuthApi.SessionCheckStatus.REVOKED -> {
+                    _offlineSessionRetryBanner.value = false
+                    handleForcedRemoteLogout(uid)
+                }
+                com.example.network.SecurityAuthApi.SessionCheckStatus.VALID -> {
+                    _offlineSessionRetryBanner.value = false
+                }
+                com.example.network.SecurityAuthApi.SessionCheckStatus.OFFLINE_OR_ERROR -> {
+                    _offlineSessionRetryBanner.value = true
+                }
+            }
         }
     }
 
@@ -28772,7 +29222,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
             val devId = _currentDeviceId.value
             val selfRevoked = devId.isNotBlank() && sessions.any { it.device_id == devId && it.is_revoked }
             if (selfRevoked && _userProfile.value.isAuthenticated) {
-                handleForcedRemoteLogout()
+                handleForcedRemoteLogout(userId)
             }
         } finally {
             _securityAlertsRefreshing.value = false
@@ -28795,7 +29245,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
                 val devId = rec?.get("device_id")?.jsonPrimitive?.contentOrNull.orEmpty()
                 val isRevoked = rec?.get("is_revoked")?.jsonPrimitive?.booleanOrNull == true
                 if (devId.isNotBlank() && devId == _currentDeviceId.value && isRevoked) {
-                    handleForcedRemoteLogout()
+                    handleForcedRemoteLogout(userId)
                 } else {
                     refreshSecurityAlertsAndSessionsInternal(userId)
                 }
@@ -28818,6 +29268,7 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
         // Subscribe to Chat Lock & Chat Deletions realtime tables
         subscribeChatLockRealtime(userId)
         subscribeRemindersRealtime(userId)
+        phoneRecoveryController.ensureSubscribedAndSync(userId)
         viewModelScope.launch(Dispatchers.IO) {
             refreshChatLockAndDeletionStateInternal(userId)
             loadAndSyncRemindersInternal(userId)
@@ -30202,13 +30653,16 @@ class MegaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-    private fun handleForcedRemoteLogout() {
+    private fun handleForcedRemoteLogout(targetUserId: String? = null) {
         viewModelScope.launch(Dispatchers.Main) {
             if (_forcedLogoutDialogVisible.value) return@launch
             _deviceSessions.value = emptyList()
             _securityAlerts.value = emptyList()
             _forcedLogoutDialogVisible.value = true
-            logoutCurrentAccount()
+            logoutCurrentAccount(
+                reason = com.example.security.LogoutReason.REMOTE_SECURITY_REVOKED,
+                targetAccountIdOverride = targetUserId
+            )
         }
     }
 

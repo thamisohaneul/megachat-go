@@ -1359,13 +1359,22 @@ fun OrbitJoinScreen(
         }
     }
 
-    // Prefetch preview room when valid code supplied
+    // Prefetch preview room when valid code, UUID, or full invite link supplied
     LaunchedEffect(codeInput) {
-        val code = OrbitInviteCodeHelper.extractCode(codeInput)
-        if (code.startsWith("orb_p_") || code.startsWith("orb_o_")) {
-            val inv = OrbitApi.fetchInviteByCode(code).getOrNull()
-            if (inv != null) {
-                previewRoom = OrbitApi.fetchRoom(inv.roomId).getOrNull()
+        val target = OrbitInviteCodeHelper.parseJoinTarget(codeInput)
+        when (target.kind) {
+            OrbitInviteCodeHelper.OrbitJoinTargetKind.INVITE_CODE -> {
+                val inv = OrbitApi.fetchInviteByCode(target.normalizedValue).getOrNull()
+                if (inv != null) {
+                    previewRoom = OrbitApi.fetchRoom(inv.roomId).getOrNull()
+                }
+            }
+            OrbitInviteCodeHelper.OrbitJoinTargetKind.ORBIT_UUID -> {
+                val rm = OrbitApi.fetchRoom(target.normalizedValue).getOrNull()
+                previewRoom = if (rm != null && !rm.isPrivate) rm else null
+            }
+            OrbitInviteCodeHelper.OrbitJoinTargetKind.EMPTY -> {
+                if (codeInput.isBlank()) previewRoom = null
             }
         }
     }
@@ -1495,7 +1504,7 @@ fun OrbitJoinScreen(
                 Text(
                     text = previewRoom?.let { r ->
                         "${if (r.isPrivate) "Private" else "Open"} Orbit · ${r.mode.replaceFirstChar { it.uppercase() }} · ${activeTheme.name}"
-                    } ?: "Paste an invite link or enter an orb_p_ / orb_o_ code.",
+                    } ?: "Paste an invite link, Orbit ID, or orb_p_ / orb_o_ code.",
                     color = activeTheme.mutedColor,
                     fontSize = 13.5.sp,
                     textAlign = TextAlign.Center,
@@ -1518,7 +1527,7 @@ fun OrbitJoinScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Box(modifier = Modifier.weight(1f)) {
                             if (codeInput.isEmpty()) {
-                                Text("orb_o_... or invite URL", color = activeTheme.mutedColor.copy(alpha = 0.7f), fontSize = 15.sp)
+                                Text("orb_o_..., Orbit ID, or link", color = activeTheme.mutedColor.copy(alpha = 0.7f), fontSize = 15.sp)
                             }
                             BasicTextField(
                                 value = codeInput,

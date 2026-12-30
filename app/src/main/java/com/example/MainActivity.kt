@@ -35,8 +35,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -273,6 +275,9 @@ object MegaNavRoutes {
     const val ROUTE_ORBIT_MY_ORBITS = "orbit_my_orbits"
     const val ROUTE_ORBIT_SUMMARY = "orbit_summary"
     const val ROUTE_ORBIT_REPLAY = "orbit_replay"
+    const val ROUTE_PHONE_RECOVERY = "phone_recovery"
+    const val ROUTE_PHONE_RECOVERY_HELP_FRIEND = "phone_recovery_help_friend"
+    const val ROUTE_PHONE_RECOVERY_LIVE_MAP = "phone_recovery_live_map/{sessionId}?ownerId={ownerId}&ownerName={ownerName}&ownerHandle={ownerHandle}&ownerAvatar={ownerAvatar}"
 
     fun chatRoomRoute(chatId: String): String = "chat/$chatId"
     fun peepProfileRoute(peepId: String): String = "peep_profile/$peepId"
@@ -280,6 +285,13 @@ object MegaNavRoutes {
         val encodedUris = Uri.encode(mediaUris.joinToString(","))
         val encodedType = Uri.encode(mediaType.ifBlank { "none" })
         return "live_spectrum_story?mediaUris=$encodedUris&mediaType=$encodedType"
+    }
+    fun phoneRecoveryLiveMapRoute(sessionId: String, owner: com.example.recovery.TrustedOwnerItem): String {
+        return "phone_recovery_live_map/${Uri.encode(sessionId)}" +
+            "?ownerId=${Uri.encode(owner.ownerId)}" +
+            "&ownerName=${Uri.encode(owner.fullName)}" +
+            "&ownerHandle=${Uri.encode(owner.handle)}" +
+            "&ownerAvatar=${Uri.encode(owner.avatarUrl)}"
     }
 
     fun routeForTab(tab: MegaBottomTab): String = when (tab) {
@@ -404,6 +416,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         megaViewModel.refreshSecurityAlertsAndSessions()
         megaViewModel.refreshStreaksAndBadges()
         megaViewModel.loadAndSyncReminders()
+        val km = getSystemService(android.app.KeyguardManager::class.java)
+        if (com.example.recovery.PhoneRecoveryAlertManager.isRinging.value && (km == null || !km.isKeyguardLocked)) {
+            com.example.recovery.PhoneRecoveryAlertManager.stopLoudRing(this, markDone = true)
+        }
+        val currentRecoveryUid = megaViewModel.userProfile.value.id
+        if (megaViewModel.userProfile.value.isAuthenticated && currentRecoveryUid.isNotBlank()) {
+            megaViewModel.phoneRecoveryController.onAppForegrounded(currentRecoveryUid)
+        }
         com.example.seasonal.SeasonalLiveFrameManager.recomputeStates()
         com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(applicationContext)
         com.example.network.SupabaseClient.registerPushTokenOnAppResumeIfSessionExists(applicationContext)
@@ -1071,7 +1091,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             deepLink: String,
             url: String,
             notificationTag: String,
-            notificationId: Int
+            notificationId: Int,
+            orbitType: String = "open",
+            hostId: String = "",
+            hostAvatarUrl: String = ""
         ): Intent {
             return Intent(context.applicationContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -1079,6 +1102,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
                 val preferredUriStr = deepLink.takeIf { it.isNotBlank() }
                     ?: if (code.isNotBlank()) "https://thamisohaneul.github.io/megachat-go/orbit/?code=$code"
+                    else if (orbitId.isNotBlank()) "https://thamisohaneul.github.io/megachat-go/orbit/?orbit_id=$orbitId"
                     else url.takeIf { it.isNotBlank() }
                 if (!preferredUriStr.isNullOrBlank()) {
                     runCatching { data = android.net.Uri.parse(preferredUriStr) }
@@ -1086,7 +1110,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 putExtra("type", "orbit_live")
                 putExtra("click_action", "OPEN_ORBIT")
                 putExtra("orbit_id", orbitId)
+                putExtra("invite_code", code)
                 putExtra("code", code)
+                putExtra("orbit_type", orbitType)
+                if (hostId.isNotBlank()) putExtra("host_id", hostId)
+                if (hostAvatarUrl.isNotBlank()) putExtra("host_avatar_url", hostAvatarUrl)
                 putExtra("deep_link", deepLink)
                 putExtra("url", url)
                 putExtra("notification_tag", notificationTag)
@@ -1101,24 +1129,39 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             val rawOrbitId = (intent.getStringExtra("orbit_id")
                 ?: intent.getStringExtra("orbitId")
                 ?: intent.getStringExtra("room_id")).orEmpty().trim()
-            val isOrbitTap = rawType.equals("orbit_live", ignoreCase = true) ||
-                clickAction.equals("OPEN_ORBIT", ignoreCase = true)
-            if (!isOrbitTap) return null
-            val rawCode = (intent.getStringExtra("code") ?: intent.getStringExtra("invite_code")).orEmpty().trim()
             val rawDeepLink = (intent.getStringExtra("deep_link")
                 ?: intent.getStringExtra("deepLink")
-                ?: intent.getStringExtra("link_url")).orEmpty().trim()
+                ?: intent.getStringExtra("link_url")
+                ?: intent.getStringExtra("linkUrl")).orEmpty().trim()
             val rawUrl = (intent.getStringExtra("url") ?: intent.data?.toString()).orEmpty().trim()
-            // Clear consumed extras so configuration change won't re-trigger
+            val hasOrbitLinkExtra = com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(rawDeepLink) ||
+                com.example.orbit.OrbitInviteCodeHelper.isOrbitLinkString(rawUrl)
+            val isOrbitTap = rawType.equals("orbit_live", ignoreCase = true) ||
+                rawType.equals("orbit_started", ignoreCase = true) ||
+                clickAction.equals("OPEN_ORBIT", ignoreCase = true) ||
+                rawOrbitId.isNotBlank() ||
+                (rawType.isBlank() && hasOrbitLinkExtra)
+            if (!isOrbitTap) return null
+            val rawCode = (intent.getStringExtra("invite_code") ?: intent.getStringExtra("code")).orEmpty().trim()
+            val rawOrbitType = (intent.getStringExtra("orbit_type") ?: intent.getStringExtra("orbitType")).orEmpty().trim()
+            val rawHostId = (intent.getStringExtra("host_id") ?: intent.getStringExtra("hostId") ?: intent.getStringExtra("sender_id")).orEmpty().trim()
+            val rawHostAvatar = (intent.getStringExtra("host_avatar_url") ?: intent.getStringExtra("host_avatar") ?: intent.getStringExtra("sender_avatar")).orEmpty().trim()
+            // Clear consumed extras so configuration change or resolveIntentToInternalLink won't re-trigger
             intent.removeExtra("click_action")
             intent.removeExtra("orbit_id")
             intent.removeExtra("orbitId")
+            intent.removeExtra("room_id")
             intent.removeExtra("type")
+            intent.removeExtra("deep_link")
+            intent.removeExtra("link_url")
             return OrbitPushTapPayload(
                 orbitId = rawOrbitId,
                 code = rawCode,
                 deepLink = rawDeepLink,
-                url = rawUrl
+                url = rawUrl,
+                orbitType = rawOrbitType,
+                hostId = rawHostId,
+                hostAvatarUrl = rawHostAvatar
             )
         }
     }
@@ -1128,7 +1171,10 @@ data class OrbitPushTapPayload(
     val orbitId: String,
     val code: String,
     val deepLink: String,
-    val url: String
+    val url: String,
+    val orbitType: String = "open",
+    val hostId: String = "",
+    val hostAvatarUrl: String = ""
 )
 
 fun hasInternetConnection(context: android.content.Context): Boolean {
@@ -1208,6 +1254,9 @@ fun MegaChatGoApp(
     val showBackupFoundVaultPrompt by megaViewModel.showBackupFoundVaultPrompt.collectAsStateWithLifecycle()
     val backupServiceUiState by ChatBackupForegroundService.uiState.collectAsStateWithLifecycle()
     val pendingReminderOpen by megaViewModel.pendingReminderOpen.collectAsStateWithLifecycle()
+    val activeOwnerRecoverySession by megaViewModel.phoneRecoveryController.activeOwnerSession.collectAsStateWithLifecycle()
+    val isRecoveryRinging by com.example.recovery.PhoneRecoveryAlertManager.isRinging.collectAsStateWithLifecycle()
+    val activeLostRecoveryOverlay by com.example.recovery.PhoneRecoveryAlertManager.activeLostOverlay.collectAsStateWithLifecycle()
 
     var showLoginLocationDialog by remember { mutableStateOf(false) }
     val loginLocationPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -1747,6 +1796,10 @@ fun MegaChatGoApp(
     val aiSummaryText by megaViewModel.aiSummaryDialogText.collectAsStateWithLifecycle()
     val isOnline by megaViewModel.isOnline.collectAsStateWithLifecycle()
     val justCameBackOnline by megaViewModel.justCameBackOnline.collectAsStateWithLifecycle()
+    val isAuthSessionRestored by megaViewModel.isAuthSessionRestored.collectAsStateWithLifecycle()
+    val offlineSessionRetryBanner by megaViewModel.offlineSessionRetryBanner.collectAsStateWithLifecycle()
+    val prefillLoginIdentifier by megaViewModel.prefillLoginIdentifier.collectAsStateWithLifecycle()
+    val prefillLoginMessage by megaViewModel.prefillLoginMessage.collectAsStateWithLifecycle()
     val mediaRetryTick by megaViewModel.mediaRetryTick.collectAsStateWithLifecycle()
     val headsUpBanner by MegaNotificationHelper.activeHeadsUpBanner.collectAsStateWithLifecycle()
     val deletedAccountIds by megaViewModel.deletedAccountIds.collectAsStateWithLifecycle()
@@ -1841,6 +1894,7 @@ fun MegaChatGoApp(
         if (justCameBackOnline) {
             com.example.seasonal.SeasonalLiveFrameManager.fetchAndApply(context)
             com.example.seasonal.SeasonalLiveFrameManager.ensureRealtimeSubscribed(context, forceReconnect = true)
+            megaViewModel.revalidateSessionOnReconnect()
         }
     }
     val maintenanceConfig by com.example.maintenance.MaintenanceManager.configFlow.collectAsStateWithLifecycle()
@@ -1873,13 +1927,24 @@ fun MegaChatGoApp(
             return@LaunchedEffect
         }
         if (showSplashScreen) {
-            // Always run Splash maintenance check BEFORE navigating anywhere
+            // Always run Splash maintenance check AND cold-start session validation BEFORE showing Home/Feed/Chat
             val maintDeferred = kotlinx.coroutines.coroutineScope {
                 val checkStart = System.currentTimeMillis()
                 val blocked = megaViewModel.evaluateMaintenanceOnEntry()
+                if (!megaViewModel.isAuthSessionRestored.value) {
+                    kotlinx.coroutines.withTimeoutOrNull(8000L) {
+                        megaViewModel.isAuthSessionRestored.first { it }
+                    }
+                }
                 val elapsed = System.currentTimeMillis() - checkStart
                 if (elapsed < 1200L) delay(1200L - elapsed)
                 blocked
+            }
+            if (forcedLogoutDialogVisible) {
+                navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
             }
             showSplashScreen = false
             if (maintDeferred && maintenanceScreenMode != com.example.maintenance.MaintenanceOverlayMode.DETAILS) {
@@ -1977,7 +2042,9 @@ fun MegaChatGoApp(
 
     val initialStartDestination = remember {
         val lastScreen = EncryptedPrefs(context).get("last_screen")
-        if (lastScreen == "auth" || !userProfile.isAuthenticated) {
+        if (lastScreen == "accounts" && !userProfile.isAuthenticated && savedAccounts.isNotEmpty()) {
+            MegaNavRoutes.ROUTE_ACCOUNTS
+        } else if (lastScreen == "auth" || !userProfile.isAuthenticated) {
             MegaNavRoutes.ROUTE_AUTH
         } else if (userProfile.isAuthenticated) {
             MegaNavRoutes.ROUTE_UPDATES
@@ -2103,6 +2170,9 @@ fun MegaChatGoApp(
         currentRoute == MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS ||
         currentRoute == MegaNavRoutes.ROUTE_ORBIT_SUMMARY ||
         currentRoute == MegaNavRoutes.ROUTE_ORBIT_REPLAY ||
+        currentRoute == MegaNavRoutes.ROUTE_PHONE_RECOVERY ||
+        currentRoute == MegaNavRoutes.ROUTE_PHONE_RECOVERY_HELP_FRIEND ||
+        currentRoute?.startsWith("phone_recovery_live_map") == true ||
         currentRoute?.startsWith("live_spectrum_story") == true
 
     LaunchedEffect(showBackupFoundVaultPrompt, userProfile.isAuthenticated) {
@@ -2130,97 +2200,149 @@ fun MegaChatGoApp(
         }
     }
 
+    var lastHandledOrbitTapKey by remember { mutableStateOf("") }
+    var lastHandledOrbitTapAtMs by remember { mutableStateOf(0L) }
+
     val openAuthenticatedOrbitLink: (String) -> Unit = { rawLink ->
-        val cleanedCode = extractCleanOrbitCode(rawLink)
-        orbitController.setPendingJoinCode(cleanedCode)
-        if (cleanedCode.isNotBlank()) {
-            orbitController.joinByCode(
-                rawCodeOrLink = cleanedCode,
-                guestNameInput = "",
-                isLoggedIn = true,
-                onJoined = {
-                    orbitController.setPendingJoinCode("")
-                    runCatching {
-                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
-                            launchSingleTop = true
-                        }
-                    }
-                },
-                onWaiting = {
-                    runCatching {
-                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
-                            launchSingleTop = true
-                        }
-                    }
-                },
-                onError = { _, msg, _ ->
-                    if (msg.isNotBlank()) megaViewModel.showToast(msg)
-                    runCatching {
-                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
-                            launchSingleTop = true
-                        }
-                    }
-                }
-            )
-        } else {
+        val parsed = com.example.orbit.OrbitInviteCodeHelper.parseJoinTarget(rawLink)
+        if (!parsed.isValid) {
             runCatching {
                 navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
                     launchSingleTop = true
                 }
-            }.onFailure { err ->
-                android.util.Log.w("DeepLink", "Orbit navigation failed: ${err.message}", err)
             }
-        }
-    }
-
-    val openOrbitFromTap: (OrbitPushTapPayload) -> Unit = { tap ->
-        showSplashScreen = false
-        if (!userProfile.isAuthenticated) {
-            pendingOrbitPushTapAfterAuth = tap
-            val fallbackCode = com.example.orbit.OrbitInviteCodeHelper.extractCode(
-                tap.code.ifBlank { tap.deepLink.ifBlank { tap.url } }
-            ).takeIf { it.startsWith("orb_", ignoreCase = true) }.orEmpty()
-            if (fallbackCode.isNotBlank()) {
-                orbitController.setPendingJoinCode(fallbackCode)
-                megaViewModel.setPendingDeepLink("orbit/$fallbackCode")
-            }
-            megaViewModel.setShowAuthScreen(true)
-            runCatching {
-                navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true }
-            }
-            megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
         } else {
+            val tap = OrbitPushTapPayload(
+                orbitId = if (parsed.kind == com.example.orbit.OrbitInviteCodeHelper.OrbitJoinTargetKind.ORBIT_UUID) parsed.normalizedValue else "",
+                code = if (parsed.kind == com.example.orbit.OrbitInviteCodeHelper.OrbitJoinTargetKind.INVITE_CODE) parsed.normalizedValue else "",
+                deepLink = rawLink,
+                url = rawLink
+            )
             orbitController.resolveOrbitNotificationTap(
                 orbitId = tap.orbitId,
                 rawCode = tap.code,
                 rawDeepLink = tap.deepLink,
                 rawUrl = tap.url,
                 onAlreadyInRoom = {
-                    // Already inside this exact Orbit — do nothing duplicate.
+                    if (navController.currentDestination?.route != MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                        runCatching {
+                            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) { launchSingleTop = true }
+                        }
+                    }
                 },
-                onNavigateJoin = { code ->
-                    orbitController.setPendingJoinCode(code)
+                onJoinedRoom = {
+                    orbitController.setPendingJoinCode("")
                     runCatching {
-                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                            popUpTo(MegaNavRoutes.ROUTE_ORBIT_JOIN) { inclusive = true }
                             launchSingleTop = true
                         }
-                    }.onFailure { err ->
-                        android.util.Log.w("ORBIT_PUSH", "Orbit join navigation failed: ${err.message}", err)
+                    }
+                },
+                onWaitingApproval = {
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
                     }
                 },
                 onOpenEndedSummary = {
                     runCatching {
-                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) {
-                            launchSingleTop = true
-                        }
-                    }.onFailure { _ ->
-                        megaViewModel.showToast("This Orbit has ended")
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) { launchSingleTop = true }
+                    }.onFailure {
+                        megaViewModel.showToast("Orbit ended")
                     }
                 },
-                onError = { msg ->
-                    megaViewModel.showToast(msg)
+                onNavigateManualJoin = {
+                    runCatching {
+                        navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+                    }
+                },
+                onError = { _, msg ->
+                    if (msg.isNotBlank()) megaViewModel.showToast(msg)
                 }
             )
+        }
+    }
+
+    val openOrbitFromTap: (OrbitPushTapPayload) -> Unit = { tap ->
+        showSplashScreen = false
+        val dedupTapKey = listOf(tap.orbitId, tap.code, tap.deepLink, tap.url).joinToString("|").lowercase()
+        val nowMs = System.currentTimeMillis()
+        if (dedupTapKey.isNotBlank() &&
+            dedupTapKey == lastHandledOrbitTapKey &&
+            (nowMs - lastHandledOrbitTapAtMs) < 1500L &&
+            userProfile.isAuthenticated
+        ) {
+            // Suppress duplicate tap invocation in the same burst
+        } else {
+            lastHandledOrbitTapKey = dedupTapKey
+            lastHandledOrbitTapAtMs = nowMs
+            if (!userProfile.isAuthenticated || userProfile.id.isBlank()) {
+                pendingOrbitPushTapAfterAuth = tap
+                val fallbackCode = com.example.orbit.OrbitInviteCodeHelper.extractCode(
+                    tap.code.ifBlank { tap.deepLink.ifBlank { tap.url.ifBlank { tap.orbitId } } }
+                )
+                if (fallbackCode.isNotBlank()) {
+                    orbitController.setPendingJoinCode(fallbackCode)
+                    megaViewModel.setPendingDeepLink("orbit/$fallbackCode")
+                }
+                megaViewModel.setShowAuthScreen(true)
+                runCatching {
+                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) { launchSingleTop = true }
+                }
+                megaViewModel.showToast("Please sign in or sign up to join Orbit 🔒")
+            } else {
+                if (orbitController.viewerUserIdOrEmpty() != userProfile.id) {
+                    orbitController.updateViewerIdentity(
+                        userId = userProfile.id,
+                        name = userProfile.fullName.ifBlank { userProfile.name.ifBlank { userProfile.handle.removePrefix("@") } },
+                        avatar = userProfile.customAvatarUri.ifBlank { userProfile.avatarResName }
+                    )
+                }
+                orbitController.resolveOrbitNotificationTap(
+                    orbitId = tap.orbitId,
+                    rawCode = tap.code,
+                    rawDeepLink = tap.deepLink,
+                    rawUrl = tap.url,
+                    onAlreadyInRoom = {
+                        if (navController.currentDestination?.route != MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                            runCatching {
+                                navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) { launchSingleTop = true }
+                            }
+                        }
+                    },
+                    onJoinedRoom = {
+                        orbitController.setPendingJoinCode("")
+                        runCatching {
+                            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_ROOM) {
+                                popUpTo(MegaNavRoutes.ROUTE_ORBIT_JOIN) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }.onFailure { err ->
+                            android.util.Log.w("ORBIT_PUSH", "Orbit room navigation failed: ${err.message}", err)
+                        }
+                    },
+                    onWaitingApproval = {
+                        runCatching {
+                            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+                        }
+                    },
+                    onOpenEndedSummary = {
+                        runCatching {
+                            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_SUMMARY) { launchSingleTop = true }
+                        }.onFailure { _ ->
+                            megaViewModel.showToast("Orbit ended")
+                        }
+                    },
+                    onNavigateManualJoin = {
+                        runCatching {
+                            navController.navigate(MegaNavRoutes.ROUTE_ORBIT_JOIN) { launchSingleTop = true }
+                        }
+                    },
+                    onError = { _, msg ->
+                        if (msg.isNotBlank()) megaViewModel.showToast(msg)
+                    }
+                )
+            }
         }
     }
 
@@ -2377,8 +2499,15 @@ fun MegaChatGoApp(
         }
     }
 
-    LaunchedEffect(userProfile.isAuthenticated) {
-        if (userProfile.isAuthenticated) {
+    LaunchedEffect(userProfile.isAuthenticated, userProfile.id) {
+        if (userProfile.isAuthenticated && userProfile.id.isNotBlank()) {
+            if (orbitController.viewerUserIdOrEmpty() != userProfile.id) {
+                orbitController.updateViewerIdentity(
+                    userId = userProfile.id,
+                    name = userProfile.fullName.ifBlank { userProfile.name.ifBlank { userProfile.handle.removePrefix("@") } },
+                    avatar = userProfile.customAvatarUri.ifBlank { userProfile.avatarResName }
+                )
+            }
             val pendingPushTap = pendingOrbitPushTapAfterAuth
             if (pendingPushTap != null) {
                 pendingOrbitPushTapAfterAuth = null
@@ -2543,7 +2672,9 @@ fun MegaChatGoApp(
                 )
             },
             text = {
-                androidx.compose.material3.Text("You have been logged out from another device")
+                androidx.compose.material3.Text(
+                    com.example.security.SavedAccountCacheHelper.REMOTE_SECURITY_LOGOUT_MESSAGE
+                )
             },
             confirmButton = {
                 androidx.compose.material3.Button(
@@ -5043,11 +5174,78 @@ fun MegaChatGoApp(
                                 megaViewModel.refreshUnseenImpersonationReportsCount()
                             }
                         }
+                        var switchPasskeyTarget by remember {
+                            mutableStateOf<com.example.data.SavedAccount?>(null)
+                        }
+                        switchPasskeyTarget?.let { targetAcc ->
+                            com.example.ui.components.PasskeyAccountSignInDialog(
+                                account = targetAcc,
+                                onBiometricPassed = {
+                                    switchPasskeyTarget = null
+                                    megaViewModel.attemptQuickSignInFromSavedAccount(
+                                        account = targetAcc,
+                                        usedPasskeyUnlock = true,
+                                        onSuccess = {},
+                                        onNeedPassword = { _, _ ->
+                                            megaViewModel.setShowAuthScreen(true)
+                                            navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    )
+                                },
+                                onSubmitPassword = { pwd, onDone ->
+                                    megaViewModel.signInSavedAccountWithPassword(
+                                        context = context,
+                                        account = targetAcc,
+                                        password = pwd,
+                                        onSuccess = {
+                                            switchPasskeyTarget = null
+                                            onDone(true, null)
+                                        },
+                                        onError = { errMsg ->
+                                            onDone(false, errMsg)
+                                        }
+                                    )
+                                },
+                                onDismiss = { switchPasskeyTarget = null }
+                            )
+                        }
                         SettingsScreen(
                             profile = userProfile,
                             savedAccounts = savedAccounts,
                             onSwitchAccount = { account ->
-                                megaViewModel.switchToAccount(account)
+                                val isPasskeyOn = com.example.security.SavedAccountCacheHelper
+                                    .isPasskeyEnabledForAccount(context, account.id) || account.passkeyEnabled
+                                if (isPasskeyOn && account.id != userProfile.id) {
+                                    switchPasskeyTarget = account
+                                } else {
+                                    megaViewModel.attemptQuickSignInFromSavedAccount(
+                                        account = account,
+                                        usedPasskeyUnlock = false,
+                                        onSuccess = {},
+                                        onNeedPassword = { _, _ ->
+                                            megaViewModel.setShowAuthScreen(true)
+                                            navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                                                launchSingleTop = true
+                                            }
+                                        }
+                                    )
+                                }
+                            },
+                            onVerifyPassword = { password ->
+                                megaViewModel.verifyAccountPassword(password)
+                            },
+                            onPasskeyChanged = { enabled, fp, face ->
+                                megaViewModel.setAccountPasskeyEnabled(
+                                    userId = userProfile.id,
+                                    enabled = enabled,
+                                    fingerprint = fp,
+                                    face = face
+                                )
+                            },
+                            onRemovePasskeyDevice = {
+                                megaViewModel.removePasskeyDeviceForAccount(userProfile.id)
                             },
                             onToggleDarkMode = { megaViewModel.toggleDarkMode() },
                             onToggleDataSaver = { megaViewModel.toggleDataSaver() },
@@ -5170,8 +5368,11 @@ fun MegaChatGoApp(
                                 }
                             },
                             onLogout = {
-                                megaViewModel.logoutCurrentAccount()
+                                megaViewModel.logoutCurrentAccount(
+                                    com.example.security.LogoutReason.MANUAL_THIS_DEVICE
+                                )
                                 navController.navigate(MegaNavRoutes.ROUTE_ACCOUNTS) {
+                                    popUpTo(0) { inclusive = true }
                                     launchSingleTop = true
                                 }
                             },
@@ -5439,6 +5640,17 @@ fun MegaChatGoApp(
                                 navController.navigate(MegaNavRoutes.ROUTE_CHANGE_PASSWORD) {
                                     launchSingleTop = true
                                 }
+                            },
+                            onPasskeyChanged = { enabled, fp, face ->
+                                megaViewModel.setAccountPasskeyEnabled(
+                                    userId = userProfile.id,
+                                    enabled = enabled,
+                                    fingerprint = fp,
+                                    face = face
+                                )
+                            },
+                            onRemovePasskeyDevice = {
+                                megaViewModel.removePasskeyDeviceForAccount(userProfile.id)
                             }
                         )
                     }
@@ -5474,6 +5686,11 @@ fun MegaChatGoApp(
                             },
                             onOpenChatLockSettings = {
                                 navController.navigate(MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenPhoneRecovery = {
+                                navController.navigate(MegaNavRoutes.ROUTE_PHONE_RECOVERY) {
                                     launchSingleTop = true
                                 }
                             },
@@ -5590,6 +5807,7 @@ fun MegaChatGoApp(
                                 }
                             },
                             onPasswordChanged = {
+                                megaViewModel.onPasswordChangedClearSavedPasskeyAndCredential(userProfile.id)
                                 megaViewModel.refreshSecurityAlertsAndSessions()
                             }
                         )
@@ -5601,7 +5819,9 @@ fun MegaChatGoApp(
                             recoveryData = pendingPasswordResetLink,
                             onBackToLogin = {
                                 megaViewModel.setPendingPasswordResetLink(null)
-                                megaViewModel.logoutCurrentAccount()
+                                megaViewModel.logoutCurrentAccount(
+                                    com.example.security.LogoutReason.MANUAL_THIS_DEVICE
+                                )
                                 megaViewModel.setShowAuthScreen(true)
                                 navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
                                     popUpTo(0) { inclusive = true }
@@ -5640,6 +5860,9 @@ fun MegaChatGoApp(
                             },
                             onOpenChatLockSettings = {
                                 navController.navigate(MegaNavRoutes.ROUTE_CHAT_LOCK_SETTINGS) { launchSingleTop = true }
+                            },
+                            onOpenPhoneRecovery = {
+                                navController.navigate(MegaNavRoutes.ROUTE_PHONE_RECOVERY) { launchSingleTop = true }
                             },
                             onSetShowStreaks = { enabled ->
                                 megaViewModel.updateStreakBadgeProfileFlag("show_streaks", enabled)
@@ -5937,6 +6160,83 @@ fun MegaChatGoApp(
                             onBack = {
                                 if (!navController.popBackStack()) {
                                     navController.navigate(MegaNavRoutes.ROUTE_ORBIT_MY_ORBITS)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_PHONE_RECOVERY) {
+                        com.example.recovery.PhoneRecoveryOwnerScreen(
+                            profile = userProfile,
+                            peeps = peeps,
+                            controller = megaViewModel.phoneRecoveryController,
+                            onVerifyPassword = { password, callback ->
+                                coroutineScope.launch {
+                                    val ok = megaViewModel.verifyAccountPassword(password)
+                                    callback(ok, if (ok) null else "Incorrect password.")
+                                }
+                            },
+                            onOpenHelpAFriend = {
+                                navController.navigate(MegaNavRoutes.ROUTE_PHONE_RECOVERY_HELP_FRIEND) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PRIVACY_SETTINGS)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(MegaNavRoutes.ROUTE_PHONE_RECOVERY_HELP_FRIEND) {
+                        com.example.recovery.PhoneRecoveryHelpFriendScreen(
+                            currentUserId = userProfile.id,
+                            isDarkMode = userProfile.isDarkMode,
+                            onOpenLiveMapSession = { sessionId, owner ->
+                                navController.navigate(MegaNavRoutes.phoneRecoveryLiveMapRoute(sessionId, owner)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PHONE_RECOVERY)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(
+                        route = MegaNavRoutes.ROUTE_PHONE_RECOVERY_LIVE_MAP,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("sessionId") { type = androidx.navigation.NavType.StringType },
+                            androidx.navigation.navArgument("ownerId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("ownerName") { type = androidx.navigation.NavType.StringType; defaultValue = "Friend" },
+                            androidx.navigation.navArgument("ownerHandle") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("ownerAvatar") { type = androidx.navigation.NavType.StringType; defaultValue = "" }
+                        )
+                    ) { backStackEntry ->
+                        val args = backStackEntry.arguments
+                        val sid = Uri.decode(args?.getString("sessionId").orEmpty())
+                        val oid = Uri.decode(args?.getString("ownerId").orEmpty())
+                        val oName = Uri.decode(args?.getString("ownerName").orEmpty()).ifBlank { "Friend" }
+                        val oHandle = Uri.decode(args?.getString("ownerHandle").orEmpty())
+                        val oAvatar = Uri.decode(args?.getString("ownerAvatar").orEmpty())
+                        com.example.recovery.PhoneRecoveryLiveMapScreen(
+                            sessionId = sid,
+                            owner = com.example.recovery.TrustedOwnerItem(
+                                ownerId = oid,
+                                fullName = oName,
+                                handle = oHandle,
+                                avatarUrl = oAvatar
+                            ),
+                            currentUserId = userProfile.id,
+                            currentUserName = userProfile.fullName.ifBlank { userProfile.name },
+                            currentUserPhone = userProfile.phone,
+                            isDarkMode = userProfile.isDarkMode,
+                            onBack = {
+                                if (!navController.popBackStack()) {
+                                    navController.navigate(MegaNavRoutes.ROUTE_PHONE_RECOVERY_HELP_FRIEND)
                                 }
                             }
                         )
@@ -6331,6 +6631,61 @@ fun MegaChatGoApp(
                         LaunchedEffect(Unit) {
                             megaViewModel.refreshSavedAccountBanStates()
                         }
+                        var passkeyPromptAccount by remember {
+                            mutableStateOf<com.example.data.SavedAccount?>(null)
+                        }
+                        val proceedQuickSignIn: (com.example.data.SavedAccount, Boolean) -> Unit = { account, usedPasskey ->
+                            megaViewModel.attemptQuickSignInFromSavedAccount(
+                                account = account,
+                                usedPasskeyUnlock = usedPasskey,
+                                onSuccess = {
+                                    val cleanId = account.id.removePrefix("peep_").trim()
+                                    val handleKey = "@${account.handle.trim().removePrefix("@").lowercase()}"
+                                    if (cleanId !in deletedAccountIds && handleKey !in deletedAccountIds) {
+                                        megaViewModel.selectTab(MegaBottomTab.UPDATES)
+                                        navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
+                                            popUpTo(0) { inclusive = true }
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                },
+                                onNeedPassword = { _, _ ->
+                                    megaViewModel.setShowAuthScreen(true)
+                                    navController.navigate(MegaNavRoutes.ROUTE_AUTH) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            )
+                        }
+                        passkeyPromptAccount?.let { lockedAcc ->
+                            com.example.ui.components.PasskeyAccountSignInDialog(
+                                account = lockedAcc,
+                                onBiometricPassed = {
+                                    passkeyPromptAccount = null
+                                    proceedQuickSignIn(lockedAcc, true)
+                                },
+                                onSubmitPassword = { pwd, onDone ->
+                                    megaViewModel.signInSavedAccountWithPassword(
+                                        context = context,
+                                        account = lockedAcc,
+                                        password = pwd,
+                                        onSuccess = {
+                                            passkeyPromptAccount = null
+                                            onDone(true, null)
+                                            megaViewModel.selectTab(MegaBottomTab.UPDATES)
+                                            navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
+                                                popUpTo(0) { inclusive = true }
+                                                launchSingleTop = true
+                                            }
+                                        },
+                                        onError = { errMsg ->
+                                            onDone(false, errMsg)
+                                        }
+                                    )
+                                },
+                                onDismiss = { passkeyPromptAccount = null }
+                            )
+                        }
                         LoggedInAccountsScreen(
                             currentProfile = userProfile,
                             savedAccounts = savedAccounts,
@@ -6349,19 +6704,15 @@ fun MegaChatGoApp(
                                         bannedUntil = cachedBan.bannedUntil
                                     )
                                 if (stillBanned) {
-                                    // Do NOT enter main app; verify fresh status in switchToAccount only if not known banned
                                     megaViewModel.switchToAccount(account)
                                     return@LoggedInAccountsScreen
                                 }
-                                megaViewModel.switchToAccount(account)
-                                val handleKey = "@${account.handle.trim().removePrefix("@").lowercase()}"
-                                if (cleanAccountId in deletedAccountIds || handleKey in deletedAccountIds) {
-                                    return@LoggedInAccountsScreen
-                                }
-                                megaViewModel.selectTab(MegaBottomTab.UPDATES)
-                                navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
-                                    popUpTo(0) { inclusive = true }
-                                    launchSingleTop = true
+                                val isPasskeyOn = com.example.security.SavedAccountCacheHelper
+                                    .isPasskeyEnabledForAccount(context, account.id) || account.passkeyEnabled
+                                if (isPasskeyOn) {
+                                    passkeyPromptAccount = account
+                                } else {
+                                    proceedQuickSignIn(account, false)
                                 }
                             },
                             onRemoveAccount = { accountId ->
@@ -6843,9 +7194,12 @@ fun MegaChatGoApp(
                     composable(MegaNavRoutes.ROUTE_AUTH) {
                         AuthScreen(
                             currentProfile = userProfile,
+                            initialIdentifier = prefillLoginIdentifier,
+                            infoMessage = prefillLoginMessage,
                             onCompleteAuth = { phone, name, bio, avatar ->
                                 megaViewModel.completePhoneAuth(phone, name, bio, avatar) { success ->
                                     if (success) {
+                                        megaViewModel.clearPrefillLogin()
                                         megaViewModel.registerCurrentDevicePushToken()
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)
                                         navController.navigate(MegaNavRoutes.ROUTE_UPDATES) {
@@ -6888,6 +7242,7 @@ fun MegaChatGoApp(
                                     email = email,
                                     password = password,
                                     onSuccess = { profile ->
+                                        megaViewModel.clearPrefillLogin()
                                         android.widget.Toast.makeText(ctx, "Logged in as ${profile.full_name}", android.widget.Toast.LENGTH_LONG).show()
                                         onSuccess(profile)
                                         megaViewModel.selectTab(MegaBottomTab.UPDATES)
@@ -7709,6 +8064,113 @@ fun MegaChatGoApp(
                             color = popupTint,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+
+            // Offline session check banner (never purges saved account on network failure)
+            if (offlineSessionRetryBanner && userProfile.isAuthenticated && !showSplashScreen) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .fillMaxWidth()
+                        .testTag("offline_session_retry_banner"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Offline — session will re-verify when connected.",
+                            fontSize = 12.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = { megaViewModel.revalidateSessionOnReconnect() },
+                            modifier = Modifier.testTag("offline_session_retry_button")
+                        ) {
+                            Text("Retry", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Active Phone Recovery / Ringing / Lost Alert Owner Banner
+            if ((activeOwnerRecoverySession != null || isRecoveryRinging || activeLostRecoveryOverlay != null) &&
+                userProfile.isAuthenticated &&
+                !showSplashScreen &&
+                activeCall == null &&
+                incomingCall == null
+            ) {
+                Surface(
+                    color = Color(0xFF3B0764),
+                    shape = RoundedCornerShape(16.dp),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .testTag("active_phone_recovery_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    isRecoveryRinging -> "Phone Recovery Ring Active"
+                                    activeLostRecoveryOverlay != null -> "Lost Phone Alert"
+                                    else -> "Phone Recovery active"
+                                },
+                                color = Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = activeLostRecoveryOverlay?.message
+                                    ?: "Sharing live location with trusted recovery.",
+                                color = Color(0xFFE9D5FF),
+                                fontSize = 11.5.sp,
+                                maxLines = 2
+                            )
+                        }
+                        if (isRecoveryRinging) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(
+                                onClick = { megaViewModel.phoneRecoveryController.stopLoudRingAsOwner() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Silence", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (activeOwnerRecoverySession != null) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(
+                                onClick = { megaViewModel.phoneRecoveryController.stopActiveSessionAsOwner() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Stop", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else if (activeLostRecoveryOverlay != null) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            TextButton(
+                                onClick = { com.example.recovery.PhoneRecoveryAlertManager.dismissLostOverlay(context) }
+                            ) {
+                                Text("Dismiss", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }

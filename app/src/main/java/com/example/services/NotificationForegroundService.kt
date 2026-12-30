@@ -88,6 +88,7 @@ class NotificationForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         MegaNotificationHelper.ensureChannels(this)
+        com.example.recovery.PhoneRecoveryAlertManager.ensureAlertChannel(this)
     }
 
     private fun promoteForeground(notification: Notification, allowMediaTypes: Boolean, isVideo: Boolean) {

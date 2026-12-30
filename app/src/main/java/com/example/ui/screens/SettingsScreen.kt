@@ -153,6 +153,9 @@ fun SettingsScreen(
     onOpenOfficialChat: (() -> Unit)? = null,
     onOpenOrbitSettings: (() -> Unit)? = null,
     onChangePassword: () -> Unit = {},
+    onVerifyPassword: suspend (String) -> Boolean = { false },
+    onPasskeyChanged: (enabled: Boolean, fingerprint: Boolean, face: Boolean) -> Unit = { _, _, _ -> },
+    onRemovePasskeyDevice: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -273,7 +276,10 @@ fun SettingsScreen(
         AccountSettingsScreen(
             profile = profile,
             onOpenAuthScreen = onOpenAuthScreen,
+            onVerifyPassword = onVerifyPassword,
             onChangePassword = onChangePassword,
+            onPasskeyChanged = onPasskeyChanged,
+            onRemovePasskeyDevice = onRemovePasskeyDevice,
             onBack = { showInlineAccountSettings = false }
         )
         return

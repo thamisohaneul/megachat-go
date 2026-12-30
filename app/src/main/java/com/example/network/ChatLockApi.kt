@@ -269,11 +269,34 @@ object ChatLockLocalPrefs {
     }
 }
 
+enum class BiometricAvailability {
+    READY,
+    NOT_ENROLLED,
+    UNAVAILABLE
+}
+
+sealed class PasskeyBiometricOutcome {
+    data object Succeeded : PasskeyBiometricOutcome()
+    data object Cancelled : PasskeyBiometricOutcome()
+    data class Lockout(val message: String) : PasskeyBiometricOutcome()
+    data class FailedOrError(val message: String) : PasskeyBiometricOutcome()
+}
+
 object BiometricUnlockHelper {
-    fun getCapability(context: Context): BiometricCapability {
+    private const val ALLOWED_AUTH =
+        BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK
+
+    fun getAvailability(context: Context): BiometricAvailability {
         val bm = BiometricManager.from(context.applicationContext)
-        val status = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
-        if (status != BiometricManager.BIOMETRIC_SUCCESS) return BiometricCapability.NONE
+        return when (bm.canAuthenticate(ALLOWED_AUTH)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.READY
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> BiometricAvailability.NOT_ENROLLED
+            else -> BiometricAvailability.UNAVAILABLE
+        }
+    }
+
+    fun getCapability(context: Context): BiometricCapability {
+        if (getAvailability(context) != BiometricAvailability.READY) return BiometricCapability.NONE
         val pm = context.packageManager
         val hasFingerprint = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FINGERPRINT)
         val hasFace = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
@@ -285,7 +308,71 @@ object BiometricUnlockHelper {
         }
     }
 
-    fun isAvailable(context: Context): Boolean = getCapability(context) != BiometricCapability.NONE
+    fun isAvailable(context: Context): Boolean = getAvailability(context) == BiometricAvailability.READY
+
+    fun showPasskeyPrompt(
+        activity: FragmentActivity,
+        title: String = "Verify identity",
+        subtitle: String = "",
+        negativeButtonText: String = "Use password",
+        onResult: (PasskeyBiometricOutcome) -> Unit
+    ) {
+        if (getAvailability(activity) != BiometricAvailability.READY) {
+            onResult(
+                PasskeyBiometricOutcome.FailedOrError(
+                    "Set up fingerprint or face lock in phone settings first."
+                )
+            )
+            return
+        }
+        val executor = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onResult(PasskeyBiometricOutcome.Succeeded)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    val outcome = when (errorCode) {
+                        BiometricPrompt.ERROR_USER_CANCELED,
+                        BiometricPrompt.ERROR_CANCELED,
+                        BiometricPrompt.ERROR_NEGATIVE_BUTTON -> PasskeyBiometricOutcome.Cancelled
+                        BiometricPrompt.ERROR_LOCKOUT -> PasskeyBiometricOutcome.Lockout(
+                            "Too many attempts. Biometric unlock is temporarily locked. Use your password to continue."
+                        )
+                        BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> PasskeyBiometricOutcome.Lockout(
+                            "Biometric unlock is locked until you unlock your device. Use your password to continue."
+                        )
+                        BiometricPrompt.ERROR_NO_BIOMETRICS -> PasskeyBiometricOutcome.FailedOrError(
+                            "Set up fingerprint or face lock in phone settings first."
+                        )
+                        else -> PasskeyBiometricOutcome.FailedOrError(
+                            errString.toString().ifBlank { "Biometric verification failed. Try again or use password." }
+                        )
+                    }
+                    onResult(outcome)
+                }
+
+                override fun onAuthenticationFailed() {
+                    // System prompt stays open and handles retry until max attempts or cancel
+                }
+            }
+        )
+        val infoBuilder = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setNegativeButtonText(negativeButtonText)
+            .setAllowedAuthenticators(ALLOWED_AUTH)
+        if (subtitle.isNotBlank()) infoBuilder.setSubtitle(subtitle)
+        runCatching { prompt.authenticate(infoBuilder.build()) }.onFailure { err ->
+            onResult(
+                PasskeyBiometricOutcome.FailedOrError(
+                    err.message?.takeIf { it.isNotBlank() } ?: "Biometric prompt unavailable."
+                )
+            )
+        }
+    }
 
     fun showPrompt(
         activity: FragmentActivity,
@@ -316,7 +403,7 @@ object BiometricUnlockHelper {
         val infoBuilder = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setNegativeButtonText(negativeButtonText)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or BiometricManager.Authenticators.BIOMETRIC_WEAK)
+            .setAllowedAuthenticators(ALLOWED_AUTH)
         if (subtitle.isNotBlank()) infoBuilder.setSubtitle(subtitle)
         runCatching { prompt.authenticate(infoBuilder.build()) }.onFailure { onFallbackToPin() }
     }

@@ -23,7 +23,6 @@ import okhttp3.Request
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToLong
 
 /**
  * Multi-source instant search & playable resolver for Orbit Music / Watch Together.
@@ -204,7 +203,7 @@ object OrbitMediaSearchApi {
             if (videoIds.isEmpty()) return@runCatching emptyList()
 
             // Fetch durations via videos endpoint
-            val durationsMap = mutableMapOf<String, Double>()
+            val durationsMap = mutableMapOf<String, Int>()
             runCatching {
                 val vidUrl = "https://www.googleapis.com/youtube/v3/videos" +
                     "?part=contentDetails&id=${encode(videoIds.joinToString(","))}&key=${encode(apiKey)}"
@@ -216,7 +215,7 @@ object OrbitMediaSearchApi {
                         val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: continue
                         val iso = obj["contentDetails"]?.jsonObject?.get("duration")?.jsonPrimitive?.contentOrNull
                         val sec = parseIso8601DurationSeconds(iso)
-                        if (sec != null && sec > 0.0) durationsMap[id] = sec
+                        if (sec != null && sec > 0) durationsMap[id] = sec
                     }
                 }
             }
@@ -233,7 +232,8 @@ object OrbitMediaSearchApi {
                     ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
                 val liveContent = snippet["liveBroadcastContent"]?.jsonPrimitive?.contentOrNull
                 val isLive = liveContent.equals("live", true)
-                val dur = durationsMap[id]
+                val durInt = durationsMap[id]
+                val dur = durInt?.toDouble()
                 OrbitSearchResultItem(
                     source = "youtube",
                     externalId = id,
@@ -243,7 +243,7 @@ object OrbitMediaSearchApi {
                     thumbnailUrl = thumb,
                     durationSeconds = dur,
                     isLive = isLive,
-                    isShort = category == OrbitMusicCategory.SHORTS || (dur != null && dur in 1.0..65.0),
+                    isShort = category == OrbitMusicCategory.SHORTS || (durInt != null && durInt in 1..65),
                     embedUrl = "https://www.youtube-nocookie.com/embed/$id"
                 )
             }
@@ -282,7 +282,9 @@ object OrbitMediaSearchApi {
                 val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "Dailymotion Video" }
                 val owner = obj["owner.screenname"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "Dailymotion" }
                 val thumb = obj["thumbnail_360_url"]?.jsonPrimitive?.contentOrNull?.trim()
-                val dur = obj["duration"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                val dur = (obj["duration"]?.jsonPrimitive?.doubleOrNull?.let { normalizeIntSeconds(it) }
+                    ?: normalizeIntSeconds(obj["duration"]?.jsonPrimitive?.contentOrNull))
+                    ?.takeIf { it > 0 }?.toDouble()
                 val mode = obj["mode"]?.jsonPrimitive?.contentOrNull
                 val isLive = mode.equals("live", true)
                 val watchUrl = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -452,7 +454,9 @@ object OrbitMediaSearchApi {
                 val host = obj["channel"]?.jsonObject?.get("host")?.jsonPrimitive?.contentOrNull
                     ?: obj["account"]?.jsonObject?.get("host")?.jsonPrimitive?.contentOrNull
                     ?: ""
-                val dur = obj["duration"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                val dur = (obj["duration"]?.jsonPrimitive?.doubleOrNull?.let { normalizeIntSeconds(it) }
+                    ?: normalizeIntSeconds(obj["duration"]?.jsonPrimitive?.contentOrNull))
+                    ?.takeIf { it > 0 }?.toDouble()
                 val thumbUrl = obj["thumbnailUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("http") }
                     ?: obj["previewUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("http") }
                     ?: if (host.isNotBlank()) obj["thumbnailPath"]?.jsonPrimitive?.contentOrNull?.let { "https://$host$it" } else null
@@ -532,7 +536,9 @@ object OrbitMediaSearchApi {
                     val artist = obj["user"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
                         ?: obj["user"]?.jsonObject?.get("handle")?.jsonPrimitive?.contentOrNull?.trim()
                         ?: "Audius Artist"
-                    val dur = obj["duration"]?.jsonPrimitive?.doubleOrNull?.takeIf { it > 0.0 }
+                    val dur = (obj["duration"]?.jsonPrimitive?.doubleOrNull?.let { normalizeIntSeconds(it) }
+                        ?: normalizeIntSeconds(obj["duration"]?.jsonPrimitive?.contentOrNull))
+                        ?.takeIf { it > 0 }?.toDouble()
                     val plays = obj["play_count"]?.jsonPrimitive?.intOrNull?.toLong()
                     val artworkObj = obj["artwork"]?.jsonObject
                     val art = artworkObj?.get("480x480")?.jsonPrimitive?.contentOrNull
@@ -600,7 +606,9 @@ object OrbitMediaSearchApi {
                 artist = obj["owner.screenname"]?.jsonPrimitive?.contentOrNull?.trim(),
                 externalId = id,
                 thumbnailUrl = obj["thumbnail_360_url"]?.jsonPrimitive?.contentOrNull?.trim(),
-                durationSeconds = obj["duration"]?.jsonPrimitive?.doubleOrNull
+                durationSeconds = (obj["duration"]?.jsonPrimitive?.doubleOrNull?.let { normalizeIntSeconds(it) }
+                    ?: normalizeIntSeconds(obj["duration"]?.jsonPrimitive?.contentOrNull))
+                    ?.takeIf { it > 0 }?.toDouble()
             )
         }.getOrNull()
     }
@@ -617,7 +625,9 @@ object OrbitMediaSearchApi {
             val title = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "PeerTube Video" }
             val channel = obj["channel"]?.jsonObject?.get("displayName")?.jsonPrimitive?.contentOrNull
                 ?: obj["account"]?.jsonObject?.get("displayName")?.jsonPrimitive?.contentOrNull
-            val dur = obj["duration"]?.jsonPrimitive?.doubleOrNull
+            val dur = (obj["duration"]?.jsonPrimitive?.doubleOrNull?.let { normalizeIntSeconds(it) }
+                ?: normalizeIntSeconds(obj["duration"]?.jsonPrimitive?.contentOrNull))
+                ?.takeIf { it > 0 }?.toDouble()
             val thumbPath = obj["thumbnailPath"]?.jsonPrimitive?.contentOrNull
             val thumb = thumbPath?.let { if (it.startsWith("http")) it else "https://$host$it" }
             OrbitMediaMetadata(
@@ -651,26 +661,29 @@ object OrbitMediaSearchApi {
         }
     }.getOrNull()
 
-    private fun parseIso8601DurationSeconds(iso: String?): Double? {
+    internal fun parseIso8601DurationSeconds(iso: String?): Int? {
         if (iso.isNullOrBlank()) return null
-        val match = Regex("""PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?""").matchEntire(iso.trim()) ?: return null
-        val h = match.groupValues[1].toLongOrNull() ?: 0L
-        val m = match.groupValues[2].toLongOrNull() ?: 0L
-        val s = match.groupValues[3].toLongOrNull() ?: 0L
-        val total = h * 3600L + m * 60L + s
-        return if (total > 0L) total.toDouble() else null
+        val match = Regex("""^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$""", RegexOption.IGNORE_CASE)
+            .matchEntire(iso.trim()) ?: return null
+        val d = match.groupValues[1].toLongOrNull() ?: 0L
+        val h = match.groupValues[2].toLongOrNull() ?: 0L
+        val m = match.groupValues[3].toLongOrNull() ?: 0L
+        val s = match.groupValues[4].toLongOrNull() ?: 0L
+        val total = d * 86_400L + h * 3600L + m * 60L + s
+        return if (total > 0L && total <= Int.MAX_VALUE.toLong()) total.toInt() else null
     }
 
-    private fun parseArchiveLengthSeconds(raw: String?): Double? {
+    internal fun parseArchiveLengthSeconds(raw: String?): Double? {
         val clean = raw?.trim().orEmpty()
         if (clean.isBlank()) return null
-        clean.toDoubleOrNull()?.let { if (it > 0.0) return it.roundToLong().toDouble() }
-        val parts = clean.split(':').mapNotNull { it.toLongOrNull() }
-        return when (parts.size) {
-            3 -> (parts[0] * 3600L + parts[1] * 60L + parts[2]).toDouble()
-            2 -> (parts[0] * 60L + parts[1]).toDouble()
-            else -> null
+        normalizeIntSeconds(clean)?.takeIf { it > 0 }?.let { return it.toDouble() }
+        val parts = clean.split(':').mapNotNull { it.trim().toDoubleOrNull() }
+        val total = when (parts.size) {
+            3 -> parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+            2 -> parts[0] * 60.0 + parts[1]
+            else -> return null
         }
+        return normalizeIntSeconds(total)?.takeIf { it > 0 }?.toDouble()
     }
 
     private fun htmlUnescape(input: String): String = input

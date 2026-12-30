@@ -506,7 +506,14 @@ fun MegaAvatar(
             }
         }
 
-        if (isOnline && !isAiBot) {
+        val resolvedOwnerForOrbitDot = if (!isGroup && !isAiBot) {
+            ownerId?.takeIf { it.isNotBlank() }
+                ?: com.example.network.ProfilePicturePrivacyRegistry.lookupOwnerIdForAvatarUrl(avatarResName.trim())
+        } else null
+        val hideOnlineDotForLivePrivateOrbit = hasOngoingOrbit ||
+            com.example.orbit.components.OrbitLivePrivatePresenceRegistry.isUserInLivePrivateOrbit(resolvedOwnerForOrbitDot)
+
+        if (isOnline && !isAiBot && !hideOnlineDotForLivePrivateOrbit) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

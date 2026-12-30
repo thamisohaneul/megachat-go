@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -121,6 +122,7 @@ fun PrivacySettingsScreen(
     unhandledSecurityAlertsCount: Int = 0,
     onOpenSecurityAlerts: () -> Unit = {},
     onOpenChatLockSettings: () -> Unit = {},
+    onOpenPhoneRecovery: () -> Unit = {},
     onSetShowStreaks: ((Boolean) -> Unit)? = null,
     onBack: () -> Unit
 ) {
@@ -746,6 +748,18 @@ fun PrivacySettingsScreen(
                 secondaryTextColor = secondaryTextColor,
                 onClick = onOpenChatLockSettings,
                 testTag = "privacy_section_chat_lock"
+            )
+
+            // 6b. Phone Recovery
+            PrivacySectionNavCard(
+                title = "Phone Recovery",
+                subtitle = "Find this phone if lost or stolen",
+                icon = Icons.Filled.MyLocation,
+                cardColor = cardColor,
+                primaryTextColor = primaryTextColor,
+                secondaryTextColor = secondaryTextColor,
+                onClick = onOpenPhoneRecovery,
+                testTag = "privacy_section_phone_recovery"
             )
 
             // 7. Show streaks (saves profiles.show_streaks; hiding flame does not stop backend counting)

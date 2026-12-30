@@ -66,6 +66,37 @@ class MyFirebaseService : FirebaseMessagingService() {
             "fcm_received service=MyFirebaseService type=$lowerType keys=[$payloadKeys] avatar_key=$matchedAvatarKey avatar_host=$matchedAvatarHost"
         )
 
+        // Handle Phone Recovery ring & lost message urgent pushes
+        if (lowerType == "phone_recovery_ring" || lowerType == "phone_recovery_stop_ring" || lowerType == "phone_recovery_lost_message") {
+            val ownerId = (fcmData["owner_id"] ?: fcmData["ownerId"]).orEmpty().trim()
+            val currentUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
+                .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
+            if (ownerId.isBlank() || currentUid.isBlank() || ownerId.equals(currentUid, ignoreCase = true)) {
+                val cmdId = (fcmData["command_id"] ?: fcmData["commandId"] ?: fcmData["id"]).orEmpty().trim()
+                val sessId = (fcmData["session_id"] ?: fcmData["sessionId"]).orEmpty().trim()
+                when (lowerType) {
+                    "phone_recovery_ring" -> {
+                        com.example.recovery.PhoneRecoveryAlertManager.startLoudRing(applicationContext, cmdId)
+                    }
+                    "phone_recovery_stop_ring" -> {
+                        com.example.recovery.PhoneRecoveryAlertManager.stopLoudRing(applicationContext, markDone = true)
+                    }
+                    "phone_recovery_lost_message" -> {
+                        val msg = (fcmData["message"] ?: fcmData["body"] ?: fcmData["text"]).orEmpty().trim()
+                        val phone = (fcmData["call_number"] ?: fcmData["callNumber"] ?: "").trim()
+                        com.example.recovery.PhoneRecoveryAlertManager.showLostMessage(
+                            context = applicationContext,
+                            commandId = cmdId,
+                            sessionId = sessId,
+                            message = msg,
+                            callNumber = phone
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         // Handle new-device security alert pushes
         if (lowerType == "security_alert" || lowerType == "new_device_login" || lowerType == "device_login") {
             val alertId = (fcmData["alert_id"] ?: fcmData["security_alert_id"] ?: fcmData["target_id"])?.trim().orEmpty()
@@ -89,46 +120,94 @@ class MyFirebaseService : FirebaseMessagingService() {
             return
         }
 
-        // Handle Open Orbit live pushes FIRST before any call/chat/live('contains("live")') checks
-        if (lowerType == "orbit_live") {
+        // Handle Open/Private Orbit live pushes FIRST via single authoritative deduped path
+        val rawOrbitIdEarly = (fcmData["orbit_id"] ?: fcmData["orbitId"] ?: fcmData["room_id"]).orEmpty().trim()
+        val rawOrbitLinkEarly = (fcmData["deep_link"] ?: fcmData["deepLink"] ?: fcmData["link_url"] ?: fcmData["linkUrl"] ?: fcmData["url"]).orEmpty().trim()
+        val rawClickActionEarly = fcmData["click_action"]?.trim().orEmpty()
+        val isOrbitLivePush = lowerType == "orbit_live" ||
+            lowerType == "orbit_started" ||
+            rawClickActionEarly.equals("OPEN_ORBIT", ignoreCase = true) ||
+            (rawOrbitIdEarly.isNotBlank() && !lowerType.contains("call") && !lowerType.contains("recovery")) ||
+            (rawOrbitLinkEarly.contains("/orbit", ignoreCase = true) && !lowerType.contains("call"))
+        if (isOrbitLivePush) {
             val myUid = com.megachatgo.data.EncryptedPrefs(applicationContext).get("current_uid").orEmpty()
                 .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty() }
-            if (com.example.orbit.OrbitSettingsLocalCache.isOrbitStartedNotificationDisabled(applicationContext, myUid)) {
-                Log.i("ORBIT_PUSH", "Suppressing orbit_live local notification because Orbit started toggle is OFF")
+            val orbitId = (fcmData["orbit_id"] ?: fcmData["orbitId"] ?: fcmData["room_id"] ?: fcmData["target_id"]).orEmpty().trim()
+            val orbitDeepLink = (fcmData["deep_link"] ?: fcmData["deepLink"] ?: fcmData["link_url"] ?: fcmData["linkUrl"]).orEmpty().trim()
+            val orbitUrl = (fcmData["url"] ?: "").trim()
+            val rawInviteCandidate = (fcmData["invite_code"] ?: fcmData["code"]).orEmpty().trim()
+                .ifBlank { orbitDeepLink.ifBlank { orbitUrl } }
+            val orbitCode = com.example.orbit.OrbitInviteCodeHelper.extractCode(rawInviteCandidate)
+                .takeIf { com.example.orbit.OrbitInviteCodeHelper.isInviteCode(it) }
+                .orEmpty()
+            val resolvedOrbitId = orbitId.ifBlank {
+                com.example.orbit.OrbitInviteCodeHelper.parseJoinTarget(rawInviteCandidate)
+                    .takeIf { it.kind == com.example.orbit.OrbitInviteCodeHelper.OrbitJoinTargetKind.ORBIT_UUID }
+                    ?.normalizedValue
+                    .orEmpty()
+            }
+            val orbitType = (fcmData["orbit_type"] ?: fcmData["orbitType"]).orEmpty().trim()
+                .ifBlank { if (orbitCode.startsWith("orb_p_", ignoreCase = true)) "private" else "open" }
+            val orbitHostId = (fcmData["host_id"] ?: fcmData["hostId"] ?: fcmData["sender_id"] ?: fcmData["senderId"]).orEmpty().trim()
+            val targetRecipientId = (fcmData["recipient_id"] ?: fcmData["recipientId"] ?: fcmData["user_id"] ?: fcmData["recipient_user_id"]).orEmpty().trim()
+            val invitedUserId = (fcmData["invited_user_id"] ?: fcmData["invitedUserId"]).orEmpty().trim()
+
+            if (com.example.orbit.shouldSuppressOrbitLivePush(
+                    activeUserId = myUid,
+                    hostUserId = orbitHostId,
+                    orbitType = orbitType,
+                    invitedUserId = invitedUserId,
+                    targetRecipientId = targetRecipientId,
+                    isToggleDisabled = com.example.orbit.OrbitSettingsLocalCache.isOrbitStartedNotificationDisabled(applicationContext, myUid)
+                )
+            ) {
+                Log.i("ORBIT_PUSH", "Suppressing orbit_live push (host/account/privacy/toggle) orbit=$resolvedOrbitId myUid=$myUid hostId=$orbitHostId")
                 return
             }
-            val orbitId = (fcmData["orbit_id"] ?: fcmData["orbitId"] ?: fcmData["room_id"] ?: fcmData["target_id"]).orEmpty().trim()
-            val orbitCode = (fcmData["code"] ?: fcmData["invite_code"]).orEmpty().trim()
-            val orbitTag = fcmData["tag"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: if (orbitId.isNotBlank()) "orbit_$orbitId" else if (orbitCode.isNotBlank()) "orbit_$orbitCode" else "orbit_live"
+
             val orbitTitle = (fcmData["title"] ?: fcmData["notification_title"]).orEmpty().trim()
                 .ifBlank { "Open Orbit is live" }
             val orbitBody = (fcmData["body"] ?: fcmData["message"] ?: fcmData["text"]).orEmpty().trim()
                 .ifBlank { "Tap to join now" }
             val orbitActionLabel = fcmData["action_1"]?.trim()?.takeIf { it.isNotBlank() } ?: "Join Orbit"
-            val orbitDeepLink = (fcmData["deep_link"] ?: fcmData["deepLink"] ?: fcmData["link_url"]).orEmpty().trim()
-            val orbitUrl = (fcmData["url"] ?: "").trim()
-            val orbitHostId = (fcmData["host_id"] ?: fcmData["hostId"] ?: fcmData["sender_id"] ?: fcmData["senderId"]).orEmpty().trim()
-            var orbitAvatar = cleanAvatarValue(fcmData["sender_avatar"])
-                ?: cleanAvatarValue(fcmData["senderAvatar"])
-                ?: cleanAvatarValue(fcmData["sender_avatar_url"])
+            var orbitHostName = (fcmData["host_name"] ?: fcmData["hostName"] ?: fcmData["sender_name"] ?: fcmData["senderName"]).orEmpty().trim()
+            var orbitAvatar = cleanAvatarValue(fcmData["host_avatar_url"])
+                ?: cleanAvatarValue(fcmData["hostAvatarUrl"])
                 ?: cleanAvatarValue(fcmData["host_avatar"])
                 ?: cleanAvatarValue(fcmData["hostAvatar"])
+                ?: cleanAvatarValue(fcmData["sender_avatar"])
+                ?: cleanAvatarValue(fcmData["senderAvatar"])
+                ?: cleanAvatarValue(fcmData["sender_avatar_url"])
                 ?: cleanAvatarValue(fcmData["avatar_url"])
                 ?: cleanAvatarValue(fcmData["avatarUrl"])
                 ?: cleanAvatarValue(fcmData["image"])
                 ?: ""
-            if (orbitAvatar.isBlank() && orbitHostId.isNotBlank() && com.example.network.SupabaseClient.isValidUuid(orbitHostId)) {
+            if ((orbitAvatar.isBlank() || orbitHostName.isBlank()) &&
+                orbitHostId.isNotBlank() &&
+                com.example.network.SupabaseClient.isValidUuid(orbitHostId)
+            ) {
                 val hostProfile = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                     kotlinx.coroutines.withTimeoutOrNull(2000L) {
                         runCatching { com.example.network.SupabaseClient.fetchProfileById(orbitHostId) }.getOrNull()
                     }
                 }
-                orbitAvatar = cleanAvatarValue(hostProfile?.avatar_url).orEmpty()
+                if (orbitAvatar.isBlank()) {
+                    orbitAvatar = cleanAvatarValue(hostProfile?.avatar_url).orEmpty()
+                }
+                if (orbitHostName.isBlank()) {
+                    orbitHostName = hostProfile?.full_name?.takeIf { it.isNotBlank() }
+                        ?: hostProfile?.display_name?.takeIf { it.isNotBlank() }
+                        ?: hostProfile?.username.orEmpty()
+                }
             }
+            val canonicalTag = com.example.orbit.buildOrbitLiveDedupeKey(
+                orbitId = resolvedOrbitId,
+                recipientUserId = myUid,
+                fallbackCode = orbitCode
+            )
             com.example.ui.components.MegaCallNotificationHelper.showOrbitLiveNotification(
                 context = applicationContext,
-                orbitId = orbitId,
+                orbitId = resolvedOrbitId,
                 code = orbitCode,
                 hostId = orbitHostId,
                 title = orbitTitle,
@@ -137,7 +216,12 @@ class MyFirebaseService : FirebaseMessagingService() {
                 actionLabel = orbitActionLabel,
                 deepLink = orbitDeepLink,
                 url = orbitUrl,
-                tag = orbitTag
+                tag = canonicalTag,
+                recipientUserId = myUid,
+                orbitType = orbitType,
+                hostName = orbitHostName,
+                invitedUserId = invitedUserId,
+                targetRecipientId = targetRecipientId
             )
             return
         }

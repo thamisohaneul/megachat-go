@@ -57,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +87,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.orbit.OrbitMegaChatPostApi
+import com.example.orbit.OrbitPlaybackSyncState
 import com.example.orbit.OrbitPostLookupResult
 import com.example.orbit.OrbitPostMediaSlide
 import com.example.orbit.OrbitQueueItem
@@ -118,6 +120,10 @@ fun OrbitPostMediaCard(
     onMediaIndexChanged: (Int) -> Unit,
     onMediaEnded: ((String) -> Unit)?,
     onOpenViewPost: (postId: String) -> Unit,
+    isPlaybackAuthority: Boolean = canControl,
+    isHostSeeking: Boolean = false,
+    onSeekingChanged: (Boolean) -> Unit = {},
+    playbackSyncEvent: OrbitPlaybackSyncState? = null,
     modifier: Modifier = Modifier
 ) {
     LaunchedEffect(currentItem.id, currentItem.postId) {
@@ -207,7 +213,11 @@ fun OrbitPostMediaCard(
                                     computeExpectedPosition = computeExpectedPosition,
                                     onTogglePlayPause = onTogglePlayPause,
                                     onSeek = onSeek,
-                                    onMediaEnded = { onMediaEnded?.invoke(currentItem.id) }
+                                    onMediaEnded = { onMediaEnded?.invoke(currentItem.id) },
+                                    isPlaybackAuthority = isPlaybackAuthority,
+                                    isHostSeeking = isHostSeeking,
+                                    onSeekingChanged = onSeekingChanged,
+                                    playbackSyncEvent = playbackSyncEvent
                                 )
                             } else {
                                 OrbitPostTextCard(post = post, theme = theme)
@@ -235,7 +245,11 @@ fun OrbitPostMediaCard(
                                 onTogglePlayPause = onTogglePlayPause,
                                 onSeek = onSeek,
                                 onMediaIndexChanged = onMediaIndexChanged,
-                                onMediaEnded = { onMediaEnded?.invoke(currentItem.id) }
+                                onMediaEnded = { onMediaEnded?.invoke(currentItem.id) },
+                                isPlaybackAuthority = isPlaybackAuthority,
+                                isHostSeeking = isHostSeeking,
+                                onSeekingChanged = onSeekingChanged,
+                                playbackSyncEvent = playbackSyncEvent
                             )
                         }
 
@@ -468,7 +482,11 @@ private fun OrbitPostCarouselView(
     onTogglePlayPause: () -> Unit,
     onSeek: (Double) -> Unit,
     onMediaIndexChanged: (Int) -> Unit,
-    onMediaEnded: () -> Unit
+    onMediaEnded: () -> Unit,
+    isPlaybackAuthority: Boolean = canControl,
+    isHostSeeking: Boolean = false,
+    onSeekingChanged: (Boolean) -> Unit = {},
+    playbackSyncEvent: OrbitPlaybackSyncState? = null
 ) {
     val slides = post.slides
     if (slides.isEmpty()) {
@@ -537,7 +555,11 @@ private fun OrbitPostCarouselView(
                             onMediaEnded()
                         }
                     },
-                    isActivePage = (pagerState.currentPage == pageIdx)
+                    isActivePage = (pagerState.currentPage == pageIdx),
+                    isPlaybackAuthority = isPlaybackAuthority,
+                    isHostSeeking = isHostSeeking,
+                    onSeekingChanged = onSeekingChanged,
+                    playbackSyncEvent = playbackSyncEvent
                 )
             } else {
                 OrbitPostImageSlideView(imageUrl = slide.url, theme = theme, caption = post.caption)
@@ -642,13 +664,18 @@ private fun OrbitPostVideoPlayer(
     onTogglePlayPause: () -> Unit,
     onSeek: (Double) -> Unit,
     onMediaEnded: () -> Unit,
-    isActivePage: Boolean = true
+    isActivePage: Boolean = true,
+    isPlaybackAuthority: Boolean = canControl,
+    isHostSeeking: Boolean = false,
+    onSeekingChanged: (Boolean) -> Unit = {},
+    playbackSyncEvent: OrbitPlaybackSyncState? = null
 ) {
     val context = LocalContext.current
     var isMutedLocal by remember(queueItemId) { mutableStateOf(false) }
     var audioBlockedNeedTap by remember(queueItemId) { mutableStateOf(false) }
     var isDraggingSeek by remember(queueItemId) { mutableStateOf(false) }
-    var displayPos by remember(queueItemId, room.playbackPositionSeconds, room.playbackState) {
+    var lastMemberSyncSeq by remember(queueItemId) { mutableLongStateOf(-1L) }
+    var displayPos by remember(queueItemId) {
         mutableDoubleStateOf(computeExpectedPosition(room))
     }
     var durationSec by remember(queueItemId, slide.durationSeconds) {
@@ -732,11 +759,35 @@ private fun OrbitPostVideoPlayer(
         exoPlayer.volume = targetVolume
     }
 
-    LaunchedEffect(exoPlayer, room.playbackState, room.playbackPositionSeconds, room.playbackUpdatedAt, isActivePage) {
+    LaunchedEffect(exoPlayer, room.isPlaying, isActivePage) {
         exoPlayer.playWhenReady = isActivePage && room.isPlaying
-        if (isActivePage) {
+    }
+
+    // Member-only immediate host seek sync (seek once if diff > 1.5s accounting for elapsed time)
+    LaunchedEffect(exoPlayer, playbackSyncEvent, isActivePage, isPlaybackAuthority, isHostSeeking, isDraggingSeek) {
+        if (isPlaybackAuthority || isHostSeeking || isDraggingSeek || !isActivePage) return@LaunchedEffect
+        val ev = playbackSyncEvent ?: return@LaunchedEffect
+        if (ev.roomId != room.id || !ev.isHostSeek) return@LaunchedEffect
+        if (ev.seq > 0L && ev.seq == lastMemberSyncSeq) return@LaunchedEffect
+        if (ev.seq > 0L) lastMemberSyncSeq = ev.seq
+        val elapsedSec = if (ev.isPlaying && ev.updatedAtMs > 0L) {
+            ((System.currentTimeMillis() - ev.updatedAtMs) / 1000.0).coerceAtLeast(0.0)
+        } else 0.0
+        val targetMs = ((ev.positionSeconds + elapsedSec) * 1000.0).toLong().coerceAtLeast(0L)
+        if (abs(exoPlayer.currentPosition - targetMs) > 1500L) {
+            exoPlayer.seekTo(targetMs)
+            displayPos = targetMs / 1000.0
+        }
+    }
+
+    // Member-only periodic drift check (> 2.5s, checked every 5s). NEVER corrects host.
+    LaunchedEffect(exoPlayer, isActivePage, room.isPlaying, isPlaybackAuthority, isHostSeeking, isDraggingSeek) {
+        if (isPlaybackAuthority || isHostSeeking || isDraggingSeek || !isActivePage || !room.isPlaying) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            if (isPlaybackAuthority || isHostSeeking || isDraggingSeek) break
             val expectedMs = (computeExpectedPosition(room) * 1000.0).toLong().coerceAtLeast(0L)
-            if (abs(exoPlayer.currentPosition - expectedMs) > 2000L) {
+            if (exoPlayer.playbackState == Player.STATE_READY && abs(exoPlayer.currentPosition - expectedMs) > 2500L) {
                 exoPlayer.seekTo(expectedMs)
             }
         }
@@ -933,14 +984,18 @@ private fun OrbitPostVideoPlayer(
                     value = displayPos.coerceIn(0.0, maxDur).toFloat(),
                     onValueChange = {
                         if (canControl) {
+                            if (!isDraggingSeek) onSeekingChanged(true)
                             isDraggingSeek = true
                             displayPos = it.toDouble()
                         }
                     },
                     onValueChangeFinished = {
                         if (canControl) {
+                            val targetSec = displayPos.coerceAtLeast(0.0)
+                            exoPlayer.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
                             isDraggingSeek = false
-                            onSeek(displayPos)
+                            onSeekingChanged(false)
+                            onSeek(targetSec)
                         }
                     },
                     valueRange = 0f..maxDur.toFloat(),

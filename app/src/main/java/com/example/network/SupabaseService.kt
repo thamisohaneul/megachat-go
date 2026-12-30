@@ -808,7 +808,14 @@ object SupabaseClient {
             currentRefreshToken = refreshToken
             encPrefs.save("auth_refresh_token", refreshToken)
             if (!uid.isNullOrBlank()) {
-                encPrefs.save("auth_refresh_token_$uid", refreshToken)
+                val savedEnc = com.example.security.SavedAccountCacheHelper
+                    .saveEncryptedRefreshCredential(ctx, uid, refreshToken)
+                if (savedEnc) {
+                    // Do not leave plaintext per-account refresh token in SharedPreferences
+                    encPrefs.remove("auth_refresh_token_$uid")
+                } else {
+                    encPrefs.save("auth_refresh_token_$uid", refreshToken)
+                }
             }
         }
         if (expiresAtMs > 0L) {
@@ -838,8 +845,26 @@ object SupabaseClient {
         val activeStoredUid = encPrefs.get("auth_user_id")
         val savedAccess = targetUid?.let { encPrefs.get("auth_access_token_$it") }?.takeIf { it.isNotBlank() }
             ?: if (targetUid == null || targetUid == activeStoredUid) encPrefs.get("auth_access_token") else null
-        val savedRefresh = targetUid?.let { encPrefs.get("auth_refresh_token_$it") }?.takeIf { it.isNotBlank() }
-            ?: if (targetUid == null || targetUid == activeStoredUid) encPrefs.get("auth_refresh_token") else null
+        val savedRefresh = targetUid?.let { uid ->
+            val fromKeystore = com.example.security.SavedAccountCacheHelper
+                .getEncryptedRefreshCredential(appCtx, uid)
+                ?.takeIf { it.isNotBlank() }
+            if (fromKeystore != null) {
+                fromKeystore
+            } else {
+                val legacy = encPrefs.get("auth_refresh_token_$uid")?.takeIf { it.isNotBlank() }
+                if (legacy != null) {
+                    val migrated = com.example.security.SavedAccountCacheHelper
+                        .saveEncryptedRefreshCredential(appCtx, uid, legacy)
+                    if (migrated) encPrefs.remove("auth_refresh_token_$uid")
+                }
+                legacy
+            }
+        } ?: if (targetUid == null || targetUid == activeStoredUid) {
+            activeStoredUid?.let {
+                com.example.security.SavedAccountCacheHelper.getEncryptedRefreshCredential(appCtx, it)
+            }?.takeIf { it.isNotBlank() } ?: encPrefs.get("auth_refresh_token")
+        } else null
         val savedExp = (targetUid?.let { encPrefs.get("auth_expires_at_ms_$it") }
             ?: if (targetUid == null || targetUid == activeStoredUid) encPrefs.get("auth_expires_at_ms") else null)
             ?.toLongOrNull() ?: 0L
@@ -981,6 +1006,48 @@ object SupabaseClient {
         return extractJwtSub(currentAccessToken) ?: lastSignedInUser?.id?.takeIf { it.isNotBlank() }
     }
 
+    enum class RefreshOutcome {
+        SUCCESS,
+        REVOKED,
+        EXPIRED_OR_INVALID,
+        OFFLINE
+    }
+
+    @Volatile
+    var lastRefreshOutcome: RefreshOutcome = RefreshOutcome.SUCCESS
+        private set
+
+    private fun classifyRefreshThrowable(t: Throwable): RefreshOutcome {
+        return when (t) {
+            is retrofit2.HttpException -> {
+                val code = t.code()
+                val errBody = runCatching { t.response()?.errorBody()?.string().orEmpty() }
+                    .getOrDefault("")
+                    .lowercase(Locale.US)
+                when {
+                    code in 500..599 -> RefreshOutcome.OFFLINE
+                    code in listOf(400, 401, 403) && (
+                        errBody.contains("session_not_found") ||
+                            errBody.contains("revoked") ||
+                            errBody.contains("session has been revoked") ||
+                            errBody.contains("user_banned")
+                        ) -> RefreshOutcome.REVOKED
+                    code in listOf(400, 401, 403) -> RefreshOutcome.EXPIRED_OR_INVALID
+                    else -> RefreshOutcome.OFFLINE
+                }
+            }
+            is java.io.IOException -> RefreshOutcome.OFFLINE
+            else -> {
+                val msg = t.message.orEmpty().lowercase(Locale.US)
+                if (msg.contains("session_not_found") || msg.contains("revoked")) {
+                    RefreshOutcome.REVOKED
+                } else {
+                    RefreshOutcome.OFFLINE
+                }
+            }
+        }
+    }
+
     suspend fun ensureValidAccessToken(forceRefresh: Boolean = false): String? = withContext(Dispatchers.IO) {
         tokenRefreshMutex.withLock {
             val existing = currentAccessToken
@@ -988,41 +1055,118 @@ object SupabaseClient {
             val expMs = if (currentTokenExpiresAtMs > 0L) currentTokenExpiresAtMs else extractJwtExpMs(existing)
             val isStillFresh = !existing.isNullOrBlank() && (expMs == 0L || now < expMs - 45_000L)
             if (!forceRefresh && isStillFresh) {
+                lastRefreshOutcome = RefreshOutcome.SUCCESS
                 return@withLock existing
             }
             val refresh = currentRefreshToken?.takeIf { it.isNotBlank() }
                 ?: appContextRef?.let { ctx ->
                     val enc = EncryptedPrefs(ctx)
                     val uid = currentAuthUserId() ?: enc.get("current_uid")
-                    uid?.let { enc.get("auth_refresh_token_$it") }?.takeIf { it.isNotBlank() }
-                        ?: enc.get("auth_refresh_token")
+                    uid?.let {
+                        com.example.security.SavedAccountCacheHelper.getEncryptedRefreshCredential(ctx, it)
+                            ?.takeIf { tok -> tok.isNotBlank() }
+                            ?: enc.get("auth_refresh_token_$it")?.takeIf { tok -> tok.isNotBlank() }
+                    } ?: enc.get("auth_refresh_token")
                 }
             val service = api
             if (!refresh.isNullOrBlank() && service != null) {
-                val refreshed = runCatching {
-                    service.refreshAccessToken(credentials = SupabaseRefreshCredentials(refresh_token = refresh))
-                }.getOrNull()
-                if (refreshed != null && !refreshed.access_token.isNullOrBlank()) {
-                    val authUser = refreshed.user ?: lastSignedInUser
-                    if (isAnonymousAuthSession(authUser, refreshed.access_token)) {
-                        Log.w("MEGA_LOGIN", "Rejected anonymous token refresh")
-                        clearActiveSession(appContextRef)
+                try {
+                    val refreshed = service.refreshAccessToken(
+                        credentials = SupabaseRefreshCredentials(refresh_token = refresh)
+                    )
+                    if (!refreshed.access_token.isNullOrBlank()) {
+                        val authUser = refreshed.user ?: lastSignedInUser
+                        if (isAnonymousAuthSession(authUser, refreshed.access_token)) {
+                            Log.w("MEGA_LOGIN", "Rejected anonymous token refresh")
+                            clearActiveSession(appContextRef)
+                            lastRefreshOutcome = RefreshOutcome.EXPIRED_OR_INVALID
+                            return@withLock null
+                        }
+                        currentAccessToken = refreshed.access_token
+                        currentRefreshToken = refreshed.refresh_token ?: refresh
+                        if (authUser != null) lastSignedInUser = authUser
+                        persistSessionToPrefs(
+                            context = appContextRef,
+                            user = authUser,
+                            accessToken = refreshed.access_token,
+                            refreshToken = currentRefreshToken,
+                            expiresInSec = refreshed.expires_in
+                        )
+                        lastRefreshOutcome = RefreshOutcome.SUCCESS
+                        return@withLock currentAccessToken
+                    } else {
+                        lastRefreshOutcome = RefreshOutcome.EXPIRED_OR_INVALID
+                    }
+                } catch (t: Throwable) {
+                    val outcome = classifyRefreshThrowable(t)
+                    lastRefreshOutcome = outcome
+                    Log.w("MEGA_LOGIN", "Token refresh outcome=$outcome: ${t.message}")
+                    if (outcome == RefreshOutcome.REVOKED || outcome == RefreshOutcome.EXPIRED_OR_INVALID) {
                         return@withLock null
                     }
-                    currentAccessToken = refreshed.access_token
-                    currentRefreshToken = refreshed.refresh_token ?: refresh
-                    if (authUser != null) lastSignedInUser = authUser
-                    persistSessionToPrefs(
-                        context = appContextRef,
-                        user = authUser,
-                        accessToken = refreshed.access_token,
-                        refreshToken = currentRefreshToken,
-                        expiresInSec = refreshed.expires_in
-                    )
-                    return@withLock currentAccessToken
                 }
+            } else if (refresh.isNullOrBlank()) {
+                lastRefreshOutcome = RefreshOutcome.EXPIRED_OR_INVALID
             }
             existing
+        }
+    }
+
+    /**
+     * Validates a saved account's Keystore-encrypted refresh credential for quick sign-in
+     * without wiping the saved card on plain expiry or offline errors.
+     */
+    suspend fun validateRefreshCredentialForQuickSignIn(
+        context: android.content.Context,
+        userId: String
+    ): RefreshOutcome = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return@withContext RefreshOutcome.EXPIRED_OR_INVALID
+        val service = api ?: return@withContext RefreshOutcome.OFFLINE
+
+        val encPrefs = EncryptedPrefs(appCtx)
+        val storedRefresh = com.example.security.SavedAccountCacheHelper
+            .getEncryptedRefreshCredential(appCtx, cleanUid)
+            ?.takeIf { it.isNotBlank() }
+            ?: encPrefs.get("auth_refresh_token_$cleanUid")?.takeIf { it.isNotBlank() }
+            ?: return@withContext RefreshOutcome.EXPIRED_OR_INVALID
+
+        tokenRefreshMutex.withLock {
+            try {
+                val refreshed = service.refreshAccessToken(
+                    credentials = SupabaseRefreshCredentials(refresh_token = storedRefresh)
+                )
+                val newAccess = refreshed.access_token?.takeIf { it.isNotBlank() }
+                    ?: return@withLock RefreshOutcome.EXPIRED_OR_INVALID
+                val authUser = refreshed.user ?: SupabaseAuthUser(id = cleanUid)
+                if (isAnonymousAuthSession(authUser, newAccess)) {
+                    com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(appCtx, cleanUid)
+                    return@withLock RefreshOutcome.EXPIRED_OR_INVALID
+                }
+                val newRefresh = refreshed.refresh_token?.takeIf { it.isNotBlank() } ?: storedRefresh
+                currentAccessToken = newAccess
+                currentRefreshToken = newRefresh
+                lastSignedInUser = authUser
+                persistSessionToPrefs(
+                    context = appCtx,
+                    user = authUser,
+                    accessToken = newAccess,
+                    refreshToken = newRefresh,
+                    expiresInSec = refreshed.expires_in
+                )
+                lastRefreshOutcome = RefreshOutcome.SUCCESS
+                RefreshOutcome.SUCCESS
+            } catch (t: Throwable) {
+                val outcome = classifyRefreshThrowable(t)
+                lastRefreshOutcome = outcome
+                if (outcome == RefreshOutcome.REVOKED || outcome == RefreshOutcome.EXPIRED_OR_INVALID) {
+                    com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(appCtx, cleanUid)
+                    encPrefs.remove("auth_refresh_token_$cleanUid")
+                }
+                outcome
+            }
         }
     }
 

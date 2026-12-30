@@ -3,6 +3,7 @@ package com.example.network
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.orbit.normalizeIntSeconds
 import com.megachatgo.data.Supabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -753,7 +754,8 @@ object OfficialChannelApi {
                 else put("provider_file_id", JsonNull)
                 if (!isImageKit && !primaryMedia.cloudinaryPublicId.isNullOrBlank()) put("cloudinary_public_id", primaryMedia.cloudinaryPublicId)
                 else put("cloudinary_public_id", JsonNull)
-                if (primaryMedia.durationSeconds != null) put("duration_seconds", primaryMedia.durationSeconds)
+                val normalizedDuration = normalizeIntSeconds(primaryMedia.durationSeconds)
+                if (normalizedDuration != null && normalizedDuration > 0) put("duration_seconds", normalizedDuration)
                 else put("duration_seconds", JsonNull)
                 if (primaryMedia.width != null) put("width", primaryMedia.width)
                 else put("width", JsonNull)
@@ -842,7 +844,8 @@ object OfficialChannelApi {
                     else put("provider_file_id", JsonNull)
                     if (!isImageKit && !primaryMedia.cloudinaryPublicId.isNullOrBlank()) put("cloudinary_public_id", primaryMedia.cloudinaryPublicId)
                     else put("cloudinary_public_id", JsonNull)
-                    if (primaryMedia.durationSeconds != null) put("duration_seconds", primaryMedia.durationSeconds)
+                    val normalizedDuration = normalizeIntSeconds(primaryMedia.durationSeconds)
+                    if (normalizedDuration != null && normalizedDuration > 0) put("duration_seconds", normalizedDuration)
                     else put("duration_seconds", JsonNull)
                     if (primaryMedia.width != null) put("width", primaryMedia.width)
                     else put("width", JsonNull)

@@ -72,17 +72,14 @@ fun AccountSettingsScreen(
     onDeleteAccount: suspend (String) -> Result<Unit> = { Result.failure(Exception("Account deletion unavailable")) },
     onAccountDeleted: () -> Unit = {},
     onChangePassword: () -> Unit = {},
+    onPasskeyChanged: (enabled: Boolean, fingerprint: Boolean, face: Boolean) -> Unit = { _, _, _ -> },
+    onRemovePasskeyDevice: () -> Unit = {},
     onBack: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var currentSubScreen by remember { mutableStateOf(AccountSubScreen.MAIN) }
     var previousSubScreenBeforePolicy by remember { mutableStateOf(AccountSubScreen.MAIN) }
     var showOverflowMenu by remember { mutableStateOf(false) }
-
-    // Persisted session state for Passkeys & Two-step verification
-    var passkeySaved by remember { mutableStateOf(false) }
-    var savedPasskeyValue by remember { mutableStateOf("") }
-    var fingerprintEnabled by remember { mutableStateOf(true) }
-    var faceLockEnabled by remember { mutableStateOf(false) }
 
     var twoStepEnabled by remember { mutableStateOf(false) }
     var savedTwoStepPassword by remember { mutableStateOf("") }
@@ -106,18 +103,11 @@ fun AccountSettingsScreen(
 
     when (currentSubScreen) {
         AccountSubScreen.PASSKEYS -> {
-            PasskeysFullScreen(
+            PasskeysScreen(
                 profile = profile,
-                passkeySaved = passkeySaved,
-                savedPasskeyValue = savedPasskeyValue,
-                fingerprintEnabled = fingerprintEnabled,
-                faceLockEnabled = faceLockEnabled,
-                onSavePasskey = { key, useFp, useFace ->
-                    savedPasskeyValue = key
-                    fingerprintEnabled = useFp
-                    faceLockEnabled = useFace
-                    passkeySaved = true
-                },
+                onVerifyPassword = onVerifyPassword,
+                onPasskeyEnabledChanged = onPasskeyChanged,
+                onRemoveThisDevice = onRemovePasskeyDevice,
                 onLearnMore = openSecurityPolicy,
                 onBack = { currentSubScreen = AccountSubScreen.MAIN }
             )

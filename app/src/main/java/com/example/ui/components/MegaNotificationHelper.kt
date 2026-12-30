@@ -919,13 +919,67 @@ object MegaNotificationHelper {
         return fetched
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun extractDisplayInitials(rawName: String): String {
+        val cleaned = rawName.trim()
+            .replace(Regex("""\s+is live.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .trim()
+        if (cleaned.isBlank()) return "O"
+        val words = cleaned.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return when {
+            words.size >= 2 -> "${words.first().first().uppercaseChar()}${words.last().first().uppercaseChar()}"
+            else -> words.first().take(2).uppercase(Locale.US)
+        }.ifBlank { "O" }
+    }
+
+    fun createInitialsCircleBitmap(senderName: String, sizePx: Int = 192): Bitmap {
+        val safeSize = sizePx.coerceAtLeast(72)
+        val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(bitmap)
+        val radius = safeSize / 2f
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f,
+                0f,
+                safeSize.toFloat(),
+                safeSize.toFloat(),
+                intArrayOf(0xFF7C3AED.toInt(), 0xFF4C1D95.toInt()),
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(radius, radius, radius * 0.96f, bgPaint)
+
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x55FFFFFF
+            style = Paint.Style.STROKE
+            strokeWidth = (safeSize * 0.03f).coerceAtLeast(2f)
+        }
+        canvas.drawCircle(radius, radius, radius * 0.93f, ringPaint)
+
+        val initials = extractDisplayInitials(senderName)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFFFFF.toInt()
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+            textSize = if (initials.length > 1) safeSize * 0.38f else safeSize * 0.44f
+        }
+        val textBounds = android.graphics.Rect()
+        textPaint.getTextBounds(initials, 0, initials.length, textBounds)
+        val textY = radius - textBounds.exactCenterY()
+        canvas.drawText(initials, radius, textY, textPaint)
+        return bitmap
+    }
+
     fun createMessengerAvatarWithBadgeBitmap(
         context: Context,
         senderName: String,
         senderAvatar: String = "",
         sizePx: Int = 192,
         peerUserId: String? = null,
-        allowUnloadedPrivacy: Boolean = false
+        allowUnloadedPrivacy: Boolean = false,
+        fallbackToInitials: Boolean = false
     ): Bitmap {
         val safeSize = sizePx.coerceAtLeast(72)
         val bitmap = Bitmap.createBitmap(safeSize, safeSize, Bitmap.Config.ARGB_8888)
@@ -939,10 +993,16 @@ object MegaNotificationHelper {
             peerUserId = peerUserId,
             allowUnloadedPrivacy = allowUnloadedPrivacy
         )
-        val resolvedBitmap = rawAvatar ?: runCatching {
-            BitmapFactory.decodeResource(context.resources, EXACT_APP_ICON_RES)
-        }.getOrNull()
-        val usingFallbackLogo = (rawAvatar == null)
+        val usingInitialsFallback = rawAvatar == null && fallbackToInitials &&
+            !senderName.equals("MegaChat Go", ignoreCase = true)
+        val resolvedBitmap = when {
+            rawAvatar != null -> rawAvatar
+            usingInitialsFallback -> createInitialsCircleBitmap(senderName, safeSize)
+            else -> runCatching {
+                BitmapFactory.decodeResource(context.resources, EXACT_APP_ICON_RES)
+            }.getOrNull()
+        }
+        val usingFallbackLogo = (rawAvatar == null && !usingInitialsFallback)
 
         if (resolvedBitmap != null) {
             val shader = BitmapShader(resolvedBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
@@ -965,7 +1025,7 @@ object MegaNotificationHelper {
             canvas.drawCircle(radius, radius, radius * 0.96f, fallbackBgPaint)
         }
 
-        // Composite small existing MegaChat Go app icon badge on bottom-right corner when displaying a user's photo
+        // Composite small existing MegaChat Go app icon badge on bottom-right corner when displaying a host/user avatar
         if (!usingFallbackLogo && !senderName.equals("MegaChat Go", ignoreCase = true)) {
             val badgeSize = (safeSize * 0.38f).toInt().coerceAtLeast(24)
             val badgeRadius = badgeSize / 2f
@@ -1542,7 +1602,8 @@ object MegaNotificationHelper {
                 senderAvatar = effectiveRightImageUrl,
                 sizePx = 192,
                 peerUserId = peerUserId,
-                allowUnloadedPrivacy = true
+                allowUnloadedPrivacy = true,
+                fallbackToInitials = isOrbitLiveNotificationType(type)
             )
         }
 

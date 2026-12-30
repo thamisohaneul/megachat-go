@@ -50,13 +50,14 @@ import coil.compose.AsyncImage
 import com.example.orbit.OrbitLiveOpenItem
 import com.example.orbit.OrbitParticipantProfileLite
 import com.example.orbit.OrbitThemeCatalog
+import com.example.orbit.formatOrbitCompactCount
 
 /**
  * Shared live Open Orbit row card reused across Watch Lives ("Join Open Orbits")
  * and Search ("Live Orbits" column).
  *
  * Strictly renders Open, Live Orbits only — never Private Orbits.
- * Comment like counts come strictly from orbit_comment_likes.
+ * Reaction counts come from total orbit_reactions (sum of tap_count).
  */
 @Composable
 fun OrbitLiveOpenRowCard(
@@ -208,7 +209,7 @@ fun OrbitLiveOpenRowCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // Stats row: joined count + orbit_comment_likes count + optional first 3 stacked follower/following avatars
+                // Stats row: joined count + total orbit_reactions count + optional first 3 stacked follower/following avatars
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -238,12 +239,12 @@ fun OrbitLiveOpenRowCard(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Favorite,
-                            contentDescription = "Orbit comment likes",
+                            contentDescription = "Total reactions",
                             tint = theme.danger,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = item.commentLikesCount.toString(),
+                            text = formatOrbitCompactCount(item.totalReactionsCount),
                             color = mutedText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold

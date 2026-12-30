@@ -70,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -103,6 +104,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.orbit.OrbitInviteCodeHelper
 import com.example.orbit.OrbitMediaSearchApi
+import com.example.orbit.OrbitPlaybackSyncState
 import com.example.orbit.OrbitPostLookupResult
 import com.example.orbit.OrbitQueueItem
 import com.example.orbit.OrbitRoom
@@ -150,6 +152,10 @@ fun OrbitMediaCard(
     onRequestResolvePost: ((OrbitQueueItem, Boolean) -> Unit)? = null,
     onMediaIndexChanged: ((Int) -> Unit)? = null,
     onOpenViewPost: ((String) -> Unit)? = null,
+    isPlaybackAuthority: Boolean = canControl,
+    isHostSeeking: Boolean = false,
+    onSeekingChanged: (Boolean) -> Unit = {},
+    playbackSyncEvent: OrbitPlaybackSyncState? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -172,14 +178,25 @@ fun OrbitMediaCard(
             onMediaIndexChanged = { idx -> onMediaIndexChanged?.invoke(idx) },
             onMediaEnded = onMediaEnded,
             onOpenViewPost = { pid -> onOpenViewPost?.invoke(pid) },
+            isPlaybackAuthority = isPlaybackAuthority,
+            isHostSeeking = isHostSeeking,
+            onSeekingChanged = onSeekingChanged,
+            playbackSyncEvent = playbackSyncEvent,
             modifier = modifier
         )
         return
     }
-    var displayPos by remember(room.id, room.playbackPositionSeconds, room.playbackState) {
+    var displayPos by remember(room.id, currentItem?.id) {
         mutableDoubleStateOf(computeExpectedPosition(room))
     }
     var isDraggingSeek by remember { mutableStateOf(false) }
+    var hasLocalSeekCommit by remember(room.id, currentItem?.id) { mutableStateOf(false) }
+    var localSeekAnchorPos by remember(room.id, currentItem?.id) { mutableDoubleStateOf(0.0) }
+    var localSeekAnchorAtMs by remember(room.id, currentItem?.id) { mutableLongStateOf(0L) }
+    var directSeekTargetSec by remember(room.id, currentItem?.id) { mutableDoubleStateOf(0.0) }
+    var directSeekSeq by remember(room.id, currentItem?.id) { mutableIntStateOf(0) }
+    var lastMemberYtSyncSeq by remember(room.id, currentItem?.id) { mutableLongStateOf(-1L) }
+    var lastMemberExoSyncSeq by remember(room.id, currentItem?.id) { mutableLongStateOf(-1L) }
     var isMutedLocal by remember { mutableStateOf(false) }
     var showTapForSound by remember(currentItem?.id) { mutableStateOf(false) }
     var controlsInteractionTick by remember(currentItem?.id) { mutableIntStateOf(0) }
@@ -196,10 +213,25 @@ fun OrbitMediaCard(
         label = "orbit_media_duck_vol"
     )
 
-    LaunchedEffect(room.id, room.playbackState, room.playbackPositionSeconds, room.playbackUpdatedAt) {
+    // Keep host seek anchor coherent when play/pause toggles
+    LaunchedEffect(room.isPlaying) {
+        if (hasLocalSeekCommit) {
+            localSeekAnchorPos = displayPos
+            localSeekAnchorAtMs = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(room.id, currentItem?.id, room.playbackState, room.playbackPositionSeconds, room.playbackUpdatedAt, hasLocalSeekCommit) {
         while (true) {
-            if (!isDraggingSeek) {
-                displayPos = computeExpectedPosition(room)
+            if (!isDraggingSeek && !isHostSeeking) {
+                displayPos = if (isPlaybackAuthority && hasLocalSeekCommit) {
+                    val elapsed = if (room.isPlaying && localSeekAnchorAtMs > 0L) {
+                        ((System.currentTimeMillis() - localSeekAnchorAtMs) / 1000.0).coerceAtLeast(0.0)
+                    } else 0.0
+                    localSeekAnchorPos + elapsed
+                } else {
+                    computeExpectedPosition(room)
+                }
             }
             if (!room.isPlaying) break
             delay(500L)
@@ -375,29 +407,30 @@ fun OrbitMediaCard(
         wv.evaluateJavascript("window.orbitYtVolume && window.orbitYtVolume($pct);", null)
     }
 
-    LaunchedEffect(room.playbackPositionSeconds, room.playbackUpdatedAt, ytPlayerReady, ytEmbedBlocked, ytWebView) {
+    // Member-only immediate host seek sync for YouTube (> 1.5s diff accounting for elapsed time)
+    LaunchedEffect(playbackSyncEvent, ytPlayerReady, ytEmbedBlocked, ytWebView, isPlaybackAuthority, isHostSeeking, isDraggingSeek) {
         val wv = ytWebView ?: return@LaunchedEffect
-        if (!ytPlayerReady || ytEmbedBlocked) return@LaunchedEffect
-        val posKey = "${room.playbackPositionSeconds.toInt()}|${room.playbackUpdatedAt.orEmpty()}"
-        if (lastSyncedPosKey.isEmpty()) {
-            lastSyncedPosKey = posKey
-            return@LaunchedEffect
-        }
-        if (posKey != lastSyncedPosKey) {
-            lastSyncedPosKey = posKey
-            val targetSec = computeExpectedPosition(room).toInt().coerceAtLeast(0)
-            wv.evaluateJavascript("window.orbitYtSeek && window.orbitYtSeek($targetSec);", null)
-        }
+        if (!ytPlayerReady || ytEmbedBlocked || isPlaybackAuthority || isHostSeeking || isDraggingSeek) return@LaunchedEffect
+        val ev = playbackSyncEvent ?: return@LaunchedEffect
+        if (ev.roomId != room.id || !ev.isHostSeek) return@LaunchedEffect
+        if (ev.seq > 0L && ev.seq == lastMemberYtSyncSeq) return@LaunchedEffect
+        if (ev.seq > 0L) lastMemberYtSyncSeq = ev.seq
+        val elapsedSec = if (ev.isPlaying && ev.updatedAtMs > 0L) {
+            ((System.currentTimeMillis() - ev.updatedAtMs) / 1000.0).coerceAtLeast(0.0)
+        } else 0.0
+        val targetSec = (ev.positionSeconds + elapsedSec).coerceAtLeast(0.0)
+        wv.evaluateJavascript("window.orbitYtSyncIfDrift && window.orbitYtSyncIfDrift($targetSec, 1.5);", null)
     }
 
-    // Periodic YouTube drift correction (> 2s)
-    LaunchedEffect(ytPlayerReady, room.isPlaying, ytEmbedBlocked, ytWebView) {
+    // Member-only periodic YouTube drift correction (> 2.5s, checked every 5s). NEVER corrects host.
+    LaunchedEffect(ytPlayerReady, room.isPlaying, ytEmbedBlocked, ytWebView, isPlaybackAuthority, isHostSeeking, isDraggingSeek) {
         val wv = ytWebView ?: return@LaunchedEffect
-        if (!ytPlayerReady || !room.isPlaying || ytEmbedBlocked) return@LaunchedEffect
+        if (!ytPlayerReady || !room.isPlaying || ytEmbedBlocked || isPlaybackAuthority || isHostSeeking || isDraggingSeek) return@LaunchedEffect
         while (true) {
-            delay(4000L)
+            delay(5000L)
+            if (isPlaybackAuthority || isHostSeeking || isDraggingSeek) break
             val expected = computeExpectedPosition(room)
-            wv.evaluateJavascript("window.orbitYtSyncIfDrift && window.orbitYtSyncIfDrift($expected);", null)
+            wv.evaluateJavascript("window.orbitYtSyncIfDrift && window.orbitYtSyncIfDrift($expected, 2.5);", null)
         }
     }
 
@@ -511,22 +544,32 @@ fun OrbitMediaCard(
         player.volume = targetVolume.coerceIn(0f, 1f)
     }
 
-    LaunchedEffect(exoPlayer, room.playbackPositionSeconds, room.playbackUpdatedAt) {
+    // Member-only immediate host seek sync for ExoPlayer (> 1.5s diff accounting for elapsed time)
+    LaunchedEffect(exoPlayer, playbackSyncEvent, isPlaybackAuthority, isHostSeeking, isDraggingSeek) {
         val player = exoPlayer ?: return@LaunchedEffect
-        val expectedMs = (computeExpectedPosition(room) * 1000.0).toLong().coerceAtLeast(0L)
-        if (abs(player.currentPosition - expectedMs) > 2000L) {
+        if (isPlaybackAuthority || isHostSeeking || isDraggingSeek) return@LaunchedEffect
+        val ev = playbackSyncEvent ?: return@LaunchedEffect
+        if (ev.roomId != room.id || !ev.isHostSeek) return@LaunchedEffect
+        if (ev.seq > 0L && ev.seq == lastMemberExoSyncSeq) return@LaunchedEffect
+        if (ev.seq > 0L) lastMemberExoSyncSeq = ev.seq
+        val elapsedSec = if (ev.isPlaying && ev.updatedAtMs > 0L) {
+            ((System.currentTimeMillis() - ev.updatedAtMs) / 1000.0).coerceAtLeast(0.0)
+        } else 0.0
+        val expectedMs = ((ev.positionSeconds + elapsedSec) * 1000.0).toLong().coerceAtLeast(0L)
+        if (abs(player.currentPosition - expectedMs) > 1500L) {
             player.seekTo(expectedMs)
         }
     }
 
-    // Periodic drift check (> 2s) for ExoPlayer
-    LaunchedEffect(exoPlayer, room.isPlaying) {
+    // Member-only periodic drift check (> 2.5s, checked every 5s) for ExoPlayer. NEVER corrects host.
+    LaunchedEffect(exoPlayer, room.isPlaying, isPlaybackAuthority, isHostSeeking, isDraggingSeek) {
         val player = exoPlayer ?: return@LaunchedEffect
-        if (!room.isPlaying) return@LaunchedEffect
+        if (!room.isPlaying || isPlaybackAuthority || isHostSeeking || isDraggingSeek) return@LaunchedEffect
         while (true) {
-            delay(3500L)
+            delay(5000L)
+            if (isPlaybackAuthority || isHostSeeking || isDraggingSeek) break
             val expectedMs = (computeExpectedPosition(room) * 1000.0).toLong().coerceAtLeast(0L)
-            if (player.playbackState == Player.STATE_READY && abs(player.currentPosition - expectedMs) > 2000L) {
+            if (player.playbackState == Player.STATE_READY && abs(player.currentPosition - expectedMs) > 2500L) {
                 player.seekTo(expectedMs)
             }
         }
@@ -674,6 +717,11 @@ fun OrbitMediaCard(
                         onReadyChanged = { embedReady = it },
                         onBlockedChanged = { embedBlocked = it },
                         onEnded = { onMediaEnded?.invoke(currentItem.id) },
+                        isPlaybackAuthority = isPlaybackAuthority,
+                        isSeeking = isDraggingSeek || isHostSeeking,
+                        directSeekPosSec = directSeekTargetSec,
+                        directSeekSeq = directSeekSeq,
+                        playbackSyncEvent = playbackSyncEvent,
                         modifier = Modifier.fillMaxSize().zIndex(1f)
                     )
                 }
@@ -689,6 +737,11 @@ fun OrbitMediaCard(
                         onReadyChanged = { embedReady = it },
                         onBlockedChanged = { embedBlocked = it },
                         onEnded = { onMediaEnded?.invoke(currentItem.id) },
+                        isPlaybackAuthority = isPlaybackAuthority,
+                        isSeeking = isDraggingSeek || isHostSeeking,
+                        directSeekPosSec = directSeekTargetSec,
+                        directSeekSeq = directSeekSeq,
+                        playbackSyncEvent = playbackSyncEvent,
                         modifier = Modifier.fillMaxSize().zIndex(1f)
                     )
                 }
@@ -1113,12 +1166,39 @@ fun OrbitMediaCard(
                                 enabled = canControl,
                                 onValueChange = {
                                     controlsInteractionTick++
+                                    if (!isDraggingSeek) onSeekingChanged(true)
                                     isDraggingSeek = true
                                     displayPos = it.toDouble()
                                 },
                                 onValueChangeFinished = {
-                                    isDraggingSeek = false
-                                    onSeek(displayPos)
+                                    if (isPeerTube) {
+                                        Toast.makeText(context, "Seeking not supported for this source", Toast.LENGTH_SHORT).show()
+                                        isDraggingSeek = false
+                                        onSeekingChanged(false)
+                                    } else {
+                                        val targetSec = displayPos.coerceAtLeast(0.0)
+                                        when {
+                                            usesExoPlayer && exoPlayer != null -> {
+                                                exoPlayer.seekTo((targetSec * 1000.0).toLong().coerceAtLeast(0L))
+                                            }
+                                            isYouTube && ytPlayerReady && !ytEmbedBlocked -> {
+                                                ytWebView?.evaluateJavascript(
+                                                    "window.orbitYtSeek && window.orbitYtSeek(${targetSec.toInt()});",
+                                                    null
+                                                )
+                                            }
+                                            isDailymotion || isSoundCloud -> {
+                                                directSeekTargetSec = targetSec
+                                                directSeekSeq++
+                                            }
+                                        }
+                                        hasLocalSeekCommit = true
+                                        localSeekAnchorPos = targetSec
+                                        localSeekAnchorAtMs = System.currentTimeMillis()
+                                        isDraggingSeek = false
+                                        onSeekingChanged(false)
+                                        onSeek(targetSec)
+                                    }
                                 },
                                 colors = SliderDefaults.colors(
                                     thumbColor = theme.accent,
@@ -1277,11 +1357,12 @@ private fun buildOrbitYouTubeEmbedHtml(
                 }
               } catch (e) {}
             };
-            window.orbitYtSyncIfDrift = function(expectedSec) {
+            window.orbitYtSyncIfDrift = function(expectedSec, thresh) {
               try {
+                var th = (typeof thresh === 'number') ? thresh : 2.5;
                 if (ytPlayer && typeof ytPlayer.getCurrentTime === 'function') {
                   var cur = ytPlayer.getCurrentTime();
-                  if (typeof cur === 'number' && Math.abs(cur - expectedSec) > 2.2) {
+                  if (typeof cur === 'number' && Math.abs(cur - expectedSec) > th) {
                     ytPlayer.seekTo(expectedSec, true);
                   }
                 }

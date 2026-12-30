@@ -41,6 +41,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.orbit.OrbitInviteCodeHelper
+import com.example.orbit.OrbitPlaybackSyncState
 import com.example.orbit.OrbitThemeSpec
 import com.example.orbit.orbitSourceDisplayLabel
 import kotlinx.coroutines.delay
@@ -384,11 +386,20 @@ fun OrbitDailymotionEmbedPlayer(
     onReadyChanged: (Boolean) -> Unit,
     onBlockedChanged: (Boolean) -> Unit,
     onEnded: () -> Unit,
+    isPlaybackAuthority: Boolean = false,
+    isSeeking: Boolean = false,
+    directSeekPosSec: Double = 0.0,
+    directSeekSeq: Int = 0,
+    playbackSyncEvent: OrbitPlaybackSyncState? = null,
     modifier: Modifier = Modifier
 ) {
     val videoId = remember(videoUrl) { OrbitInviteCodeHelper.extractDailymotionId(videoUrl) }
     var webView by remember(videoId) { mutableStateOf<WebView?>(null) }
     var isReady by remember(videoId) { mutableStateOf(false) }
+    var lastDirectSeekSeq by remember(videoId) { mutableStateOf(0) }
+    var lastMemberSyncSeq by remember(videoId) { mutableLongStateOf(-1L) }
+    val initialStartSec = remember(videoId) { expectedPosSec.toInt().coerceAtLeast(0) }
+    val initialAutoplay = remember(videoId) { if (isPlaying) 1 else 0 }
 
     LaunchedEffect(videoId) {
         if (videoId.isNullOrBlank()) {
@@ -414,29 +425,63 @@ fun OrbitDailymotionEmbedPlayer(
         wv.evaluateJavascript("window.dmSetVolume && window.dmSetVolume($vol, $isMutedLocal);", null)
     }
 
-    LaunchedEffect(isReady, expectedPosSec.toInt() / 3, webView) {
+    // Host/controller direct seek on commit only
+    LaunchedEffect(isReady, directSeekSeq, webView) {
         val wv = webView ?: return@LaunchedEffect
-        if (!isReady) return@LaunchedEffect
-        wv.evaluateJavascript("window.dmSyncSeek && window.dmSyncSeek(${expectedPosSec.coerceAtLeast(0.0)});", null)
+        if (!isReady || directSeekSeq <= 0 || directSeekSeq == lastDirectSeekSeq) return@LaunchedEffect
+        lastDirectSeekSeq = directSeekSeq
+        wv.evaluateJavascript("window.dmSeekNow && window.dmSeekNow(${directSeekPosSec.coerceAtLeast(0.0)});", null)
+    }
+
+    // Member-only immediate host seek sync (>1.5s diff)
+    LaunchedEffect(isReady, playbackSyncEvent, isPlaybackAuthority, isSeeking, webView) {
+        val wv = webView ?: return@LaunchedEffect
+        if (!isReady || isPlaybackAuthority || isSeeking) return@LaunchedEffect
+        val ev = playbackSyncEvent ?: return@LaunchedEffect
+        if (!ev.isHostSeek) return@LaunchedEffect
+        if (ev.seq > 0L && ev.seq == lastMemberSyncSeq) return@LaunchedEffect
+        if (ev.seq > 0L) lastMemberSyncSeq = ev.seq
+        val elapsedSec = if (ev.isPlaying && ev.updatedAtMs > 0L) {
+            ((System.currentTimeMillis() - ev.updatedAtMs) / 1000.0).coerceAtLeast(0.0)
+        } else 0.0
+        val target = (ev.positionSeconds + elapsedSec).coerceAtLeast(0.0)
+        wv.evaluateJavascript("window.dmSyncSeek && window.dmSyncSeek($target, 1.5);", null)
+    }
+
+    // Member-only periodic drift check (>2.5s, every 5s). NEVER corrects host.
+    LaunchedEffect(isReady, isPlaying, isPlaybackAuthority, isSeeking, webView) {
+        val wv = webView ?: return@LaunchedEffect
+        if (!isReady || !isPlaying || isPlaybackAuthority || isSeeking) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            if (isPlaybackAuthority || isSeeking) break
+            wv.evaluateJavascript("window.dmSyncSeek && window.dmSyncSeek(${expectedPosSec.coerceAtLeast(0.0)}, 2.5);", null)
+        }
     }
 
     if (videoId.isNullOrBlank()) return
 
-    val html = remember(videoId, expectedPosSec.toInt(), isPlaying) {
+    val html = remember(videoId) {
         """
         <!DOCTYPE html><html><head>
         <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
         <style>*{margin:0;padding:0;box-sizing:border-box}html,body,iframe{width:100%;height:100%;background:#000;border:0;overflow:hidden}</style>
         </head><body>
-        <iframe id="dmf" src="https://geo.dailymotion.com/player.html?video=$videoId&api=postMessage&autoplay=${if (isPlaying) 1 else 0}&startTime=${expectedPosSec.toInt().coerceAtLeast(0)}" allow="autoplay;fullscreen;picture-in-picture" allowfullscreen></iframe>
+        <iframe id="dmf" src="https://geo.dailymotion.com/player.html?video=$videoId&api=postMessage&autoplay=$initialAutoplay&startTime=$initialStartSec" allow="autoplay;fullscreen;picture-in-picture" allowfullscreen></iframe>
         <script>
           var f=document.getElementById('dmf');
           function send(cmd,val){try{f.contentWindow.postMessage(JSON.stringify({command:cmd,parameters:val!==undefined?[val]:[]}),'*');}catch(e){}}
           window.dmCmd=function(c){send(c);};
           window.dmSetVolume=function(v,m){send('muted',m?true:false);send('volume',v);};
-          window.dmSyncSeek=function(target){
+          window.dmSeekNow=function(target){
             window._dmTarget=target;
-            if(typeof window._dmCur==='number' && Math.abs(window._dmCur-target)>2.2){send('seek',target);}
+            window._dmCur=target;
+            send('seek',target);
+          };
+          window.dmSyncSeek=function(target,thresh){
+            var th=(typeof thresh==='number')?thresh:2.5;
+            window._dmTarget=target;
+            if(typeof window._dmCur==='number' && Math.abs(window._dmCur-target)>th){window._dmCur=target;send('seek',target);}
           };
           window.addEventListener('message',function(e){
             try{
@@ -595,11 +640,18 @@ fun OrbitSoundCloudWidgetPlayer(
     onReadyChanged: (Boolean) -> Unit,
     onBlockedChanged: (Boolean) -> Unit,
     onEnded: () -> Unit,
+    isPlaybackAuthority: Boolean = false,
+    isSeeking: Boolean = false,
+    directSeekPosSec: Double = 0.0,
+    directSeekSeq: Int = 0,
+    playbackSyncEvent: OrbitPlaybackSyncState? = null,
     modifier: Modifier = Modifier
 ) {
     var webView by remember(trackUrl) { mutableStateOf<WebView?>(null) }
     var isReady by remember(trackUrl) { mutableStateOf(false) }
     var lastSeekAppliedSec by remember(trackUrl) { mutableStateOf(-1.0) }
+    var lastDirectSeekSeq by remember(trackUrl) { mutableStateOf(0) }
+    var lastMemberSyncSeq by remember(trackUrl) { mutableLongStateOf(-1L) }
     val encoded = remember(trackUrl) { URLEncoder.encode(OrbitInviteCodeHelper.normalizeHttpUrl(trackUrl), "UTF-8") }
 
     LaunchedEffect(isReady, isPlaying, webView) {
@@ -615,13 +667,48 @@ fun OrbitSoundCloudWidgetPlayer(
         wv.evaluateJavascript("window.scVolume && window.scVolume($volInt);", null)
     }
 
-    LaunchedEffect(isReady, expectedPosSec.toInt() / 3, webView) {
+    // Host/controller direct seek on release/commit only
+    LaunchedEffect(isReady, directSeekSeq, webView) {
         val wv = webView ?: return@LaunchedEffect
-        if (!isReady) return@LaunchedEffect
-        if (lastSeekAppliedSec < 0 || abs(expectedPosSec - lastSeekAppliedSec) > 2.2) {
-            lastSeekAppliedSec = expectedPosSec
-            val ms = (expectedPosSec * 1000.0).toLong().coerceAtLeast(0L)
+        if (!isReady || directSeekSeq <= 0 || directSeekSeq == lastDirectSeekSeq) return@LaunchedEffect
+        lastDirectSeekSeq = directSeekSeq
+        val target = directSeekPosSec.coerceAtLeast(0.0)
+        lastSeekAppliedSec = target
+        val ms = (target * 1000.0).toLong().coerceAtLeast(0L)
+        wv.evaluateJavascript("window.scSeek && window.scSeek($ms);", null)
+    }
+
+    // Member-only immediate host seek sync (>1.5s diff)
+    LaunchedEffect(isReady, playbackSyncEvent, isPlaybackAuthority, isSeeking, webView) {
+        val wv = webView ?: return@LaunchedEffect
+        if (!isReady || isPlaybackAuthority || isSeeking) return@LaunchedEffect
+        val ev = playbackSyncEvent ?: return@LaunchedEffect
+        if (!ev.isHostSeek) return@LaunchedEffect
+        if (ev.seq > 0L && ev.seq == lastMemberSyncSeq) return@LaunchedEffect
+        if (ev.seq > 0L) lastMemberSyncSeq = ev.seq
+        val elapsedSec = if (ev.isPlaying && ev.updatedAtMs > 0L) {
+            ((System.currentTimeMillis() - ev.updatedAtMs) / 1000.0).coerceAtLeast(0.0)
+        } else 0.0
+        val target = (ev.positionSeconds + elapsedSec).coerceAtLeast(0.0)
+        if (lastSeekAppliedSec < 0 || abs(target - lastSeekAppliedSec) > 1.5) {
+            lastSeekAppliedSec = target
+            val ms = (target * 1000.0).toLong().coerceAtLeast(0L)
             wv.evaluateJavascript("window.scSeek && window.scSeek($ms);", null)
+        }
+    }
+
+    // Member-only periodic drift check (>2.5s, every 5s). NEVER corrects host.
+    LaunchedEffect(isReady, isPlaying, isPlaybackAuthority, isSeeking, webView) {
+        val wv = webView ?: return@LaunchedEffect
+        if (!isReady || !isPlaying || isPlaybackAuthority || isSeeking) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            if (isPlaybackAuthority || isSeeking) break
+            if (lastSeekAppliedSec < 0 || abs(expectedPosSec - lastSeekAppliedSec) > 2.5) {
+                lastSeekAppliedSec = expectedPosSec
+                val ms = (expectedPosSec * 1000.0).toLong().coerceAtLeast(0L)
+                wv.evaluateJavascript("window.scSeek && window.scSeek($ms);", null)
+            }
         }
     }
 

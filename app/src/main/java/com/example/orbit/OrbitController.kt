@@ -17,13 +17,19 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.example.orbit.components.OrbitLivePrivatePresenceRegistry
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.time.Instant
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class OrbitController(
     private val context: Context,
@@ -372,30 +378,228 @@ class OrbitController(
     private var reactionFloatSeq: Long = 0L
     private var reactionRoomId: String? = null
 
+    // Host-authoritative seek & playback sync refs
+    private val isSeekingRef = AtomicBoolean(false)
+    private val lastSeekAtRef = AtomicLong(0L)
+    private val lastAppliedSeqRef = AtomicLong(0L)
+    private val localPlaybackSeqRef = AtomicLong(0L)
+
+    private val _isHostSeeking = MutableStateFlow(false)
+    val isHostSeeking: StateFlow<Boolean> = _isHostSeeking.asStateFlow()
+
+    private val _playbackSyncEvent = MutableStateFlow<OrbitPlaybackSyncState?>(null)
+    val playbackSyncEvent: StateFlow<OrbitPlaybackSyncState?> = _playbackSyncEvent.asStateFlow()
+
+    fun setHostSeeking(seeking: Boolean) {
+        isSeekingRef.set(seeking)
+        _isHostSeeking.value = seeking
+    }
+
+    private fun selfPlaybackActorKey(): String =
+        currentUserId.takeIf { it.isNotBlank() }
+            ?: "guest:${OrbitGuestPrefs.getOrCreateGuestId(context)}"
+
+    private fun mergeRoomPreservingHostPlayback(prev: OrbitRoom?, fresh: OrbitRoom): OrbitRoom {
+        if (prev == null || prev.id != fresh.id) return fresh
+        if (prev.currentQueueId != fresh.currentQueueId) return fresh
+        val freshUpdatedMs = parseOrbitIsoMs(fresh.playbackUpdatedAt)
+        val shouldPreserve = when {
+            isSeekingRef.get() -> true
+            isHost() -> true
+            canControlMedia() && lastSeekAtRef.get() > 0L && freshUpdatedMs <= lastSeekAtRef.get() -> true
+            else -> false
+        }
+        return if (shouldPreserve) {
+            fresh.copy(
+                playbackState = prev.playbackState,
+                playbackPositionSeconds = prev.playbackPositionSeconds,
+                playbackUpdatedAt = prev.playbackUpdatedAt
+            )
+        } else {
+            fresh
+        }
+    }
+
+    private fun applyIncomingPlaybackSync(
+        positionSeconds: Double,
+        isPlaying: Boolean,
+        updatedAtMs: Long,
+        updatedBy: String,
+        seq: Long,
+        isHostSeek: Boolean
+    ) {
+        val room = _roomState.value.room ?: return
+        if (isSeekingRef.get()) return
+        if (isHost()) return
+        val selfKey = selfPlaybackActorKey()
+        if (updatedBy.isNotBlank() && updatedBy == selfKey) return
+        if (seq > 0L) {
+            if (seq <= lastAppliedSeqRef.get()) return
+        } else if (updatedAtMs > 0L && updatedAtMs <= lastSeekAtRef.get()) {
+            return
+        }
+        val effectiveUpdatedMs = if (updatedAtMs > 0L) updatedAtMs else System.currentTimeMillis()
+        if (seq > 0L) lastAppliedSeqRef.set(seq)
+        lastSeekAtRef.set(maxOf(lastSeekAtRef.get(), effectiveUpdatedMs))
+        val safePos = positionSeconds.coerceAtLeast(0.0)
+        val updatedIso = Instant.ofEpochMilli(effectiveUpdatedMs).toString()
+        _roomState.update { prev ->
+            val cur = prev.room ?: return@update prev
+            if (cur.id != room.id) return@update prev
+            prev.copy(
+                room = cur.copy(
+                    playbackPositionSeconds = safePos,
+                    playbackState = if (isPlaying) "playing" else "paused",
+                    playbackUpdatedAt = updatedIso
+                )
+            )
+        }
+        _playbackSyncEvent.value = OrbitPlaybackSyncState(
+            roomId = room.id,
+            positionSeconds = safePos,
+            isPlaying = isPlaying,
+            updatedAtMs = effectiveUpdatedMs,
+            updatedBy = updatedBy,
+            seq = seq,
+            isHostSeek = isHostSeek
+        )
+    }
+
     /**
      * Fire-and-forget call to `send-orbit-push` strictly for Open Orbits that are `status=live`.
+     * Called strictly AFTER the open invite row has been created so payload always includes `invite_code`.
      * Never blocks entering Orbit, never shows push errors to the host, and deduplicates locally once per room.
      */
-    private fun maybeSendOpenOrbitPushFireAndForget(room: OrbitRoom) {
+    private fun maybeSendOpenOrbitPushFireAndForget(
+        room: OrbitRoom,
+        inviteCode: String,
+        hostAvatarUrl: String
+    ) {
         val roomId = room.id.trim()
         if (roomId.isBlank()) return
         if (room.isPrivate || !room.type.equals("open", ignoreCase = true)) return
         if (!room.status.equals("live", ignoreCase = true)) return
         if (!orbitPushSentRoomIds.add(roomId)) return
         scope.launch {
-            OrbitApi.invokeSendOrbitPush(roomId).onSuccess {
-                Log.i(TAG, "send-orbit-push invoked successfully for open orbit=$roomId")
+            OrbitApi.invokeSendOrbitPush(
+                orbitId = roomId,
+                inviteCode = inviteCode.trim(),
+                orbitType = room.type,
+                hostId = room.hostId.ifBlank { currentUserId },
+                hostAvatarUrl = hostAvatarUrl.trim()
+            ).onSuccess {
+                Log.i(TAG, "send-orbit-push invoked successfully for open orbit=$roomId code=$inviteCode")
             }.onFailure { err ->
                 Log.w(TAG, "send-orbit-push failed for orbit=$roomId: ${err.message}")
             }
         }
     }
 
+    private sealed class ResolvedUuidRoomOutcome {
+        data class Ready(val room: OrbitRoom, val inviteCode: String) : ResolvedUuidRoomOutcome()
+        data class Ended(val room: OrbitRoom) : ResolvedUuidRoomOutcome()
+        data class PrivateDenied(val room: OrbitRoom?) : ResolvedUuidRoomOutcome()
+        data object Offline : ResolvedUuidRoomOutcome()
+        data object NotFound : ResolvedUuidRoomOutcome()
+        data class Error(val code: String, val message: String) : ResolvedUuidRoomOutcome()
+    }
+
+    private suspend fun resolveRoomByUuidForViewer(roomId: String): ResolvedUuidRoomOutcome {
+        val cleanId = roomId.trim().lowercase(Locale.US)
+        if (!OrbitInviteCodeHelper.isUuid(cleanId)) {
+            return ResolvedUuidRoomOutcome.NotFound
+        }
+        val roomResult = OrbitApi.fetchRoom(cleanId)
+        val roomErr = roomResult.exceptionOrNull()
+        if (roomErr != null) {
+            return if (OrbitApi.isOrbitOfflineException(roomErr)) {
+                ResolvedUuidRoomOutcome.Offline
+            } else {
+                ResolvedUuidRoomOutcome.Error("unknown", roomErr.message ?: friendlyOrbitError("unknown").second)
+            }
+        }
+        val room = roomResult.getOrNull() ?: return ResolvedUuidRoomOutcome.NotFound
+        if (room.status.equals("ended", ignoreCase = true)) {
+            return ResolvedUuidRoomOutcome.Ended(room)
+        }
+
+        val viewerUid = currentUserId.trim()
+        if (room.isPrivate) {
+            val isHost = viewerUid.isNotBlank() && room.hostId.equals(viewerUid, ignoreCase = true)
+            val inviteRes = OrbitApi.fetchActiveInviteForRoom(room.id)
+            if (inviteRes.isFailure && OrbitApi.isOrbitOfflineException(inviteRes.exceptionOrNull())) {
+                return ResolvedUuidRoomOutcome.Offline
+            }
+            val activeInvite = inviteRes.getOrNull()?.takeIf { !it.isRevoked && !it.isExpired }
+            val isInvitedUser = viewerUid.isNotBlank() &&
+                activeInvite?.invitedUserId?.equals(viewerUid, ignoreCase = true) == true
+            val participantsRes = if (!isHost && !isInvitedUser && viewerUid.isNotBlank()) {
+                OrbitApi.fetchParticipants(room.id)
+            } else null
+            if (participantsRes?.isFailure == true && OrbitApi.isOrbitOfflineException(participantsRes.exceptionOrNull())) {
+                return ResolvedUuidRoomOutcome.Offline
+            }
+            val selfPart = participantsRes?.getOrNull()
+                ?.firstOrNull { it.userId.equals(viewerUid, ignoreCase = true) }
+            val isPermittedParticipant = selfPart != null &&
+                !selfPart.status.equals("kicked", ignoreCase = true) &&
+                !selfPart.status.equals("declined", ignoreCase = true)
+
+            if (!isHost && !isInvitedUser && !isPermittedParticipant) {
+                return ResolvedUuidRoomOutcome.PrivateDenied(room)
+            }
+            val resolvedCode = activeInvite?.code?.takeIf { it.isNotBlank() }
+                ?: if (isHost) {
+                    val freshCode = OrbitInviteCodeHelper.generatePrivateCode()
+                    OrbitApi.createInvite(
+                        roomId = room.id,
+                        code = freshCode,
+                        invitedUserId = null,
+                        expiresAt = room.inviteExpiresAt
+                    ).getOrNull()?.code ?: freshCode
+                } else {
+                    return ResolvedUuidRoomOutcome.Error("invite_not_found", friendlyOrbitError("invite_not_found").second)
+                }
+            return ResolvedUuidRoomOutcome.Ready(room, resolvedCode)
+        }
+
+        // Open & live Orbit: any signed-in user can enter
+        var inviteRes = OrbitApi.fetchActiveInviteForRoom(room.id)
+        if (inviteRes.isFailure && OrbitApi.isOrbitOfflineException(inviteRes.exceptionOrNull())) {
+            return ResolvedUuidRoomOutcome.Offline
+        }
+        var activeInvite = inviteRes.getOrNull()?.takeIf { !it.isRevoked && !it.isExpired }
+        if (activeInvite == null) {
+            // Brief retry in case room creation committed slightly before invite row
+            delay(300L)
+            inviteRes = OrbitApi.fetchActiveInviteForRoom(room.id)
+            if (inviteRes.isFailure && OrbitApi.isOrbitOfflineException(inviteRes.exceptionOrNull())) {
+                return ResolvedUuidRoomOutcome.Offline
+            }
+            activeInvite = inviteRes.getOrNull()?.takeIf { !it.isRevoked && !it.isExpired }
+        }
+        val code = activeInvite?.code?.takeIf { it.isNotBlank() }
+            ?: if (viewerUid.isNotBlank() && room.hostId.equals(viewerUid, ignoreCase = true)) {
+                val freshCode = OrbitInviteCodeHelper.generateOpenCode()
+                OrbitApi.createInvite(
+                    roomId = room.id,
+                    code = freshCode,
+                    invitedUserId = null,
+                    expiresAt = room.inviteExpiresAt
+                ).getOrNull()?.code ?: freshCode
+            } else {
+                // Open live room exists even if invite lookup wasn't readable; pass room.id to orbit-join fallback
+                room.id
+            }
+        return ResolvedUuidRoomOutcome.Ready(room, code)
+    }
+
     /**
-     * Safely resolves an `orbit_live` notification tap:
-     * - If already inside that exact Orbit, invokes [onAlreadyInRoom] and does nothing duplicate.
-     * - If the Orbit has ended, loads summary state and invokes [onOpenEndedSummary] without crashing.
-     * - Otherwise extracts/fetches the invite code and invokes [onNavigateJoin].
+     * Resolves an `orbit_live` notification tap or link directly into the live Orbit room (`onJoinedRoom`):
+     * - Supports all 4 formats (`orb_p_`, `orb_o_`, raw Orbit UUID, or full invite/deep link).
+     * - Never sends a valid tap to the "Enter an Orbit invite" paste screen.
+     * - Enforces Private Orbit permissions (UUID never bypasses private access).
+     * - Opens ended summary for ended rooms, offline retry toast when offline, or error toast when invalid.
      */
     fun resolveOrbitNotificationTap(
         orbitId: String,
@@ -403,74 +607,127 @@ class OrbitController(
         rawDeepLink: String,
         rawUrl: String,
         onAlreadyInRoom: () -> Unit,
-        onNavigateJoin: (String) -> Unit,
+        onJoinedRoom: (OrbitRoom) -> Unit,
+        onWaitingApproval: () -> Unit,
         onOpenEndedSummary: (OrbitRoom) -> Unit,
-        onError: (String) -> Unit
+        onNavigateManualJoin: () -> Unit,
+        onError: (code: String, message: String) -> Unit
     ) {
-        val cleanId = orbitId.trim()
-        val extractedCode = listOf(rawDeepLink, rawCode, rawUrl)
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .firstNotNullOfOrNull { candidate ->
-                val extracted = OrbitInviteCodeHelper.extractCode(candidate).trim()
-                extracted.takeIf {
-                    it.isNotBlank() &&
-                        !it.equals("orbit", ignoreCase = true) &&
-                        !it.startsWith("http", ignoreCase = true)
-                }
-            }.orEmpty()
+        val cleanId = orbitId.trim().takeIf { OrbitInviteCodeHelper.isUuid(it) }.orEmpty()
+        val parsedFromText = listOf(rawCode, rawDeepLink, rawUrl, orbitId)
+            .map { OrbitInviteCodeHelper.parseJoinTarget(it) }
+        val explicitInviteCode = parsedFromText
+            .firstOrNull { it.kind == OrbitInviteCodeHelper.OrbitJoinTargetKind.INVITE_CODE }
+            ?.normalizedValue
+            .orEmpty()
+        val targetUuid = cleanId.ifBlank {
+            parsedFromText.firstOrNull { it.kind == OrbitInviteCodeHelper.OrbitJoinTargetKind.ORBIT_UUID }
+                ?.normalizedValue
+                .orEmpty()
+        }
 
         val activeRoom = _roomState.value.room
         if (activeRoom != null && activeRoom.isLive) {
-            val sameById = cleanId.isNotBlank() && activeRoom.id.equals(cleanId, ignoreCase = true)
-            val sameByCode = extractedCode.isNotBlank() && activeRoomCode.equals(extractedCode, ignoreCase = true)
+            val sameById = targetUuid.isNotBlank() && activeRoom.id.equals(targetUuid, ignoreCase = true)
+            val sameByCode = explicitInviteCode.isNotBlank() && activeRoomCode.equals(explicitInviteCode, ignoreCase = true)
             if (sameById || sameByCode) {
                 onAlreadyInRoom()
                 return
             }
         }
 
+        if (explicitInviteCode.isBlank() && targetUuid.isBlank()) {
+            onNavigateManualJoin()
+            return
+        }
+
         scope.launch {
-            var resolvedRoom: OrbitRoom? = if (cleanId.isNotBlank()) {
-                OrbitApi.fetchRoom(cleanId).getOrNull()
-            } else null
-
-            var resolvedCode = extractedCode
-            if (resolvedRoom == null && resolvedCode.isNotBlank()) {
-                val inv = OrbitApi.fetchInviteByCode(resolvedCode).getOrNull()
-                if (inv != null) {
-                    resolvedRoom = OrbitApi.fetchRoom(inv.roomId).getOrNull()
+            if (explicitInviteCode.isNotBlank()) {
+                val invRes = OrbitApi.fetchInviteByCode(explicitInviteCode)
+                if (invRes.isFailure && OrbitApi.isOrbitOfflineException(invRes.exceptionOrNull())) {
+                    onError("network_error", friendlyOrbitError("network_error").second)
+                    return@launch
                 }
-            }
-
-            if (resolvedRoom != null && resolvedRoom.status.equals("ended", ignoreCase = true)) {
-                val endedQueue = OrbitApi.fetchQueue(resolvedRoom.id).getOrDefault(emptyList())
-                _roomState.update {
-                    it.copy(
-                        lastSummaryRoom = resolvedRoom,
-                        lastSummaryQueue = endedQueue,
-                        errorCode = null,
-                        errorMessage = null
-                    )
+                val invite = invRes.getOrNull()
+                if (invite != null) {
+                    val rmRes = OrbitApi.fetchRoom(invite.roomId)
+                    if (rmRes.isFailure && OrbitApi.isOrbitOfflineException(rmRes.exceptionOrNull())) {
+                        onError("network_error", friendlyOrbitError("network_error").second)
+                        return@launch
+                    }
+                    val rm = rmRes.getOrNull()
+                    if (rm != null && rm.status.equals("ended", ignoreCase = true)) {
+                        openEndedSummaryForRoom(rm, onOpenEndedSummary)
+                        return@launch
+                    }
                 }
-                onOpenEndedSummary(resolvedRoom)
+                joinByCodeInternal(
+                    rawCodeOrLink = explicitInviteCode,
+                    guestNameInput = "",
+                    isLoggedIn = currentUserId.isNotBlank(),
+                    onJoined = onJoinedRoom,
+                    onWaiting = onWaitingApproval,
+                    onError = { errCode, msg, errRoom ->
+                        if (errCode.equals("orbit_ended", ignoreCase = true) && errRoom != null) {
+                            scope.launch { openEndedSummaryForRoom(errRoom, onOpenEndedSummary) }
+                        } else {
+                            onError(errCode, msg)
+                        }
+                    }
+                )
                 return@launch
             }
 
-            if (resolvedCode.isBlank() && resolvedRoom != null) {
-                resolvedCode = OrbitApi.fetchActiveInviteForRoom(resolvedRoom.id).getOrNull()?.code.orEmpty()
-            } else if (resolvedCode.isBlank() && cleanId.isNotBlank()) {
-                resolvedCode = OrbitApi.fetchActiveInviteForRoom(cleanId).getOrNull()?.code.orEmpty()
-            }
-
-            if (resolvedCode.isNotBlank()) {
-                onNavigateJoin(resolvedCode)
-            } else if (cleanId.isNotBlank()) {
-                onError("This Orbit is no longer available")
-            } else {
-                onNavigateJoin("")
+            when (val outcome = resolveRoomByUuidForViewer(targetUuid)) {
+                is ResolvedUuidRoomOutcome.Ready -> {
+                    joinByCodeInternal(
+                        rawCodeOrLink = outcome.inviteCode,
+                        guestNameInput = "",
+                        isLoggedIn = currentUserId.isNotBlank(),
+                        onJoined = onJoinedRoom,
+                        onWaiting = onWaitingApproval,
+                        onError = { errCode, msg, errRoom ->
+                            if (errCode.equals("orbit_ended", ignoreCase = true) && errRoom != null) {
+                                scope.launch { openEndedSummaryForRoom(errRoom, onOpenEndedSummary) }
+                            } else {
+                                onError(errCode, msg)
+                            }
+                        }
+                    )
+                }
+                is ResolvedUuidRoomOutcome.Ended -> {
+                    openEndedSummaryForRoom(outcome.room, onOpenEndedSummary)
+                }
+                is ResolvedUuidRoomOutcome.PrivateDenied -> {
+                    onError("orbit_private", "This Orbit is private")
+                }
+                is ResolvedUuidRoomOutcome.Offline -> {
+                    onError("network_error", friendlyOrbitError("network_error").second)
+                }
+                is ResolvedUuidRoomOutcome.NotFound -> {
+                    onError("invite_not_found", friendlyOrbitError("invite_not_found").second)
+                }
+                is ResolvedUuidRoomOutcome.Error -> {
+                    onError(outcome.code, outcome.message)
+                }
             }
         }
+    }
+
+    private suspend fun openEndedSummaryForRoom(
+        endedRoom: OrbitRoom,
+        onOpenEndedSummary: (OrbitRoom) -> Unit
+    ) {
+        val endedQueue = OrbitApi.fetchQueue(endedRoom.id).getOrDefault(emptyList())
+        _roomState.update {
+            it.copy(
+                lastSummaryRoom = endedRoom,
+                lastSummaryQueue = endedQueue,
+                errorCode = null,
+                errorMessage = null
+            )
+        }
+        onOpenEndedSummary(endedRoom)
     }
 
     companion object {
@@ -490,10 +747,24 @@ class OrbitController(
 
     fun updateViewerIdentity(userId: String, name: String, avatar: String) {
         val resolvedUid = userId.takeIf { SupabaseClient.isValidUuid(it) }.orEmpty()
-        val changed = resolvedUid != currentUserId
+        val prevUid = currentUserId
+        val changed = resolvedUid != prevUid
+        val switchingAwayFromSignedInUser = prevUid.isNotBlank() && changed
         currentUserId = resolvedUid
         currentUserName = name.ifBlank { "Me" }
         currentUserAvatar = avatar
+        if (switchingAwayFromSignedInUser) {
+            unsubscribeRealtime()
+            unsubscribeOngoingPrivateOrbits()
+            liveKit.disconnect()
+            activeRoomCode = ""
+            orbitPushSentRoomIds.clear()
+            _pendingJoinCode.value = ""
+            _roomState.value = OrbitRoomUiState()
+            _ongoingPrivateOrbits.value = emptyList()
+            OrbitLivePrivatePresenceRegistry.clear()
+            com.example.ui.components.MegaCallNotificationHelper.cancelOrbitLiveNotifications(context)
+        }
         if (currentUserId.isNotBlank()) {
             val cached = OrbitSettingsLocalCache.load(context, currentUserId)
             if (cached != null) {
@@ -511,9 +782,16 @@ class OrbitController(
             _hostSettings.value = OrbitHostSettings()
             _hasSeenOrbitRingBubble.value = true
             _ongoingPrivateOrbits.value = emptyList()
+            OrbitLivePrivatePresenceRegistry.clear()
             _ongoingPrivateOrbitsError.value = null
             _isLoadingOngoingPrivateOrbits.value = false
             unsubscribeOngoingPrivateOrbits()
+            unsubscribeRealtime()
+            liveKit.disconnect()
+            activeRoomCode = ""
+            orbitPushSentRoomIds.clear()
+            _roomState.value = OrbitRoomUiState()
+            com.example.ui.components.MegaCallNotificationHelper.cancelOrbitLiveNotifications(context)
         }
     }
 
@@ -666,6 +944,7 @@ class OrbitController(
         val uid = currentUserId
         if (uid.isBlank()) {
             _ongoingPrivateOrbits.value = emptyList()
+            OrbitLivePrivatePresenceRegistry.clear()
             _ongoingPrivateOrbitsError.value = null
             _isLoadingOngoingPrivateOrbits.value = false
             ongoingPrivateExpiryJob?.cancel()
@@ -679,6 +958,7 @@ class OrbitController(
             OrbitApi.fetchMyOngoingPrivateOrbits(uid).onSuccess { list ->
                 if (currentUserId != uid) return@onSuccess
                 _ongoingPrivateOrbits.value = list
+                OrbitLivePrivatePresenceRegistry.updateFromOngoingEntries(list, uid)
                 _ongoingPrivateOrbitsError.value = null
                 scheduleOngoingPrivateExpirySweep(list)
             }.onFailure { err ->
@@ -737,7 +1017,9 @@ class OrbitController(
 
     fun removeOngoingPrivateRoomLocally(roomId: String) {
         if (roomId.isBlank()) return
-        _ongoingPrivateOrbits.update { list -> list.filterNot { it.room.id == roomId } }
+        val nextList = _ongoingPrivateOrbits.value.filterNot { it.room.id == roomId }
+        _ongoingPrivateOrbits.value = nextList
+        OrbitLivePrivatePresenceRegistry.updateFromOngoingEntries(nextList, currentUserId)
     }
 
     fun enterOrJoinLivePrivateOrbit(
@@ -864,9 +1146,6 @@ class OrbitController(
                 onError(msg)
                 return@launch
             }
-            if (!isPrivate && room.isLive) {
-                maybeSendOpenOrbitPushFireAndForget(room)
-            }
             val code = if (isPrivate) OrbitInviteCodeHelper.generatePrivateCode() else OrbitInviteCodeHelper.generateOpenCode()
             val invite = OrbitApi.createInvite(
                 roomId = room.id,
@@ -874,6 +1153,14 @@ class OrbitController(
                 invitedUserId = if (isPrivate) invitedPeerId else null,
                 expiresAt = resolvedExpiryIso
             ).getOrNull()
+            val effectiveCode = invite?.code?.takeIf { it.isNotBlank() } ?: code
+            if (!isPrivate && room.isLive) {
+                maybeSendOpenOrbitPushFireAndForget(
+                    room = room,
+                    inviteCode = effectiveCode,
+                    hostAvatarUrl = currentUserAvatar
+                )
+            }
 
             val canInsertInitial = initialMedia != null && (
                 !initialMedia.url.isNullOrBlank() ||
@@ -977,8 +1264,8 @@ class OrbitController(
         onWaiting: () -> Unit,
         onError: (code: String, message: String, room: OrbitRoom?) -> Unit
     ) {
-        val code = OrbitInviteCodeHelper.extractCode(rawCodeOrLink)
-        if (code.isBlank()) {
+        val target = OrbitInviteCodeHelper.parseJoinTarget(rawCodeOrLink)
+        if (!target.isValid) {
             val err = friendlyOrbitError("invite_not_found")
             _roomState.update { it.copy(errorCode = "invite_not_found", errorMessage = err.second) }
             onError("invite_not_found", err.second, null)
@@ -996,56 +1283,145 @@ class OrbitController(
 
         _roomState.update { it.copy(isJoining = true, errorCode = null, errorMessage = null) }
         scope.launch {
-            val res = OrbitApi.invokeOrbitJoin(code = code, guestId = guestId, guestName = guestName)
-            _roomState.update { it.copy(isJoining = false) }
-            when (res.status.lowercase(Locale.US)) {
-                "joined" -> {
-                    val room = res.room
-                    if (room == null) {
-                        val err = friendlyOrbitError("unknown")
-                        _roomState.update { it.copy(errorCode = "unknown", errorMessage = err.second) }
-                        onError("unknown", err.second, null)
-                        return@launch
+            if (target.kind == OrbitInviteCodeHelper.OrbitJoinTargetKind.ORBIT_UUID) {
+                when (val outcome = resolveRoomByUuidForViewer(target.normalizedValue)) {
+                    is ResolvedUuidRoomOutcome.Ready -> {
+                        joinByCodeInternal(
+                            rawCodeOrLink = outcome.inviteCode,
+                            guestNameInput = guestNameInput,
+                            isLoggedIn = isLoggedIn,
+                            onJoined = onJoined,
+                            onWaiting = onWaiting,
+                            onError = onError
+                        )
                     }
-                    activeRoomCode = code
-                    val invite = OrbitApi.fetchInviteByCode(code).getOrNull()
-                    applyJoinedRoom(
-                        room = room,
-                        invite = invite,
-                        self = res.participant,
-                        lkUrl = res.livekitUrl,
-                        lkToken = res.livekitToken,
-                        lkRoomName = res.livekitRoomName
-                    )
-                    hydrateRoomData(room.id)
-                    subscribeRealtime(room.id)
-                    onJoined(room)
-                }
-                "waiting" -> {
-                    val room = res.room
-                    if (room != null) {
-                        activeRoomCode = code
+                    is ResolvedUuidRoomOutcome.Ended -> {
                         _roomState.update {
                             it.copy(
-                                room = room,
-                                selfParticipant = res.participant,
-                                errorCode = null,
-                                errorMessage = null
+                                isJoining = false,
+                                errorCode = "orbit_ended",
+                                errorMessage = friendlyOrbitError("orbit_ended").second,
+                                room = outcome.room
                             )
                         }
-                        subscribeRealtime(room.id)
-                        hydrateRoomData(room.id)
+                        onError("orbit_ended", friendlyOrbitError("orbit_ended").second, outcome.room)
                     }
-                    onWaiting()
+                    is ResolvedUuidRoomOutcome.PrivateDenied -> {
+                        _roomState.update {
+                            it.copy(
+                                isJoining = false,
+                                errorCode = "orbit_private",
+                                errorMessage = "This Orbit is private"
+                            )
+                        }
+                        onError("orbit_private", "This Orbit is private", null)
+                    }
+                    is ResolvedUuidRoomOutcome.Offline -> {
+                        val msg = friendlyOrbitError("network_error").second
+                        _roomState.update { it.copy(isJoining = false, errorCode = "network_error", errorMessage = msg) }
+                        onError("network_error", msg, null)
+                    }
+                    is ResolvedUuidRoomOutcome.NotFound -> {
+                        val msg = friendlyOrbitError("invite_not_found").second
+                        _roomState.update { it.copy(isJoining = false, errorCode = "invite_not_found", errorMessage = msg) }
+                        onError("invite_not_found", msg, null)
+                    }
+                    is ResolvedUuidRoomOutcome.Error -> {
+                        _roomState.update { it.copy(isJoining = false, errorCode = outcome.code, errorMessage = outcome.message) }
+                        onError(outcome.code, outcome.message, null)
+                    }
                 }
-                else -> {
-                    val codeErr = res.errorCode ?: "unknown"
-                    val msg = res.errorMessage ?: friendlyOrbitError(codeErr).second
+                return@launch
+            }
+
+            joinByCodeInternal(
+                rawCodeOrLink = target.normalizedValue,
+                guestNameInput = guestNameInput,
+                isLoggedIn = isLoggedIn,
+                onJoined = onJoined,
+                onWaiting = onWaiting,
+                onError = onError
+            )
+        }
+    }
+
+    private suspend fun joinByCodeInternal(
+        rawCodeOrLink: String,
+        guestNameInput: String,
+        isLoggedIn: Boolean,
+        onJoined: (OrbitRoom) -> Unit,
+        onWaiting: () -> Unit,
+        onError: (code: String, message: String, room: OrbitRoom?) -> Unit
+    ) {
+        val code = OrbitInviteCodeHelper.extractCode(rawCodeOrLink)
+        val guestId = if (!isLoggedIn) OrbitGuestPrefs.getOrCreateGuestId(context) else null
+        val guestName = if (!isLoggedIn) {
+            guestNameInput.trim().also { if (it.isNotBlank()) OrbitGuestPrefs.saveGuestName(context, it) }
+        } else null
+
+        val res = OrbitApi.invokeOrbitJoin(code = code, guestId = guestId, guestName = guestName)
+        _roomState.update { it.copy(isJoining = false) }
+        when (res.status.lowercase(Locale.US)) {
+            "joined" -> {
+                val room = res.room
+                if (room == null) {
+                    val err = friendlyOrbitError("unknown")
+                    _roomState.update { it.copy(errorCode = "unknown", errorMessage = err.second) }
+                    onError("unknown", err.second, null)
+                    return
+                }
+                activeRoomCode = code
+                val invite = OrbitApi.fetchInviteByCode(code).getOrNull()
+                applyJoinedRoom(
+                    room = room,
+                    invite = invite,
+                    self = res.participant,
+                    lkUrl = res.livekitUrl,
+                    lkToken = res.livekitToken,
+                    lkRoomName = res.livekitRoomName
+                )
+                hydrateRoomData(room.id)
+                subscribeRealtime(room.id)
+                onJoined(room)
+            }
+            "waiting" -> {
+                val room = res.room
+                if (room != null) {
+                    activeRoomCode = code
                     _roomState.update {
-                        it.copy(errorCode = codeErr, errorMessage = msg, room = res.room)
+                        it.copy(
+                            room = room,
+                            selfParticipant = res.participant,
+                            errorCode = null,
+                            errorMessage = null
+                        )
                     }
-                    onError(codeErr, msg, res.room)
+                    subscribeRealtime(room.id)
+                    hydrateRoomData(room.id)
                 }
+                onWaiting()
+            }
+            else -> {
+                val rawErr = res.errorCode ?: "unknown"
+                val codeErr = if (rawErr.equals("network_error", ignoreCase = true) ||
+                    res.errorMessage?.contains("unable to resolve host", ignoreCase = true) == true ||
+                    res.errorMessage?.contains("timeout", ignoreCase = true) == true
+                ) {
+                    "network_error"
+                } else {
+                    rawErr
+                }
+                val msg = if (codeErr == "orbit_private" || codeErr == "wrong_person") {
+                    "This Orbit is private"
+                } else if (codeErr == "network_error") {
+                    friendlyOrbitError("network_error").second
+                } else {
+                    res.errorMessage ?: friendlyOrbitError(codeErr).second
+                }
+                _roomState.update {
+                    it.copy(errorCode = codeErr, errorMessage = msg, room = res.room)
+                }
+                onError(codeErr, msg, res.room)
             }
         }
     }
@@ -1101,6 +1477,12 @@ class OrbitController(
         lkRoomName: String?
     ) {
         resetReactionTrackingForRoom(room.id)
+        isSeekingRef.set(false)
+        _isHostSeeking.value = false
+        lastSeekAtRef.set(0L)
+        lastAppliedSeqRef.set(0L)
+        localPlaybackSeqRef.set(0L)
+        _playbackSyncEvent.value = null
         val canSpeakNow = self?.isHost == true || room.isPrivate || (self?.canSpeak == true)
         lastKnownCanSpeak = canSpeakNow
         _roomState.update {
@@ -1154,7 +1536,7 @@ class OrbitController(
         }
         _roomState.update { prev ->
             prev.copy(
-                room = r ?: prev.room,
+                room = r?.let { mergeRoomPreservingHostPlayback(prev.room, it) } ?: prev.room,
                 invite = inv ?: prev.invite,
                 participants = parts,
                 selfParticipant = selfPart ?: prev.selfParticipant,
@@ -1236,7 +1618,9 @@ class OrbitController(
                 scope.launch {
                     val fresh = OrbitApi.fetchRoom(roomId).getOrNull() ?: return@launch
                     val wasLive = _roomState.value.room?.isLive == true
-                    _roomState.update { it.copy(room = fresh) }
+                    _roomState.update { prev ->
+                        prev.copy(room = mergeRoomPreservingHostPlayback(prev.room, fresh))
+                    }
                     if (wasLive && !fresh.isLive) {
                         captureSummaryAndDisconnect(fresh)
                     }
@@ -1318,6 +1702,27 @@ class OrbitController(
                                 if (matchesMe) {
                                     emitToast("Host declined your suggestion")
                                 }
+                            } else if (ev.eventType == "seek") {
+                                val pos = ev.payload["position"]?.jsonPrimitive?.doubleOrNull
+                                if (pos != null) {
+                                    val playing = ev.payload["is_playing"]?.jsonPrimitive?.booleanOrNull
+                                        ?: (_roomState.value.room?.isPlaying == true)
+                                    val updatedAtMs = parseOrbitIsoMs(
+                                        ev.payload["updated_at"]?.jsonPrimitive?.contentOrNull ?: ev.createdAt
+                                    )
+                                    val updatedBy = ev.payload["updated_by"]?.jsonPrimitive?.contentOrNull
+                                        ?: ev.actorId
+                                        ?: ev.actorGuestId?.let { "guest:$it" }.orEmpty()
+                                    val seq = ev.payload["seq"]?.jsonPrimitive?.longOrNull ?: 0L
+                                    applyIncomingPlaybackSync(
+                                        positionSeconds = pos,
+                                        isPlaying = playing,
+                                        updatedAtMs = updatedAtMs,
+                                        updatedBy = updatedBy,
+                                        seq = seq,
+                                        isHostSeek = true
+                                    )
+                                }
                             }
                         }
                         val newComments = freshNew.count { it.eventType == "comment" }
@@ -1366,6 +1771,18 @@ class OrbitController(
                         recentBroadcastCredits[cKey] = (recentBroadcastCredits[cKey] ?: 0) + delta
                         spawnFloatingReactions(spec.key, delta.coerceIn(1, 8))
                     }
+                }
+            },
+            onPlaybackBroadcast = { pos, playing, updatedAtMs, updatedBy, seq, isHostSeek ->
+                scope.launch {
+                    applyIncomingPlaybackSync(
+                        positionSeconds = pos,
+                        isPlaying = playing,
+                        updatedAtMs = updatedAtMs,
+                        updatedBy = updatedBy,
+                        seq = seq,
+                        isHostSeek = isHostSeek
+                    )
                 }
             }
         )
@@ -1856,10 +2273,25 @@ class OrbitController(
         }
         val nextPlaying = !room.isPlaying
         val pos = computeExpectedPlaybackPosition(room)
-        val now = Instant.now().toString()
+        val nowMs = System.currentTimeMillis()
+        val now = Instant.ofEpochMilli(nowMs).toString()
+        val seq = maxOf(localPlaybackSeqRef.incrementAndGet(), lastAppliedSeqRef.get() + 1L)
+        val actorKey = selfPlaybackActorKey()
+        localPlaybackSeqRef.set(seq)
+        lastAppliedSeqRef.set(seq)
+        lastSeekAtRef.set(nowMs)
         _roomState.update {
             it.copy(room = room.copy(playbackState = if (nextPlaying) "playing" else "paused", playbackPositionSeconds = pos, playbackUpdatedAt = now))
         }
+        _playbackSyncEvent.value = OrbitPlaybackSyncState(
+            roomId = room.id,
+            positionSeconds = pos,
+            isPlaying = nextPlaying,
+            updatedAtMs = nowMs,
+            updatedBy = actorKey,
+            seq = seq,
+            isHostSeek = false
+        )
         scope.launch {
             OrbitApi.updateRoom(
                 room.id,
@@ -1874,8 +2306,28 @@ class OrbitController(
                 actorId = currentUserId.takeIf { it.isNotBlank() },
                 actorGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
                 eventType = if (nextPlaying) "play" else "pause",
-                payload = buildJsonObject { put("position", pos) }
+                payload = buildJsonObject {
+                    put("position", pos)
+                    put("is_playing", nextPlaying)
+                    put("updated_at", now)
+                    put("updated_by", actorKey)
+                    put("seq", seq)
+                }
             )
+            runCatching {
+                reactionBroadcastChannel?.sendBroadcast(
+                    event = "orbit_playback_sync",
+                    payload = buildJsonObject {
+                        put("position_seconds", pos)
+                        put("is_playing", nextPlaying)
+                        put("updated_at", now)
+                        put("updated_at_ms", nowMs)
+                        put("updated_by", actorKey)
+                        put("seq", seq)
+                        put("is_seek", false)
+                    }
+                )
+            }
         }
     }
 
@@ -1886,10 +2338,28 @@ class OrbitController(
             return
         }
         val safeSec = seconds.coerceAtLeast(0.0)
-        val now = Instant.now().toString()
+        val nowMs = System.currentTimeMillis()
+        val now = Instant.ofEpochMilli(nowMs).toString()
+        val isPlayingNow = room.isPlaying
+        val seq = maxOf(localPlaybackSeqRef.incrementAndGet(), lastAppliedSeqRef.get() + 1L)
+        val actorKey = selfPlaybackActorKey()
+        localPlaybackSeqRef.set(seq)
+        lastAppliedSeqRef.set(seq)
+        lastSeekAtRef.set(nowMs)
+        isSeekingRef.set(false)
+        _isHostSeeking.value = false
         _roomState.update {
             it.copy(room = room.copy(playbackPositionSeconds = safeSec, playbackUpdatedAt = now))
         }
+        _playbackSyncEvent.value = OrbitPlaybackSyncState(
+            roomId = room.id,
+            positionSeconds = safeSec,
+            isPlaying = isPlayingNow,
+            updatedAtMs = nowMs,
+            updatedBy = actorKey,
+            seq = seq,
+            isHostSeek = true
+        )
         scope.launch {
             OrbitApi.updateRoom(
                 room.id,
@@ -1903,20 +2373,41 @@ class OrbitController(
                 actorId = currentUserId.takeIf { it.isNotBlank() },
                 actorGuestId = if (currentUserId.isBlank()) OrbitGuestPrefs.getOrCreateGuestId(context) else null,
                 eventType = "seek",
-                payload = buildJsonObject { put("position", safeSec) }
+                payload = buildJsonObject {
+                    put("position", safeSec)
+                    put("is_playing", isPlayingNow)
+                    put("updated_at", now)
+                    put("updated_by", actorKey)
+                    put("seq", seq)
+                }
             )
+            runCatching {
+                reactionBroadcastChannel?.sendBroadcast(
+                    event = "orbit_playback_sync",
+                    payload = buildJsonObject {
+                        put("position_seconds", safeSec)
+                        put("is_playing", isPlayingNow)
+                        put("updated_at", now)
+                        put("updated_at_ms", nowMs)
+                        put("updated_by", actorKey)
+                        put("seq", seq)
+                        put("is_seek", true)
+                    }
+                )
+            }
         }
     }
 
     fun reportMediaDuration(queueItemId: String, durationSeconds: Double) {
-        if (durationSeconds <= 0.0) return
+        val durInt = normalizeIntSeconds(durationSeconds) ?: return
+        if (durInt <= 0) return
         val existing = _roomState.value.queue.firstOrNull { it.id == queueItemId } ?: return
         if (existing.durationSeconds != null && existing.durationSeconds > 0.0) return
         if (!canControlMedia()) return
         scope.launch {
-            OrbitApi.updateQueueItem(queueItemId, buildJsonObject { put("duration_seconds", durationSeconds) })
+            OrbitApi.updateQueueItem(queueItemId, buildJsonObject { put("duration_seconds", durInt) })
             _roomState.update { prev ->
-                prev.copy(queue = prev.queue.map { if (it.id == queueItemId) it.copy(durationSeconds = durationSeconds) else it })
+                prev.copy(queue = prev.queue.map { if (it.id == queueItemId) it.copy(durationSeconds = durInt.toDouble()) else it })
             }
         }
     }
@@ -2157,17 +2648,19 @@ class OrbitController(
     fun saveToLibrary(meta: OrbitMediaMetadata) {
         val uid = currentUserId
         if (uid.isBlank()) {
-            emitToast("Sign in to save to My Library")
+            emitToast("Sign in to save to library")
             return
         }
         scope.launch {
-            OrbitApi.saveToUserLibrary(uid, meta).onSuccess { saved ->
+            OrbitApi.saveToUserLibraryWithStatus(uid, meta).onSuccess { outcome ->
+                val saved = outcome.item
                 _userLibrary.update { cur ->
-                    (listOf(saved) + cur.filterNot { it.id == saved.id || (it.source == saved.source && it.externalId == saved.externalId) })
+                    (listOf(saved) + cur.filterNot { it.id == saved.id || (it.source.equals(saved.source, true) && it.externalId == saved.externalId) })
                 }
-                emitToast("Saved to My Library")
+                emitToast(if (outcome.alreadySaved) "Already saved" else "Saved to library")
             }.onFailure { err ->
-                emitToast("Could not save: ${err.message}")
+                Log.e(TAG, "saveToLibrary failed", err)
+                emitToast("Could not save, try again")
             }
         }
     }
@@ -2198,7 +2691,7 @@ class OrbitController(
             return
         }
         if (currentUserId.isBlank()) {
-            emitToast("Sign in to upload audio")
+            emitToast("Sign in again to upload audio")
             onDone?.invoke(false)
             return
         }
@@ -2240,7 +2733,11 @@ class OrbitController(
                     item = item,
                     onProgress = { pct -> _audioUploadProgress.value = pct.coerceIn(0f, 1f) }
                 ).getOrElse { err ->
-                    val msg = err.message ?: "Audio upload failed"
+                    Log.e(TAG, "uploadAndCommitAudio failed", err)
+                    val raw = err.message.orEmpty()
+                    val msg = if (raw.isBlank() || raw.contains("{") || raw.contains("}")) {
+                        "Audio upload failed. Please try again."
+                    } else raw
                     _audioUploadError.value = msg
                     emitToast(msg)
                     onDone?.invoke(false)
@@ -2447,7 +2944,7 @@ class OrbitController(
             return
         }
         if (currentUserId.isBlank()) {
-            onToast("Sign in to upload")
+            onToast("Sign in again to upload")
             onComplete?.invoke(0, items.size)
             return
         }
@@ -2537,7 +3034,11 @@ class OrbitController(
                         }
                     )
                     val uploaded = uploadRes.getOrElse { err ->
-                        val msg = err.message ?: "Upload failed"
+                        Log.e(TAG, "uploadAndCommitGalleryMedia item failed", err)
+                        val raw = err.message.orEmpty()
+                        val msg = if (raw.isBlank() || raw.contains("{") || raw.contains("}")) {
+                            "Upload failed. Please try again."
+                        } else raw
                         failCount++
                         _lastUploadError.value = msg
                         _uploadQueueState.update { list ->
@@ -2546,7 +3047,7 @@ class OrbitController(
                                 else s
                             }
                         }
-                        onToast("Upload failed: $msg")
+                        onToast(msg)
                         continue
                     }
 
@@ -2855,7 +3356,9 @@ class OrbitController(
             OrbitApi.updateRoomTheme(room.id, themeId).onSuccess { updated ->
                 previousThemeBeforeOptimistic = null
                 if (updated != null) {
-                    _roomState.update { it.copy(room = updated) }
+                    _roomState.update { prev ->
+                        prev.copy(room = mergeRoomPreservingHostPlayback(prev.room, updated))
+                    }
                 }
             }.onFailure { err ->
                 previousThemeBeforeOptimistic = null
@@ -2931,7 +3434,9 @@ class OrbitController(
         if (!isHost()) return
         scope.launch {
             OrbitApi.updateRoom(room.id, buildJsonObject { put(field, value) }).onSuccess { updated ->
-                if (updated != null) _roomState.update { it.copy(room = updated) }
+                if (updated != null) _roomState.update { prev ->
+                    prev.copy(room = mergeRoomPreservingHostPlayback(prev.room, updated))
+                }
             }.onFailure { err ->
                 emitToast("Could not update: ${err.message}")
             }
@@ -2965,10 +3470,10 @@ class OrbitController(
             val newCode = if (room.isPrivate) OrbitInviteCodeHelper.generatePrivateCode() else OrbitInviteCodeHelper.generateOpenCode()
             OrbitApi.createInvite(room.id, newCode, inv?.invitedUserId, newExp).onSuccess { created ->
                 activeRoomCode = created.code
-                _roomState.update {
-                    it.copy(
+                _roomState.update { prev ->
+                    prev.copy(
                         invite = created,
-                        room = updatedRoom.copy(inviteExpiresAt = newExp)
+                        room = mergeRoomPreservingHostPlayback(prev.room, updatedRoom.copy(inviteExpiresAt = newExp))
                     )
                 }
                 emitToast("Invite link expiry set to $expiryLabel")
@@ -2976,7 +3481,9 @@ class OrbitController(
                     refreshOngoingPrivateOrbits(showLoading = false)
                 }
             }.onFailure { err ->
-                _roomState.update { it.copy(room = updatedRoom.copy(inviteExpiresAt = newExp)) }
+                _roomState.update { prev ->
+                    prev.copy(room = mergeRoomPreservingHostPlayback(prev.room, updatedRoom.copy(inviteExpiresAt = newExp)))
+                }
                 emitToast("Could not update invite link: ${err.message ?: "error"}")
             }
         }
@@ -3373,6 +3880,7 @@ class OrbitController(
     fun dispose() {
         unsubscribeRealtime()
         unsubscribeOngoingPrivateOrbits()
+        OrbitLivePrivatePresenceRegistry.clear()
         liveKit.disconnect()
     }
 }

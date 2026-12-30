@@ -1012,7 +1012,10 @@ data class SavedAccount(
     val coverUrl: String = "",
     val lastActiveLabel: String = "$city • $handle",
     val isVerified: Boolean = false,
-    val isOwner: Boolean = false
+    val isOwner: Boolean = false,
+    val lastUsedAtMs: Long = 0L,
+    val passkeyEnabled: Boolean = false,
+    val cachedAvatarPath: String = ""
 ) {
     fun effectiveUploadedAvatar(): String = customAvatarUri.ifBlank { avatarResName }
 }

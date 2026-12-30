@@ -238,4 +238,24 @@ class EncryptedPrefs(context: Context) {
         }
         editor.commit()
     }
+
+    /**
+     * Clears only the active session slot (access/refresh/uid/active E2EE keys) for manual logout
+     * on this device, leaving per-account stored backups and Keystore credentials intact.
+     */
+    fun clearActiveSessionOnlySync() {
+        prefs.edit()
+            .remove("auth_access_token")
+            .remove("auth_refresh_token")
+            .remove("auth_expires_at_ms")
+            .remove("auth_user_id")
+            .remove("auth_user_email")
+            .remove("current_uid")
+            .remove("current_username")
+            .remove("current_email")
+            .remove("e2ee_private_key")
+            .remove("e2ee_public_key")
+            .remove("my_public_key")
+            .commit()
+    }
 }

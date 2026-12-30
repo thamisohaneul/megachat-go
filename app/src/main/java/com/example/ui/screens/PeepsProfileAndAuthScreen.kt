@@ -7101,6 +7101,8 @@ fun AuthScreen(
     ownerBypass: Boolean = false,
     onCheckMaintenanceBeforeSignIn: (suspend () -> Boolean)? = null,
     onCheckMaintenanceBeforeSignUp: (suspend () -> Boolean)? = null,
+    initialIdentifier: String = "",
+    infoMessage: String? = null,
     onCancel: () -> Unit
 ) {
     var showSignUpOnboarding by rememberSaveable { mutableStateOf(false) }
@@ -7187,7 +7189,9 @@ fun AuthScreen(
                 },
                 onWireLogin = onWireLogin,
                 onCheckMaintenanceBeforeSignIn = onCheckMaintenanceBeforeSignIn,
-                onCheckMaintenanceBeforeSignUp = onCheckMaintenanceBeforeSignUp
+                onCheckMaintenanceBeforeSignUp = onCheckMaintenanceBeforeSignUp,
+                initialIdentifier = initialIdentifier,
+                infoMessage = infoMessage
             )
         }
     }
@@ -7204,14 +7208,16 @@ fun MegaChatGoLoginScreen(
     onWireLogin: ((Context, String, String, (Profile) -> Unit, (String) -> Unit) -> Unit)? = null,
     onCheckMaintenanceBeforeSignIn: (suspend () -> Boolean)? = null,
     onCheckMaintenanceBeforeSignUp: (suspend () -> Boolean)? = null,
+    initialIdentifier: String = "",
+    infoMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var emailOrUsername by remember { mutableStateOf("") }
+    var emailOrUsername by remember(initialIdentifier) { mutableStateOf(initialIdentifier) }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
-    var resetFeedbackBanner by remember { mutableStateOf<String?>(null) }
+    var resetFeedbackBanner by remember(infoMessage) { mutableStateOf(infoMessage) }
     var isLoading by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 

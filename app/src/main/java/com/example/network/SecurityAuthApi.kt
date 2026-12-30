@@ -886,9 +886,15 @@ object SecurityAuthApi {
         }
     }
 
-    suspend fun isCurrentSessionRevoked(userId: String, deviceId: String): Boolean = withContext(Dispatchers.IO) {
-        if (userId.isBlank() || deviceId.isBlank()) return@withContext false
-        val token = resolveBearerToken() ?: return@withContext false
+    enum class SessionCheckStatus {
+        VALID,
+        REVOKED,
+        OFFLINE_OR_ERROR
+    }
+
+    suspend fun checkCurrentSessionStatus(userId: String, deviceId: String): SessionCheckStatus = withContext(Dispatchers.IO) {
+        if (userId.isBlank() || deviceId.isBlank()) return@withContext SessionCheckStatus.OFFLINE_OR_ERROR
+        val token = resolveBearerToken() ?: return@withContext SessionCheckStatus.OFFLINE_OR_ERROR
         val encUid = URLEncoder.encode(userId, "UTF-8")
         val encDid = URLEncoder.encode(deviceId, "UTF-8")
         val url = "${baseUrl()}/rest/v1/device_sessions?select=id,is_revoked&user_id=eq.$encUid&device_id=eq.$encDid&order=last_seen_at.desc.nullslast&limit=1"
@@ -900,14 +906,27 @@ object SecurityAuthApi {
             .build()
         runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use false
+                if (resp.code == 401 || resp.code == 403) {
+                    val errBody = resp.body?.string().orEmpty()
+                    if (errBody.contains("session_not_found", ignoreCase = true) ||
+                        errBody.contains("revoked", ignoreCase = true)
+                    ) {
+                        return@use SessionCheckStatus.REVOKED
+                    }
+                    return@use SessionCheckStatus.OFFLINE_OR_ERROR
+                }
+                if (!resp.isSuccessful) return@use SessionCheckStatus.OFFLINE_OR_ERROR
                 val raw = resp.body?.string().orEmpty()
                 val arr = json.decodeFromString<JsonArray>(raw)
-                val first = arr.firstOrNull()?.jsonObject ?: return@use false
-                first["is_revoked"]?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true) == true
+                val first = arr.firstOrNull()?.jsonObject ?: return@use SessionCheckStatus.VALID
+                val revoked = first["is_revoked"]?.jsonPrimitive?.contentOrNull?.equals("true", ignoreCase = true) == true
+                if (revoked) SessionCheckStatus.REVOKED else SessionCheckStatus.VALID
             }
-        }.getOrDefault(false)
+        }.getOrDefault(SessionCheckStatus.OFFLINE_OR_ERROR)
     }
+
+    suspend fun isCurrentSessionRevoked(userId: String, deviceId: String): Boolean =
+        checkCurrentSessionStatus(userId, deviceId) == SessionCheckStatus.REVOKED
 
     suspend fun fetchSecurityAlerts(userId: String): List<SecurityAlertRow> = withContext(Dispatchers.IO) {
         if (userId.isBlank()) return@withContext emptyList()

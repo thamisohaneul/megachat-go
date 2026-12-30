@@ -93,8 +93,17 @@ object MegaCallNotificationHelper {
 
     val ringingCallIdsSet: MutableSet<String> get() = ringingCallIds
 
+    private data class OrbitDedupeEntry(
+        val timestampMs: Long,
+        val hasAvatar: Boolean,
+        val hasCode: Boolean
+    )
+
+    private const val ORBIT_DEDUPE_PREFS = "orbit_live_push_dedup"
+    private const val ORBIT_DEDUPE_WINDOW_MS = 10 * 60_000L
     private val recentLivePushTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private val recentOrbitPushTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val recentOrbitPushTimestamps = java.util.concurrent.ConcurrentHashMap<String, OrbitDedupeEntry>()
+    private val activeOrbitNotificationTags = java.util.Collections.synchronizedSet(mutableSetOf<Pair<String, Int>>())
     private val shownMissedCallTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val activeIncomingCallTags = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -678,9 +687,26 @@ object MegaCallNotificationHelper {
         }
     }
 
+    fun cancelOrbitLiveNotifications(context: Context) {
+        val appContext = context.applicationContext
+        val mgr = NotificationManagerCompat.from(appContext)
+        synchronized(activeOrbitNotificationTags) {
+            activeOrbitNotificationTags.forEach { (tag, id) ->
+                runCatching { mgr.cancel(tag, id) }
+            }
+            activeOrbitNotificationTags.clear()
+        }
+        synchronized(recentOrbitPushTimestamps) {
+            recentOrbitPushTimestamps.clear()
+        }
+    }
+
     /**
-     * Shows exactly ONE `orbit_live` notification deduplicated by tag `orbit_<orbit_id>`.
-     * Always uses `action_1` (default "Join Orbit"), never "Watch Now", and uses consistent sender avatar large icon.
+     * Shows exactly ONE `orbit_live` notification deduplicated by canonical key
+     * `orbit_live:{orbit_id}:{recipient_user_id}` regardless of differing backend `tag` fields.
+     * - Suppresses self-notifications when host == active recipient.
+     * - Uses host profile picture or circular host initials as large icon (NEVER MegaChat logo).
+     * - Passes full payload (`orbit_id`, `invite_code`, `orbit_type`, `host_id`, `host_avatar_url`) to tap intent.
      */
     fun showOrbitLiveNotification(
         context: Context,
@@ -693,28 +719,94 @@ object MegaCallNotificationHelper {
         actionLabel: String,
         deepLink: String,
         url: String,
-        tag: String
+        tag: String = "",
+        recipientUserId: String = "",
+        orbitType: String = "open",
+        hostName: String = "",
+        invitedUserId: String = "",
+        targetRecipientId: String = ""
     ) {
         val appContext = context.applicationContext
-        val cleanOrbitId = orbitId.trim()
-        val resolvedTag = tag.trim().ifBlank {
-            if (cleanOrbitId.isNotBlank()) "orbit_$cleanOrbitId"
-            else if (code.isNotBlank()) "orbit_${code.trim()}"
-            else "orbit_live"
+        val cleanRecipient = recipientUserId.trim()
+            .ifBlank { com.megachatgo.data.EncryptedPrefs(appContext).get("current_uid").orEmpty().trim() }
+            .ifBlank { com.example.network.SupabaseClient.currentAuthUserId().orEmpty().trim() }
+        val cleanOrbitId = orbitId.trim().lowercase(java.util.Locale.US)
+        val cleanHostId = hostId.trim()
+        val cleanType = orbitType.trim().lowercase(java.util.Locale.US).ifBlank {
+            if (code.trim().startsWith("orb_p_", ignoreCase = true)) "private" else "open"
         }
+
+        if (com.example.orbit.shouldSuppressOrbitLivePush(
+                activeUserId = cleanRecipient,
+                hostUserId = cleanHostId,
+                orbitType = cleanType,
+                invitedUserId = invitedUserId,
+                targetRecipientId = targetRecipientId,
+                isToggleDisabled = com.example.orbit.OrbitSettingsLocalCache.isOrbitStartedNotificationDisabled(appContext, cleanRecipient)
+            )
+        ) {
+            Log.i("ORBIT_PUSH", "Suppressed orbit_live push (host/account/privacy/toggle) orbit=$cleanOrbitId recipient=$cleanRecipient")
+            return
+        }
+
+        val cleanCode = com.example.orbit.OrbitInviteCodeHelper.extractCode(
+            code.ifBlank { deepLink.ifBlank { url } }
+        ).takeIf { com.example.orbit.OrbitInviteCodeHelper.isInviteCode(it) }.orEmpty()
+        val cleanAvatar = avatarUrl.trim().takeUnless {
+            it.equals("null", ignoreCase = true) ||
+                it.equals("none", ignoreCase = true) ||
+                it.equals("undefined", ignoreCase = true) ||
+                it.equals("MC", ignoreCase = true)
+        }.orEmpty()
+
+        val canonicalDedupeKey = com.example.orbit.buildOrbitLiveDedupeKey(
+            orbitId = cleanOrbitId,
+            recipientUserId = cleanRecipient,
+            fallbackCode = cleanCode
+        )
+        val hasAvatarNow = cleanAvatar.isNotBlank()
+        val hasCodeNow = cleanCode.isNotBlank()
         val now = System.currentTimeMillis()
+
+        val prefs = runCatching {
+            appContext.getSharedPreferences(ORBIT_DEDUPE_PREFS, Context.MODE_PRIVATE)
+        }.getOrNull()
+
+        var isSilentUpgrade = false
         synchronized(recentOrbitPushTimestamps) {
-            val prev = recentOrbitPushTimestamps[resolvedTag]
-            if (prev != null && (now - prev) < 60_000L) {
-                Log.d("ORBIT_PUSH", "Suppressing duplicate orbit_live notification tag=$resolvedTag")
-                return
+            val prevInMem = recentOrbitPushTimestamps[canonicalDedupeKey]
+            val prevPersistedMs = prefs?.getLong("ts_$canonicalDedupeKey", 0L) ?: 0L
+            val prevPersistedAvatar = prefs?.getBoolean("av_$canonicalDedupeKey", false) ?: false
+            val prevPersistedCode = prefs?.getBoolean("cd_$canonicalDedupeKey", false) ?: false
+            val prevTs = maxOf(prevInMem?.timestampMs ?: 0L, prevPersistedMs)
+            val prevHadAvatar = (prevInMem?.hasAvatar == true) || prevPersistedAvatar
+            val prevHadCode = (prevInMem?.hasCode == true) || prevPersistedCode
+
+            if (prevTs > 0L && (now - prevTs) < ORBIT_DEDUPE_WINDOW_MS) {
+                val upgradesAvatar = !prevHadAvatar && hasAvatarNow
+                val upgradesCode = !prevHadCode && hasCodeNow
+                if (!upgradesAvatar && !upgradesCode) {
+                    Log.d("ORBIT_PUSH", "Suppressing duplicate orbit_live notification key=$canonicalDedupeKey (rawTag=$tag)")
+                    return
+                }
+                isSilentUpgrade = true
             }
-            recentOrbitPushTimestamps[resolvedTag] = now
-            // Keep bounded map size
+            val mergedAvatar = prevHadAvatar || hasAvatarNow
+            val mergedCode = prevHadCode || hasCodeNow
+            recentOrbitPushTimestamps[canonicalDedupeKey] = OrbitDedupeEntry(
+                timestampMs = now,
+                hasAvatar = mergedAvatar,
+                hasCode = mergedCode
+            )
             if (recentOrbitPushTimestamps.size > 100) {
-                val cutoff = now - 300_000L
-                recentOrbitPushTimestamps.entries.removeIf { it.value < cutoff }
+                val cutoff = now - ORBIT_DEDUPE_WINDOW_MS
+                recentOrbitPushTimestamps.entries.removeIf { it.value.timestampMs < cutoff }
             }
+            prefs?.edit()
+                ?.putLong("ts_$canonicalDedupeKey", now)
+                ?.putBoolean("av_$canonicalDedupeKey", mergedAvatar)
+                ?.putBoolean("cd_$canonicalDedupeKey", mergedCode)
+                ?.apply()
         }
 
         MegaNotificationHelper.ensureChannels(appContext)
@@ -723,16 +815,27 @@ object MegaCallNotificationHelper {
         val cleanTitle = title.trim().ifBlank { "Open Orbit is live" }
         val cleanBody = body.trim().ifBlank { "Tap to join now" }
         val cleanAction = actionLabel.trim().ifBlank { "Join Orbit" }
-        val notifId = resolvedTag.hashCode()
+        val resolvedHostName = hostName.trim()
+            .ifBlank {
+                cleanTitle.substringBefore(" is live", cleanTitle)
+                    .substringBefore(" started", cleanTitle)
+                    .trim()
+            }
+            .takeIf { it.isNotBlank() && !it.equals("MegaChat Go", ignoreCase = true) && !it.equals("Open Orbit is live", ignoreCase = true) }
+            ?: "Orbit Host"
 
+        val notifId = canonicalDedupeKey.hashCode()
         val joinIntent = MainActivity.createJoinOrbitIntent(
             context = appContext,
-            orbitId = cleanOrbitId,
-            code = code.trim(),
+            orbitId = cleanOrbitId.ifBlank { orbitId.trim() },
+            code = cleanCode.ifBlank { code.trim() },
             deepLink = deepLink.trim(),
             url = url.trim(),
-            notificationTag = resolvedTag,
-            notificationId = notifId
+            notificationTag = canonicalDedupeKey,
+            notificationId = notifId,
+            orbitType = cleanType,
+            hostId = cleanHostId,
+            hostAvatarUrl = cleanAvatar
         )
         val contentPending = PendingIntent.getActivity(
             appContext,
@@ -743,11 +846,12 @@ object MegaCallNotificationHelper {
 
         val avatarBitmap = MegaNotificationHelper.createMessengerAvatarWithBadgeBitmap(
             context = appContext,
-            senderName = cleanTitle,
-            senderAvatar = avatarUrl.trim(),
+            senderName = resolvedHostName,
+            senderAvatar = cleanAvatar,
             sizePx = 192,
-            peerUserId = hostId,
-            allowUnloadedPrivacy = true
+            peerUserId = cleanHostId,
+            allowUnloadedPrivacy = true,
+            fallbackToInitials = true
         )
 
         val builder = NotificationCompat.Builder(appContext, MegaNotificationHelper.CHANNEL_FCM_MESSAGES)
@@ -762,6 +866,7 @@ object MegaCallNotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setOnlyAlertOnce(true)
+            .setSilent(isSilentUpgrade)
             .setAutoCancel(true)
             .setContentIntent(contentPending)
             .addAction(
@@ -771,8 +876,9 @@ object MegaCallNotificationHelper {
             )
 
         runCatching {
-            NotificationManagerCompat.from(appContext).notify(resolvedTag, notifId, builder.build())
-            Log.i("ORBIT_PUSH", "Displayed orbit_live notification tag=$resolvedTag id=$notifId action=$cleanAction")
+            NotificationManagerCompat.from(appContext).notify(canonicalDedupeKey, notifId, builder.build())
+            activeOrbitNotificationTags.add(canonicalDedupeKey to notifId)
+            Log.i("ORBIT_PUSH", "Displayed orbit_live notification key=$canonicalDedupeKey id=$notifId upgrade=$isSilentUpgrade hasAvatar=$hasAvatarNow action=$cleanAction")
         }.onFailure { e ->
             Log.w("ORBIT_PUSH", "Orbit notification failed: ${e.message}")
         }

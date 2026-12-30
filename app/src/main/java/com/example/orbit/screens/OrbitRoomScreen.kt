@@ -185,6 +185,8 @@ fun OrbitRoomScreen(
     val audioUploadError by controller.audioUploadError.collectAsState()
     val audioUploadItem by controller.audioUploadItem.collectAsState()
     val isAnySpeakerActive by controller.isAnySpeakerActive.collectAsState()
+    val isHostSeeking by controller.isHostSeeking.collectAsState()
+    val playbackSyncEvent by controller.playbackSyncEvent.collectAsState()
     val resolvedPostsCache by controller.resolvedPostsCache.collectAsState()
     val room = state.room
 
@@ -623,6 +625,10 @@ fun OrbitRoomScreen(
                             onRequestResolvePost = { item, force -> controller.ensurePostResolved(item, forceRefresh = force) },
                             onMediaIndexChanged = { idx -> controller.syncCurrentMediaIndex(idx) },
                             onOpenViewPost = { postId -> onOpenPostDetail(postId) },
+                            isPlaybackAuthority = isHost || canControlMedia,
+                            isHostSeeking = isHostSeeking,
+                            onSeekingChanged = { controller.setHostSeeking(it) },
+                            playbackSyncEvent = playbackSyncEvent,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 4.dp)

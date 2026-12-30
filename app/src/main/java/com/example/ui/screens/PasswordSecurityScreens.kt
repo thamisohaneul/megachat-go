@@ -1036,6 +1036,9 @@ fun SetNewPasswordScreen(
 
                                 val recoveredUid = SecurityAuthApi.fetchUserIdForAccessToken(resolvedToken)
                                 if (!recoveredUid.isNullOrBlank()) {
+                                    com.example.security.SavedAccountCacheHelper.clearPasskeyForAccount(context, recoveredUid)
+                                    com.example.security.SavedAccountCacheHelper.clearEncryptedRefreshCredential(context, recoveredUid)
+                                    com.megachatgo.data.EncryptedPrefs(context).remove("auth_refresh_token_$recoveredUid")
                                     runCatching {
                                         SecurityAuthApi.revokeAllSessions(
                                             userId = recoveredUid,

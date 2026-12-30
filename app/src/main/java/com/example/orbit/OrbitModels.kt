@@ -16,6 +16,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 const val ORBIT_SHARE_BASE_URL = "https://thamisohaneul.github.io/megachat-go/orbit/?code="
 const val ORBIT_DEEP_LINK_SCHEME_PREFIX = "megachat-go://orbit/"
@@ -413,6 +414,7 @@ data class OrbitLiveOpenItem(
     val joinedCount: Int = 0,
     val joinedUserIds: List<String> = emptyList(),
     val commentLikesCount: Int = 0,
+    val totalReactionsCount: Int = 0,
     val stackedConnectionProfiles: List<OrbitParticipantProfileLite> = emptyList()
 )
 
@@ -501,6 +503,35 @@ object OrbitInviteCodeHelper {
     private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
     private val random = SecureRandom()
 
+    private val UUID_REGEX = Regex(
+        "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    )
+    private val INVITE_CODE_REGEX = Regex("^orb_[po]_[A-Za-z0-9_-]{4,}$")
+
+    enum class OrbitJoinTargetKind {
+        INVITE_CODE,
+        ORBIT_UUID,
+        EMPTY
+    }
+
+    data class ParsedOrbitJoinTarget(
+        val kind: OrbitJoinTargetKind,
+        val normalizedValue: String,
+        val rawInput: String
+    ) {
+        val isValid: Boolean get() = kind != OrbitJoinTargetKind.EMPTY && normalizedValue.isNotBlank()
+    }
+
+    fun isUuid(raw: String?): Boolean {
+        val clean = raw?.trim().orEmpty()
+        return clean.isNotEmpty() && UUID_REGEX.matches(clean)
+    }
+
+    fun isInviteCode(raw: String?): Boolean {
+        val clean = raw?.trim().orEmpty()
+        return clean.isNotEmpty() && INVITE_CODE_REGEX.matches(clean)
+    }
+
     fun generatePrivateCode(): String = "orb_p_" + randomChars(12)
     fun generateOpenCode(): String = "orb_o_" + randomChars(12)
 
@@ -518,25 +549,92 @@ object OrbitInviteCodeHelper {
         return "$ORBIT_DEEP_LINK_SCHEME_PREFIX${Uri.encode(clean)}"
     }
 
+    /**
+     * Universal Orbit target extractor supporting all 4 formats:
+     * 1. Raw Orbit UUID (`orbit_rooms.id`)
+     * 2. Private invite code (`orb_p_*`)
+     * 3. Open invite code (`orb_o_*`)
+     * 4. Full HTTPS or megachat-go:// invite/deep links containing either a code or UUID.
+     * Implemented using pure Kotlin / java.net.URI so it runs identically in app & JVM tests.
+     */
+    fun parseJoinTarget(rawInput: String?): ParsedOrbitJoinTarget {
+        val trimmed = rawInput?.trim().orEmpty()
+        if (trimmed.isBlank()) {
+            return ParsedOrbitJoinTarget(OrbitJoinTargetKind.EMPTY, "", "")
+        }
+
+        val extracted = extractCode(trimmed)
+        if (isInviteCode(extracted)) {
+            return ParsedOrbitJoinTarget(OrbitJoinTargetKind.INVITE_CODE, extracted, trimmed)
+        }
+        if (isUuid(extracted)) {
+            return ParsedOrbitJoinTarget(OrbitJoinTargetKind.ORBIT_UUID, extracted.lowercase(Locale.US), trimmed)
+        }
+        return ParsedOrbitJoinTarget(OrbitJoinTargetKind.EMPTY, extracted, trimmed)
+    }
+
+    private fun cleanTokenSegment(candidate: String?): String {
+        val clean = candidate?.trim().orEmpty()
+            .substringBefore("&")
+            .substringBefore("#")
+            .substringBefore("?")
+            .substringBefore("/")
+            .trim()
+        return if (clean.equals("orbit", ignoreCase = true) || clean.equals("megachat-go", ignoreCase = true)) "" else clean
+    }
+
+    private fun extractQueryParam(rawQuery: String?, key: String): String? {
+        if (rawQuery.isNullOrBlank()) return null
+        return rawQuery.split('&').firstNotNullOfOrNull { pair ->
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx <= 0) return@firstNotNullOfOrNull null
+            val k = pair.substring(0, eqIdx).trim()
+            if (!k.equals(key, ignoreCase = true)) return@firstNotNullOfOrNull null
+            val rawVal = pair.substring(eqIdx + 1)
+            runCatching { java.net.URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal).trim()
+        }?.takeIf { it.isNotBlank() }
+    }
+
     fun extractCode(rawInput: String?): String {
         val trimmed = rawInput?.trim().orEmpty()
         if (trimmed.isBlank()) return ""
         if (trimmed.startsWith("orb_p_") || trimmed.startsWith("orb_o_")) {
-            return trimmed.substringBefore("&").substringBefore("#").substringBefore("?").substringBefore("/").trim()
+            return cleanTokenSegment(trimmed)
+        }
+        if (isUuid(trimmed)) {
+            return trimmed.lowercase(Locale.US)
+        }
+        val bareNoSlash = trimmed.removePrefix("/").trim()
+        if (bareNoSlash.startsWith("orbit/", ignoreCase = true)) {
+            val seg = cleanTokenSegment(bareNoSlash.substringAfter("/"))
+            if (seg.isNotBlank()) return seg
         }
         return runCatching {
-            val uri = Uri.parse(trimmed)
-            val fromQuery = uri.getQueryParameter("code")?.takeIf { it.isNotBlank() }
-            if (!fromQuery.isNullOrBlank()) return@runCatching fromQuery.trim()
+            val uri = java.net.URI(trimmed)
+            val query = uri.rawQuery
+            val fromQuery = extractQueryParam(query, "code")
+                ?: extractQueryParam(query, "invite_code")
+                ?: extractQueryParam(query, "orbit_id")
+                ?: extractQueryParam(query, "room_id")
+                ?: extractQueryParam(query, "id")
+            if (!fromQuery.isNullOrBlank()) {
+                val cleanedQueryVal = cleanTokenSegment(fromQuery)
+                if (cleanedQueryVal.isNotBlank()) {
+                    return@runCatching if (isUuid(cleanedQueryVal)) cleanedQueryVal.lowercase(Locale.US) else cleanedQueryVal
+                }
+            }
             val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
             val host = uri.host?.lowercase(Locale.US).orEmpty()
             val path = uri.path.orEmpty()
             when {
                 (scheme == "megachat-go" || scheme == "megachat" || scheme == "megachatgo") && host == "orbit" -> {
-                    path.trimStart('/').substringBefore("/").substringBefore("?").trim()
+                    val seg = cleanTokenSegment(path.trimStart('/'))
+                    if (isUuid(seg)) seg.lowercase(Locale.US) else seg
                 }
-                path.contains("/orbit/") -> {
-                    path.substringAfter("/orbit/").substringBefore("/").substringBefore("?").trim()
+                path.contains("/orbit/", ignoreCase = true) -> {
+                    val idx = path.lowercase(Locale.US).indexOf("/orbit/")
+                    val seg = cleanTokenSegment(path.substring(idx + "/orbit/".length))
+                    if (isUuid(seg)) seg.lowercase(Locale.US) else seg
                 }
                 else -> trimmed
             }
@@ -555,15 +653,30 @@ object OrbitInviteCodeHelper {
             host.contains("thamisohaneul.github.io") &&
             path.startsWith("/megachat-go/orbit")
         ) return true
-        return path.startsWith("/orbit/")
+        return path.startsWith("/orbit/") || path == "/orbit"
     }
 
     fun isOrbitLinkString(raw: String?): Boolean {
         val s = raw?.trim().orEmpty()
         if (s.isBlank()) return false
         if (s.startsWith("orb_p_") || s.startsWith("orb_o_")) return true
-        if (s.startsWith("/orbit/", ignoreCase = true) || s.startsWith("orbit/", ignoreCase = true)) return true
-        return runCatching { isOrbitUri(Uri.parse(s)) }.getOrDefault(false)
+        if (s.startsWith("/orbit/", ignoreCase = true) ||
+            s.startsWith("orbit/", ignoreCase = true) ||
+            s.equals("/orbit", ignoreCase = true) ||
+            s.equals("orbit", ignoreCase = true)
+        ) return true
+        return runCatching {
+            val uri = java.net.URI(s)
+            val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+            val host = uri.host?.lowercase(Locale.US).orEmpty()
+            val path = uri.path?.lowercase(Locale.US).orEmpty()
+            ((scheme == "megachat-go" || scheme == "megachat" || scheme == "megachatgo") &&
+                (host == "orbit" || path.startsWith("/orbit"))) ||
+                ((scheme == "https" || scheme == "http") &&
+                    host.contains("thamisohaneul.github.io") &&
+                    path.startsWith("/megachat-go/orbit")) ||
+                path.startsWith("/orbit/")
+        }.getOrDefault(false)
     }
 
     fun detectSource(rawUrl: String): String {
@@ -798,14 +911,72 @@ fun formatOrbitDuration(seconds: Long): String {
 
 fun friendlyOrbitError(code: String?): Pair<String, String> = when (code?.lowercase(Locale.US)) {
     "invite_expired" -> "Invite expired" to "This Orbit invite link has expired. Ask the host for a fresh invite link."
-    "wrong_person" -> "Private Orbit" to "This Private Orbit is locked to another person."
+    "wrong_person", "orbit_private", "private_orbit", "forbidden" -> "This Orbit is private" to "Only the host or invited participants can join this Private Orbit."
     "orbit_ended" -> "Orbit ended" to "This Orbit session has already ended."
     "guests_disabled" -> "Sign in required" to "The host disabled guest access for this Orbit. Sign in to join."
     "invite_not_found" -> "Invite not found" to "We couldn't find an Orbit matching that code or link."
     "invite_revoked" -> "Invite revoked" to "This invite link was revoked by the host."
     "kicked" -> "Removed from Orbit" to "You were removed from this Orbit by the host."
     "declined" -> "Request declined" to "The host declined your request to join this Orbit."
+    "network_error", "offline" -> "Offline" to "Check your internet connection and try again."
     else -> "Couldn't join Orbit" to "Please check the code and your connection, then try again."
+}
+
+/**
+ * Canonical dedupe key / Android notification tag / collapse key for `orbit_live`:
+ * `orbit_live:{orbit_id}:{recipient_user_id}`
+ */
+fun buildOrbitLiveDedupeKey(
+    orbitId: String,
+    recipientUserId: String,
+    fallbackCode: String = ""
+): String {
+    val cleanOrbit = orbitId.trim().lowercase(Locale.US)
+        .ifBlank { fallbackCode.trim().lowercase(Locale.US) }
+        .ifBlank { "unknown" }
+    val cleanRecipient = recipientUserId.trim().lowercase(Locale.US)
+    return if (cleanRecipient.isNotBlank()) {
+        "orbit_live:$cleanOrbit:$cleanRecipient"
+    } else {
+        "orbit_live:$cleanOrbit"
+    }
+}
+
+/**
+ * Enforces host self-suppression, account mismatch isolation, private push safety,
+ * and user's Orbit notification setting.
+ */
+fun shouldSuppressOrbitLivePush(
+    activeUserId: String,
+    hostUserId: String,
+    orbitType: String,
+    invitedUserId: String = "",
+    targetRecipientId: String = "",
+    isToggleDisabled: Boolean = false
+): Boolean {
+    if (isToggleDisabled) return true
+    val cleanActive = activeUserId.trim()
+    val cleanHost = hostUserId.trim()
+    val cleanTarget = targetRecipientId.trim()
+    val cleanInvited = invitedUserId.trim()
+
+    // Never notify the host about their own Orbit
+    if (cleanActive.isNotBlank() && cleanHost.isNotBlank() && cleanActive.equals(cleanHost, ignoreCase = true)) {
+        return true
+    }
+    // Never leak notifications intended for a different logged-in account on this device
+    if (cleanActive.isNotBlank() && cleanTarget.isNotBlank() && !cleanActive.equals(cleanTarget, ignoreCase = true)) {
+        return true
+    }
+    // Private Orbit notifications may ONLY go to the specifically invited participant
+    if (orbitType.trim().equals("private", ignoreCase = true) &&
+        cleanActive.isNotBlank() &&
+        cleanInvited.isNotBlank() &&
+        !cleanActive.equals(cleanInvited, ignoreCase = true)
+    ) {
+        return true
+    }
+    return false
 }
 
 fun cleanDirectMediaFilename(url: String): String {
@@ -993,6 +1164,42 @@ fun formatOrbitCompactCount(count: Int): String {
     }
 }
 
+/**
+ * Normalizes a duration value into a non-negative integer number of seconds for Postgres integer columns.
+ * Returns null if missing, blank, NaN, infinite, out of Int range, or negative.
+ * Examples: 125.0 -> 125, 125.4 -> 125, 125.6 -> 126, null -> null, -1 -> null.
+ */
+fun normalizeIntSeconds(value: Number?): Int? {
+    if (value == null) return null
+    val d = value.toDouble()
+    if (!d.isFinite() || d < 0.0 || d > Int.MAX_VALUE.toDouble()) return null
+    return d.roundToInt()
+}
+
+/**
+ * Parses a numeric or float string duration into a non-negative integer number of seconds.
+ * Examples: "125.0" -> 125, "125" -> 125, " 124.6 " -> 125, "abc" -> null, null -> null, "-2" -> null.
+ */
+fun normalizeIntSeconds(value: String?): Int? {
+    val clean = value?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val d = clean.toDoubleOrNull() ?: return null
+    if (!d.isFinite() || d < 0.0 || d > Int.MAX_VALUE.toDouble()) return null
+    return d.roundToInt()
+}
+
+/**
+ * Converts a duration given in milliseconds to a rounded non-negative integer number of seconds.
+ */
+fun normalizeIntSecondsFromMs(milliseconds: Number?): Int? {
+    if (milliseconds == null) return null
+    val ms = milliseconds.toDouble()
+    if (!ms.isFinite() || ms < 0.0) return null
+    val sec = ms / 1000.0
+    if (!sec.isFinite() || sec > Int.MAX_VALUE.toDouble()) return null
+    return sec.roundToInt()
+}
+
 fun formatOrbitCommaCount(count: Int): String =
     java.text.NumberFormat.getIntegerInstance(Locale.US).format(count.coerceAtLeast(0))
 
@@ -1053,6 +1260,16 @@ fun buildOrbitTopReactors(
         )
     }.sortedByDescending { it.totalCount }
 }
+
+data class OrbitPlaybackSyncState(
+    val roomId: String = "",
+    val positionSeconds: Double = 0.0,
+    val isPlaying: Boolean = false,
+    val updatedAtMs: Long = 0L,
+    val updatedBy: String = "",
+    val seq: Long = 0L,
+    val isHostSeek: Boolean = false
+)
 
 data class OrbitLivePrivateEntry(
     val room: OrbitRoom,

@@ -108,6 +108,47 @@ val ORBIT_RING_CYAN = Color(0xFF06B6D4)
 val ORBIT_RING_LILAC = Color(0xFFC4B5FD)
 
 /**
+ * Reactive registry of user IDs currently in a live PRIVATE Orbit.
+ * Enforces priority: live private orbit ring > online green dot everywhere
+ * (Chats list, story row, chat header, Chat Info, search, group members, Orbit member avatars).
+ * Open Orbits NEVER register here.
+ */
+object OrbitLivePrivatePresenceRegistry {
+    var activePrivateOrbitUserIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun normalizeId(raw: String?): String =
+        raw?.trim()?.removePrefix("peep_")?.lowercase().orEmpty()
+
+    fun updateFromOngoingEntries(entries: List<OrbitLivePrivateEntry>, currentUserId: String = "") {
+        val ids = buildSet {
+            for (e in entries) {
+                if (!e.room.isPrivate || !e.room.isLive) continue
+                val peer = normalizeId(e.peerUserId)
+                if (peer.isNotBlank()) add(peer)
+                val host = normalizeId(e.room.hostId)
+                if (host.isNotBlank()) add(host)
+            }
+            // Note: do NOT hide the current user's own dot unless they are actually in an active live private room
+            if (isEmpty() && currentUserId.isNotBlank()) {
+                // keep empty
+            }
+        }
+        activePrivateOrbitUserIds = ids
+    }
+
+    fun isUserInLivePrivateOrbit(userId: String?): Boolean {
+        val clean = normalizeId(userId)
+        if (clean.isBlank()) return false
+        return clean in activePrivateOrbitUserIds
+    }
+
+    fun clear() {
+        activePrivateOrbitUserIds = emptySet()
+    }
+}
+
+/**
  * Shared 5-second wall-clock aligned ticker so Story <-> Orbit ring swaps
  * remain 100% synchronized across scrolled lists, headers, and multiple cards
  * without restarting on scroll or recomposition.

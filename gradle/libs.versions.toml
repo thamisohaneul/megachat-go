@@ -47,6 +47,7 @@ zxing = "3.5.3"
 livekitAndroid = "2.30.0"
 livekitComposeComponents = "2.4.2"
 playServicesAuth = "21.3.0"
+maplibreAndroid = "13.8.1"
 
 
 [libraries]
@@ -110,6 +111,7 @@ zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" 
 livekit-android = { group = "io.livekit", name = "livekit-android", version.ref = "livekitAndroid" }
 livekit-compose-components = { group = "io.livekit", name = "livekit-android-compose-components", version.ref = "livekitComposeComponents" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
+maplibre-android = { group = "org.maplibre.gl", name = "android-sdk", version.ref = "maplibreAndroid" }
 
 
 [plugins]

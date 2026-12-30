@@ -5645,7 +5645,11 @@ fun WhatsAppCreateGroupFullScreen(
                                         size = 46.dp,
                                         isOnline = if (isContactAi) false else contact.isOnline,
                                         isGroup = contact.isGroup,
-                                        isAiBot = isContactAi
+                                        isAiBot = isContactAi,
+                                        ownerId = if (!contact.isGroup && !isContactAi) {
+                                            com.example.network.ProfilePicturePrivacyRegistry.extractPeerUuidFromChatId(contact.id)
+                                                ?: contact.id
+                                        } else null
                                     )
                                     Spacer(modifier = Modifier.width(14.dp))
                                     Column(modifier = Modifier.weight(1f)) {

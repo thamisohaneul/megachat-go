@@ -25,6 +25,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 const val ORBIT_MAX_GALLERY_SELECTION = 10
 const val ORBIT_MAX_IMAGE_UPLOAD_BYTES: Long = 25L * 1024L * 1024L // 25 MB
@@ -55,7 +56,7 @@ data class OrbitLocalMediaItem(
     val durationMs: Long,
     val dateAddedSec: Long
 ) {
-    val durationSeconds: Double? get() = if (isVideo && durationMs > 0L) durationMs / 1000.0 else null
+    val durationSeconds: Double? get() = if (isVideo && durationMs > 0L) normalizeIntSecondsFromMs(durationMs)?.takeIf { it > 0 }?.toDouble() else null
     val isOversized: Boolean
         get() = sizeBytes > (if (isVideo) ORBIT_MAX_VIDEO_UPLOAD_BYTES else ORBIT_MAX_IMAGE_UPLOAD_BYTES)
     val maxAllowedMb: Int get() = if (isVideo) 100 else 25
@@ -103,7 +104,7 @@ data class OrbitLocalAudioItem(
     val durationMs: Long,
     val dateAddedSec: Long
 ) {
-    val durationSeconds: Double? get() = if (durationMs > 0L) durationMs / 1000.0 else null
+    val durationSeconds: Double? get() = if (durationMs > 0L) normalizeIntSecondsFromMs(durationMs)?.takeIf { it > 0 }?.toDouble() else null
     val isSupportedFormat: Boolean get() = extension.lowercase(Locale.US) in ORBIT_ALLOWED_AUDIO_EXTENSIONS
     val isOversized: Boolean get() = sizeBytes > ORBIT_MAX_AUDIO_UPLOAD_BYTES
     val canUpload: Boolean get() = isSupportedFormat && !isOversized
@@ -511,17 +512,60 @@ object OrbitMediaUploader {
     // Reuses existing public Supabase post bucket first, then falls back to orbit-media if present
     private val CANDIDATE_BUCKETS = listOf("posts", "orbit-media")
 
-    private fun sanitizeFilename(name: String): String {
-        val base = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .replace(Regex("_+"), "_")
-            .trim('_')
-        return base.take(48).ifBlank { "media" }
+    private fun sanitizeUploadFileName(
+        rawDisplayName: String,
+        fallbackBase: String = "media",
+        forcedExtension: String? = null
+    ): String {
+        val trimmed = rawDisplayName.trim()
+        val lastDot = trimmed.lastIndexOf('.')
+        val rawBase = if (lastDot > 0) trimmed.substring(0, lastDot) else trimmed
+        val rawExt = forcedExtension ?: if (lastDot > 0 && lastDot < trimmed.lastIndex) {
+            trimmed.substring(lastDot + 1)
+        } else {
+            ""
+        }
+        val cleanBase = rawBase.lowercase(Locale.US)
+            .replace(Regex("\\s+"), "-")
+            .replace(Regex("[^a-z0-9._-]"), "")
+            .replace(Regex("-+"), "-")
+            .trim('-', '.')
+            .take(48)
+            .ifBlank { fallbackBase }
+        val cleanExt = rawExt.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]"), "")
+            .take(10)
+        return if (cleanExt.isNotBlank()) "$cleanBase.$cleanExt" else cleanBase
+    }
+
+    private fun friendlyStorageErrorMessage(raw: String?, kindLabel: String): String {
+        val lower = raw.orEmpty().lowercase(Locale.US)
+        val kindLower = kindLabel.lowercase(Locale.US)
+        return when {
+            lower.contains("row-level security") ||
+                lower.contains("403") ||
+                lower.contains("unauthorized") ||
+                lower.contains("accessdenied") ||
+                lower.contains("forbidden") -> "Sign in again to upload $kindLower."
+            lower.contains("401") ||
+                lower.contains("jwt") ||
+                lower.contains("expired") ||
+                lower.contains("no authenticated session") -> "Sign in again to upload $kindLower."
+            lower.contains("413") ||
+                lower.contains("too large") ||
+                lower.contains("exceed") ||
+                lower.contains("payload") -> "$kindLabel file is too large to upload."
+            else -> "$kindLabel upload failed. Please try again."
+        }
     }
 
     /**
      * Uploads one Orbit gallery item using existing SupabaseClient storage helper.
-     * Path format: {user_id}/{room_id}/{timestamp}_{sanitized_filename}
-     * Never creates buckets or tables in code. Returns exact bucket + operation + error on failure.
+     * Path format:
+     * - Image: {auth_uid}/orbit-images/{room_id}/{timestamp}-{uuid}-{sanitized_filename}
+     * - Video: {auth_uid}/orbit-videos/{room_id}/{timestamp}-{uuid}-{sanitized_filename}
+     * - Video thumbnail: {auth_uid}/orbit-images/{room_id}/{timestamp}-{uuid}-{sanitized_thumb_filename}
+     * Always uses upsert=false and requires an authenticated user session.
      */
     suspend fun uploadOrbitItem(
         context: Context,
@@ -531,17 +575,29 @@ object OrbitMediaUploader {
         isDataSaverEnabled: Boolean,
         onProgress: (Float) -> Unit
     ): Result<OrbitUploadedResult> = withContext(Dispatchers.IO) {
-        if (userId.isBlank() || roomId.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Missing user_id or room_id for upload"))
+        val kindLabel = if (item.isVideo) "Video" else "Image"
+        if (roomId.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Missing Orbit room. Please rejoin and try again."))
         }
         if (item.isOversized) {
-            val label = if (item.isVideo) "Video" else "Image"
             return@withContext Result.failure(
-                IllegalArgumentException("$label exceeds ${item.maxAllowedMb} MB limit")
+                IllegalArgumentException("$kindLabel exceeds ${item.maxAllowedMb} MB limit")
             )
         }
 
-        SupabaseClient.initSessionContext(context)
+        val authUid = SupabaseClient.awaitAuthenticatedSession(context).getOrElse { err ->
+            Log.w(TAG, "$kindLabel upload blocked: no authenticated session (${err.message})")
+            return@withContext Result.failure(
+                IllegalStateException("Sign in again to upload ${kindLabel.lowercase(Locale.US)}")
+            )
+        }
+        if (authUid.isBlank() || SupabaseClient.currentAccessToken.isNullOrBlank()) {
+            Log.w(TAG, "$kindLabel upload blocked: missing auth user id or access token")
+            return@withContext Result.failure(
+                IllegalStateException("Sign in again to upload ${kindLabel.lowercase(Locale.US)}")
+            )
+        }
+
         val ts = System.currentTimeMillis()
         val ext = if (item.isVideo) {
             item.displayName.substringAfterLast(".", "mp4").lowercase(Locale.US)
@@ -549,9 +605,20 @@ object OrbitMediaUploader {
         } else {
             "jpg"
         }
-        val safeBase = sanitizeFilename(item.displayName.substringBeforeLast("."))
-        val objectPath = "$userId/$roomId/${ts}_${safeBase}.$ext"
-        val thumbPath = "$userId/$roomId/${ts}_${safeBase}_thumb.jpg"
+        val safeFileName = sanitizeUploadFileName(
+            rawDisplayName = item.displayName,
+            fallbackBase = if (item.isVideo) "video" else "image",
+            forcedExtension = ext
+        )
+        val safeThumbFileName = sanitizeUploadFileName(
+            rawDisplayName = item.displayName.substringBeforeLast(".") + "-thumb",
+            fallbackBase = "video-thumb",
+            forcedExtension = "jpg"
+        )
+        val uniquePrefix = "$ts-${UUID.randomUUID()}"
+        val folder = if (item.isVideo) "orbit-videos" else "orbit-images"
+        val objectPath = "$authUid/$folder/$roomId/$uniquePrefix-$safeFileName"
+        val thumbPath = "$authUid/orbit-images/$roomId/$uniquePrefix-$safeThumbFileName"
 
         onProgress(0.08f)
         currentCoroutineContext().ensureActive()
@@ -594,7 +661,7 @@ object OrbitMediaUploader {
                     val ok = SupabaseClient.storage.from(bucket).upload(
                         path = objectPath,
                         bytes = preparedBytes,
-                        upsert = true,
+                        upsert = false,
                         contentType = "image/jpeg"
                     )
                     if (ok) {
@@ -657,7 +724,7 @@ object OrbitMediaUploader {
                     val ok = SupabaseClient.storage.from(bucket).uploadFile(
                         path = objectPath,
                         file = uploadFile,
-                        upsert = true,
+                        upsert = false,
                         contentType = videoContentType
                     )
                     if (ok) {
@@ -669,7 +736,7 @@ object OrbitMediaUploader {
                                 val thumbOk = SupabaseClient.storage.from(bucket).upload(
                                     path = thumbPath,
                                     bytes = thumbBytes,
-                                    upsert = true,
+                                    upsert = false,
                                     contentType = "image/jpeg"
                                 )
                                 if (thumbOk) {
@@ -701,7 +768,11 @@ object OrbitMediaUploader {
                     }
                 }
             }
-            Result.failure(IllegalStateException(errorSummaries.joinToString(" | ").ifBlank { "Storage upload failed" }))
+            val rawErrors = errorSummaries.joinToString(" | ")
+            if (rawErrors.isNotBlank()) {
+                Log.e(TAG, "$kindLabel upload failed across candidate buckets path=$objectPath err=$rawErrors")
+            }
+            Result.failure(IllegalStateException(friendlyStorageErrorMessage(rawErrors, kindLabel)))
         } finally {
             runCatching { compressedFile?.delete() }
             runCatching { tempFile?.delete() }
@@ -746,9 +817,10 @@ object OrbitMediaUploader {
     }.getOrNull()
 
     /**
-     * Uploads one audio song directly into the existing `orbit-media` bucket under `{room_id}/audio/`.
-     * Strictly enforces app-side 25 MB limit and mp3/m4a/wav/ogg formats before uploading.
-     * Extracts embedded cover artwork if available and uploads it alongside the track.
+     * Uploads one audio song directly into the existing `orbit-media` bucket under
+     * `{auth_uid}/orbit-audio/{room_id}/{timestamp}-{uuid}-{sanitized_filename}`.
+     * Cover art (when embedded) uploads under `{auth_uid}/orbit-images/{room_id}/...`.
+     * Strictly enforces authenticated session, upsert=false, 25 MB limit, and mp3/m4a/wav/ogg formats.
      */
     suspend fun uploadOrbitAudioItem(
         context: Context,
@@ -757,7 +829,7 @@ object OrbitMediaUploader {
         onProgress: (Float) -> Unit
     ): Result<OrbitUploadedResult> = withContext(Dispatchers.IO) {
         if (roomId.isBlank()) {
-            return@withContext Result.failure(IllegalStateException("Missing room_id for audio upload"))
+            return@withContext Result.failure(IllegalStateException("Missing Orbit room. Please rejoin and try again."))
         }
         if (!item.isSupportedFormat) {
             return@withContext Result.failure(
@@ -770,12 +842,30 @@ object OrbitMediaUploader {
             )
         }
 
-        SupabaseClient.initSessionContext(context)
+        val authUid = SupabaseClient.awaitAuthenticatedSession(context).getOrElse { err ->
+            Log.w(TAG, "Audio upload blocked: no authenticated session (${err.message})")
+            return@withContext Result.failure(IllegalStateException("Sign in again to upload audio"))
+        }
+        if (authUid.isBlank() || SupabaseClient.currentAccessToken.isNullOrBlank()) {
+            Log.w(TAG, "Audio upload blocked: missing auth user id or access token")
+            return@withContext Result.failure(IllegalStateException("Sign in again to upload audio"))
+        }
+
         val ts = System.currentTimeMillis()
         val ext = item.extension.lowercase(Locale.US)
-        val safeBase = sanitizeFilename(item.displayName.substringBeforeLast("."))
-        val objectPath = "$roomId/audio/${ts}_${safeBase}.$ext"
-        val artPath = "$roomId/audio/${ts}_${safeBase}_art.jpg"
+        val safeFileName = sanitizeUploadFileName(
+            rawDisplayName = item.displayName,
+            fallbackBase = "audio",
+            forcedExtension = ext
+        )
+        val safeArtFileName = sanitizeUploadFileName(
+            rawDisplayName = item.displayName.substringBeforeLast(".") + "-art",
+            fallbackBase = "audio-art",
+            forcedExtension = "jpg"
+        )
+        val uniquePrefix = "$ts-${UUID.randomUUID()}"
+        val objectPath = "$authUid/orbit-audio/$roomId/$uniquePrefix-$safeFileName"
+        val artPath = "$authUid/orbit-images/$roomId/$uniquePrefix-$safeArtFileName"
 
         onProgress(0.08f)
         currentCoroutineContext().ensureActive()
@@ -802,21 +892,26 @@ object OrbitMediaUploader {
             currentCoroutineContext().ensureActive()
 
             val artBytes = extractAudioArtworkBytes(context, item.uri)
-            val contentType = OrbitAudioStoreHelper.audioMimeForExtension(ext)
+            val contentType = item.mimeType
+                .trim()
+                .lowercase(Locale.US)
+                .takeIf { it.startsWith("audio/") }
+                ?: OrbitAudioStoreHelper.audioMimeForExtension(ext)
             val ok = SupabaseClient.storage.from("orbit-media").uploadFile(
                 path = objectPath,
                 file = tmp,
-                upsert = true,
+                upsert = false,
                 contentType = contentType
             )
             if (!ok) {
                 val detail = SupabaseClient.lastStorageError ?: "uploadFile failed"
-                Log.w(TAG, "Audio upload failed bucket=orbit-media path=$objectPath err=$detail")
-                return@withContext Result.failure(IllegalStateException("Audio upload failed (orbit-media): $detail"))
+                Log.e(TAG, "Audio upload failed bucket=orbit-media path=$objectPath err=$detail")
+                return@withContext Result.failure(IllegalStateException(friendlyStorageErrorMessage(detail, "Audio")))
             }
             val publicUrl = SupabaseClient.storage.from("orbit-media").publicUrl(objectPath)
             if (!MediaUploadOptimizer.isValidPublicSupabaseMediaUrl(publicUrl)) {
-                return@withContext Result.failure(IllegalStateException("Invalid uploaded audio URL"))
+                Log.e(TAG, "Audio upload returned invalid public URL bucket=orbit-media path=$objectPath url=$publicUrl")
+                return@withContext Result.failure(IllegalStateException("Audio upload failed. Please try again."))
             }
             onProgress(0.84f)
 
@@ -825,7 +920,7 @@ object OrbitMediaUploader {
                 val artOk = SupabaseClient.storage.from("orbit-media").upload(
                     path = artPath,
                     bytes = artBytes,
-                    upsert = true,
+                    upsert = false,
                     contentType = "image/jpeg"
                 )
                 if (artOk) {
@@ -833,6 +928,8 @@ object OrbitMediaUploader {
                     if (MediaUploadOptimizer.isValidPublicSupabaseMediaUrl(candidate)) {
                         thumbUrl = candidate
                     }
+                } else {
+                    Log.w(TAG, "Audio cover art upload failed bucket=orbit-media path=$artPath err=${SupabaseClient.lastStorageError}")
                 }
             }
             onProgress(1f)
