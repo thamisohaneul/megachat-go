@@ -17,6 +17,9 @@ jobs:
   build-debug-apk:
     name: Build Debug APK and Publish Release
     runs-on: ubuntu-latest
+    env:
+      VITE_YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+      YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
 
     steps:
       - name: Checkout repository
